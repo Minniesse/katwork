@@ -757,3 +757,33 @@ fn numeral_runs_inside_a_found_figure_are_dropped() {
         vec![(10, 11)]
     );
 }
+
+/// A number after a bare `ที่` or `หน้า` is an amount a reader sees ("closed at 1,250"); only
+/// after a noun marker (`วาระที่`, `ข้อ`, `No.`) is it a position (founder decision,
+/// 2026-11-27). Accepted noise: `วันที่ 5`, `รุ่นที่ 3`, `ฉบับที่ 3` are recorded.
+#[test]
+fn ordinals_are_kept_out_only_after_noun_markers() {
+    let one = |text: &str| {
+        texts(&doc(vec![ContentBlock::Paragraph {
+            text: vec![Inline::Text(text.into())],
+        }]))
+    };
+    for text in ["ดัชนีปิดที่ 1,250 จุด", "กำไรอยู่ที่ 12", "หยุดที่ 450", "ปีหน้า 12"]
+    {
+        assert!(!one(text).is_empty(), "{text}");
+    }
+    for text in [
+        "วาระที่ 3",
+        "ครั้งที่ 2",
+        "ลำดับที่ 4",
+        "ข้อ 3",
+        "No. 5",
+        "# 7",
+        "Item 2",
+        "agenda 4",
+        "Section 9",
+        "page 12",
+    ] {
+        assert_eq!(one(text), vec![], "{text}");
+    }
+}

@@ -589,7 +589,7 @@ impl Walk {
                 claims.get(next_start).is_some_and(|&(cs, _)| cs < end)
                     || claims.get(next_end).is_some_and(|&(_, ce)| ce < end)
             };
-            let crossing: Vec<(u32, u32, ClaimKind)> = spans(&joined, |_| true)?
+            let crossing: Vec<(u32, u32, ClaimKind)> = spans(&joined, |_, _| true)?
                 .into_iter()
                 .filter(|&(start, end, _)| crosses(start, end))
                 .collect();
@@ -614,31 +614,59 @@ impl Walk {
     }
 }
 
-/// Whether a number the scanner read in plain text is recorded as a figure: a quantity, and
-/// also a reading it tags `Code` or `Time` (`1/2 ล้าน`, `1٬000`, `5OO`, `12:30`), since a
-/// reader sees a figure in each (founder decision, 2026-11-27). Accepted noise: `COVID-19`, `5G`
-/// and phone numbers are recorded too. Ordinals and the parts of dates are not figures (a date
-/// is recorded whole).
-fn recorded_role(role: NumberRole) -> bool {
-    matches!(
-        role,
-        NumberRole::Quantity | NumberRole::Code | NumberRole::Time
-    )
+/// Whether a number the scanner read in plain text, after the text `before`, is recorded as a
+/// figure. A quantity is, and so is a reading the scanner tags `Code` or `Time` (`1/2 ล้าน`,
+/// `1٬000`, `5OO`, `12:30`), since a reader sees a figure in each; accepted noise: `COVID-19`,
+/// `5G` and phone numbers are recorded too. An `Ordinal` is recorded unless a noun marker
+/// names a position just before it (`วาระที่`, `ครั้งที่`, `ลำดับที่`, `ข้อ`, `No.`, `#`,
+/// `item`, `agenda`, `section`, `page`): after a bare `ที่` or `หน้า` it is an amount
+/// ("ปิดที่ 1,250 จุด"); accepted noise: `วันที่ 5`, `รุ่นที่ 3`, `ฉบับที่ 3` are recorded.
+/// The parts of a date are not figures (a date is recorded whole). Founder decisions,
+/// 2026-11-27.
+fn recorded_role(role: NumberRole, before: &str) -> bool {
+    match role {
+        NumberRole::Quantity | NumberRole::Code | NumberRole::Time => true,
+        NumberRole::Ordinal => !after_position_marker(before),
+        NumberRole::DatePart => false,
+    }
+}
+
+/// The noun markers after which a number is a position, not an amount.
+const POSITION_MARKERS: &[&str] = &[
+    "วาระที่",
+    "ครั้งที่",
+    "ลำดับที่",
+    "ข้อ",
+    "no.",
+    "#",
+    "item",
+    "agenda",
+    "section",
+    "page",
+];
+
+/// Whether `before` ends with a position marker (ignoring trailing spaces and case).
+fn after_position_marker(before: &str) -> bool {
+    let end = before.trim_end().to_lowercase();
+    POSITION_MARKERS.iter().any(|marker| end.ends_with(marker))
 }
 
 /// The figures of `run`: every number whose role `keep` accepts and every date, in order of
 /// their start, each as its code-point range and kind.
 fn spans(
     run: &str,
-    keep: impl Fn(NumberRole) -> bool,
+    keep: impl Fn(NumberRole, &str) -> bool,
 ) -> Result<Vec<(u32, u32, ClaimKind)>, TooLong> {
     if run.is_empty() {
         return Ok(Vec::new());
     }
     let ctx = scan_ctx();
+    // The byte offset of each code point, so `keep` sees the text before a number.
+    let offsets: Vec<usize> = run.char_indices().map(|(at, _)| at).collect();
+    let before = |start: u32| &run[..offsets.get(start as usize).copied().unwrap_or(run.len())];
     let mut found: Vec<(u32, u32, ClaimKind)> = find_numbers(run, &ctx)?
         .into_iter()
-        .filter(|f| keep(f.value.role))
+        .filter(|f| keep(f.value.role, before(f.start)))
         .map(|f| (f.start, f.end, ClaimKind::Number))
         .chain(
             find_dates(run, &ctx)?
@@ -704,7 +732,7 @@ fn unfolded_numerals(run: &str, found: &[(u32, u32, ClaimKind)]) -> Vec<(u32, u3
 /// `spans`, each with its text: up to `UNCITED_CONTEXT` code points of the run on each side.
 fn figures(
     run: &str,
-    keep: impl Fn(NumberRole) -> bool,
+    keep: impl Fn(NumberRole, &str) -> bool,
 ) -> Result<Vec<(u32, u32, ClaimKind, String)>, TooLong> {
     let found = spans(run, keep)?;
     if found.is_empty() {

@@ -2438,7 +2438,10 @@ fn docx_rs_misuse(code: &str) -> Option<String> {
 
 #[test]
 fn katwork_never_reads_with_docx_rs() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
     let mut files = Vec::new();
     rust_files(&root, &root.join("crates"), &mut files);
     rust_files(&root, &root.join("fuzz"), &mut files);
@@ -2451,6 +2454,16 @@ fn katwork_never_reads_with_docx_rs() {
             .unwrap_or(&path)
             .to_string_lossy()
             .replace('\\', "/");
+        let compact: String = without_comments(&source)
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        for target in include_targets(&compact).unwrap_or_default() {
+            assert!(
+                lands_in_scan(&root, &path, &target),
+                "{relative} pulls in `{target}`, outside the scanned folders"
+            );
+        }
         if let Some(why) = waiver_or_foreign_include(&without_comments(&source)) {
             assert!(
                 why.starts_with("a `allow(") || why.starts_with("a `expect("),
@@ -2790,27 +2803,12 @@ const DISALLOWED_METHODS_WAIVERS: &[&str] = &[
 /// `include!` of anything but a literal `.rs` path.
 fn waiver_or_foreign_include(code: &str) -> Option<String> {
     let compact: String = code.chars().filter(|c| !c.is_whitespace()).collect();
-    let literal = |rest: &str| -> Option<String> {
-        let rest = rest.strip_prefix('"')?;
-        Some(rest[..rest.find('"')?].to_owned())
-    };
-    for (at, _) in compact.match_indices("#[path=") {
-        match literal(&compact[at + "#[path=".len()..]) {
-            Some(file) if file.ends_with(".rs") => {}
-            _ => return Some("a `#[path]` to a file that is not `.rs`".into()),
-        }
-    }
-    for (at, _) in compact.match_indices("include!(") {
-        if compact[..at]
-            .chars()
-            .next_back()
-            .is_some_and(|c| c.is_alphanumeric() || c == '_')
-        {
-            continue;
-        }
-        match literal(&compact[at + "include!(".len()..]) {
-            Some(file) if file.ends_with(".rs") => {}
-            _ => return Some("an `include!` of anything but a literal `.rs` file".into()),
+    match include_targets(&compact) {
+        Err(why) => return Some(why),
+        Ok(targets) => {
+            if let Some(target) = targets.iter().find(|t| !t.ends_with(".rs")) {
+                return Some(format!("an include of `{target}`, not a `.rs` file"));
+            }
         }
     }
     for lint in ["allow(", "expect("] {
@@ -2823,4 +2821,128 @@ fn waiver_or_foreign_include(code: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[sqlx::test]
+async fn ordinals_after_bare_markers_are_recorded_through_the_tool(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (_, a) = env.cited("แหล่ง").await;
+    for (text, recorded) in [
+        ("ดัชนีปิดที่ 1,250 จุด", true),
+        ("กำไรอยู่ที่ 12", true),
+        ("หยุดที่ 450", true),
+        ("ปีหน้า 12", true),
+        ("วาระที่ 3", false),
+        ("ข้อ 3", false),
+        ("No. 5", false),
+    ] {
+        let receipt = call(
+            &env.docx(),
+            &env.ctx(),
+            doc_args(
+                "o",
+                vec![
+                    para(vec![json!(text)]),
+                    para(vec![claim("ข้อเท็จจริง", "fact", &[a])]),
+                ],
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            !receipt["uncited"].as_array().unwrap().is_empty(),
+            recorded,
+            "{text}: {receipt}"
+        );
+    }
+}
+
+#[test]
+fn the_docx_rs_guard_resolves_every_include() {
+    use std::path::Path;
+    // Every delimiter of `include!`, and `path =` inside `cfg_attr`.
+    for code in [
+        "include!{\"zzg/a.txt\"}",
+        "include![\"zzg/a.txt\"]",
+        "#[cfg_attr(all(), path = \"zzg/b.txt\")] pub mod zzb;",
+    ] {
+        assert!(
+            waiver_or_foreign_include(&without_comments(code)).is_some(),
+            "{code}"
+        );
+    }
+    // A `.rs` target must land inside a scanned folder.
+    let root = Path::new("/repo");
+    let lib = root.join("crates/katwork/src/lib.rs");
+    for (target, inside) in [
+        ("../../../docs/zzr.rs", false),
+        ("../tests/support/cancel.rs", true),
+        ("docs/write_docx.rs", true),
+        ("../../../fuzz/corpus/x.rs", false),
+        ("../../../target/x.rs", false),
+    ] {
+        assert_eq!(lands_in_scan(root, &lib, target), inside, "{target}");
+    }
+}
+
+/// Every file `compact` (code without comments or whitespace, literals kept) pulls in: the
+/// literal of each `path = ".."` attribute (`#[path = ..]`, or inside a `cfg_attr`) and of each
+/// `include!` (with `(`, `[` or `{`). An `include!` of anything but a literal is an error, since
+/// its target cannot be checked.
+fn include_targets(compact: &str) -> Result<Vec<String>, String> {
+    let literal = |rest: &str| -> Option<String> {
+        let rest = rest.strip_prefix('"')?;
+        Some(rest[..rest.find('"')?].to_owned())
+    };
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = Vec::new();
+    for (at, _) in compact.match_indices("path=") {
+        // An attribute argument: `#[path = ..]`, or `path = ..` inside `cfg_attr(..)`.
+        if !matches!(compact[..at].chars().next_back(), Some('[' | '(' | ',')) {
+            continue;
+        }
+        match literal(&compact[at + "path=".len()..]) {
+            Some(file) => out.push(file),
+            None => return Err("a `path` attribute without a literal".into()),
+        }
+    }
+    for (at, _) in compact.match_indices("include!") {
+        if compact[..at].chars().next_back().is_some_and(ident) {
+            continue;
+        }
+        let rest = &compact[at + "include!".len()..];
+        let Some(rest) = rest.strip_prefix(['(', '[', '{']) else {
+            continue;
+        };
+        match literal(rest) {
+            Some(file) => out.push(file),
+            None => return Err("an `include!` of anything but a literal file".into()),
+        }
+    }
+    Ok(out)
+}
+
+/// Whether `target`, named by `#[path]` or `include!` in `file`, resolves (relative to that
+/// file's folder) to a `.rs` file inside a scanned, non-skipped folder of `root`.
+fn lands_in_scan(root: &std::path::Path, file: &std::path::Path, target: &str) -> bool {
+    use std::path::{Component, PathBuf};
+    let joined = file.parent().unwrap_or(root).join(target);
+    let mut resolved = PathBuf::new();
+    for part in joined.components() {
+        match part {
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::CurDir => {}
+            other => resolved.push(other),
+        }
+    }
+    let Ok(relative) = resolved.strip_prefix(root) else {
+        return false;
+    };
+    let scanned = matches!(
+        relative.components().next(),
+        Some(Component::Normal(first)) if first == "crates" || first == "fuzz"
+    );
+    scanned && relative.extension().is_some_and(|e| e == "rs") && !relative.ancestors().any(skipped)
 }
