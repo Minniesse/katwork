@@ -9,3 +9,7 @@ cadcraft https://github.com/Minniesse/cadcraft ef80ec9e00060c7d86d2715254b2be3a5
 designcraft https://github.com/Minniesse/designcraft 59d9690d636c509b001c6f1103d2fd2f55bbfb8b designcraft-cli designcraft-cli - apps/designcraft-web - -
 filmcraft https://github.com/Minniesse/filmcraft c26d62b41080ca2175d004308d8dc5ee83d11547 filmcraft-cli filmcraft-cli - apps/filmcraft-web - -
 soundcraft https://github.com/Minniesse/soundcraft af3f17af837ae9beca32eaa37a444182e7e4bc7f soundcraft-cli soundcraft-cli - apps/soundcraft-web - -
+wordcraft https://github.com/Minniesse/wordcraft 25c82b4cd470120b8643df9f525e2f3bcd8aecb9 wordcraft-cli wordcraft-cli - apps/wordcraft-web - -
+effectcraft https://github.com/Minniesse/effectcraft 98cf3d1a2c66b63528963d5ccb9a6805e9d093e9 effectcraft-cli effectcraft-cli - apps/effectcraft-web - -
+figcraft https://github.com/Minniesse/figcraft 9c552e16c40fb97b7f68cd0d23674729e09ec735 figcraft-cli figcraft-cli - apps/figcraft-web - -
+lightcraft https://github.com/Minniesse/lightcraft fcaf3fb739f2ff8478d5cdc4f6d1b8ec95f0dffb lightcraft-cli lightcraft-cli denoise apps/lightcraft-web - -
