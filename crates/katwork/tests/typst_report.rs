@@ -18,22 +18,24 @@ use std::{
 };
 
 use katwork::{
+    agent::ToolRegistry,
     artifacts::MediaType,
     docs::{
         self, DocError, DocLimits, Extracted, HiddenWhy, MediaKind, Rendered, TextLayer,
         content::DocContent,
         deadline,
-        tools::read_back,
+        tools::{WritePdfReport, read_back},
         typst_report::{check_pdf_content, page_estimate, render_pdf_report, report_data},
         typst_world::ReportWorld,
     },
     evidence::{citation::CitationRow, source_ref::SourceRef},
     ids::*,
+    types::SideEffect,
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
-use writers::{Env, claim, para};
+use writers::{Env, bounded, call, claim, code, doc_args, file_id, para};
 
 // ---- Helpers ----
 
@@ -933,4 +935,305 @@ async fn thai_report_reads_back_with_ok_text_layer(pool: PgPool) {
     )
     .await
     .unwrap();
+}
+
+// ---- The tool ----
+
+fn pdf_tool(env: &Env) -> WritePdfReport {
+    WritePdfReport::new(env.deps())
+}
+
+/// `paragraphs` Thai paragraphs of 600 characters each.
+fn thai_paragraphs(paragraphs: usize) -> Vec<Value> {
+    (0..paragraphs)
+        .map(|i| para(vec![json!(thai(600, i))]))
+        .collect()
+}
+
+#[sqlx::test]
+async fn write_pdf_report_records_claims_with_page_locations(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (_, a) = env.cited("แหล่ง 1").await;
+    let (first, second) = ("รายได้ 1,250 ล้านบาท", "กำไรสุทธิ 987 ล้านบาท");
+    let mut blocks = vec![para(vec![claim(first, "number", &[a])])];
+    blocks.extend(thai_paragraphs(12));
+    blocks.push(para(vec![claim(second, "number", &[a])]));
+    let args = doc_args("report", blocks.clone());
+    // The second figure is on page 2 only.
+    let c = content(json!(blocks));
+    let rendered = render(&c, &[row(a, "x")]);
+    let extracted = pdf_text(&rendered.bytes);
+    assert!(extracted.pages.len() >= 2);
+    assert_eq!(rendered.claims[1].location, "page:2");
+    let receipt = call(&pdf_tool(&env), &env.ctx(), args).await.unwrap();
+    let stored = env.stored_claims(&file_id(&receipt)).await;
+    let locations: Vec<&str> = stored.iter().map(|c| c.3.as_str()).collect();
+    assert_eq!(locations, ["page:1", "page:2"]);
+    assert!(stored.iter().all(|c| c.4));
+    assert_eq!(receipt["cited_claims"], 2);
+}
+
+fn witness_free() -> katwork::docs::tools::RenderPdfFn {
+    std::sync::Arc::new(|c, s, l| {
+        render_pdf_report(c, s, l).map(|r| Rendered { own_pdf: None, ..r })
+    })
+}
+
+#[sqlx::test]
+async fn pdf_without_the_renderers_witness_keeps_the_suspect_rule(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (_, a) = env.cited("แหล่ง 1").await;
+    let tool = WritePdfReport::with_renderer(env.deps(), witness_free());
+    let args = doc_args(
+        "w",
+        vec![para(vec![claim(
+            "รายได้รวมของบริษัทเท่ากับ 1,250 ล้านบาท เพิ่มขึ้นจากปีก่อน",
+            "fact",
+            &[a],
+        )])],
+    );
+    assert_eq!(
+        code(call(&tool, &env.ctx(), args).await),
+        "read_back_failed"
+    );
+    assert_eq!(env.output_versions().await, 0);
+    assert_eq!(env.claims().await, 0);
+}
+
+#[sqlx::test]
+async fn pdf_with_another_renders_witness_keeps_the_suspect_rule(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (_, a) = env.cited("แหล่ง 1").await;
+    let other = std::sync::Arc::new(content(json!([para(vec![json!("other")])])));
+    let render: katwork::docs::tools::RenderPdfFn = std::sync::Arc::new(move |c, s, l| {
+        let mine = render_pdf_report(c, s, l)?;
+        let theirs = render_pdf_report(&other, &[], l)?;
+        Ok(Rendered {
+            own_pdf: theirs.own_pdf,
+            ..mine
+        })
+    });
+    let tool = WritePdfReport::with_renderer(env.deps(), render);
+    let args = doc_args(
+        "w",
+        vec![para(vec![claim(
+            "รายได้รวมของบริษัทเท่ากับ 1,250 ล้านบาท เพิ่มขึ้นจากปีก่อน",
+            "fact",
+            &[a],
+        )])],
+    );
+    assert_eq!(
+        code(call(&tool, &env.ctx(), args).await),
+        "read_back_failed"
+    );
+    assert_eq!(env.output_versions().await, 0);
+    assert_eq!(env.claims().await, 0);
+}
+
+#[sqlx::test]
+async fn english_claim_in_a_pdf_reads_back_without_the_witness(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (_, a) = env.cited("source one").await;
+    let tool = WritePdfReport::with_renderer(env.deps(), witness_free());
+    let args = json!({"name": "e", "content": {"blocks": [para(vec![
+        json!("Revenue rose in the year. "), claim("Revenue rose", "fact", &[a])])]}});
+    call(&tool, &env.ctx(), args).await.unwrap();
+    assert_eq!(env.output_versions().await, 1);
+}
+
+#[sqlx::test]
+async fn report_over_200_pages_is_too_complex(pool: PgPool) {
+    let limits = DocLimits {
+        max_output_pages: 2,
+        ..DocLimits::default()
+    };
+    let env = Env::with_limits(pool, limits).await;
+    let args = doc_args("long", thai_paragraphs(14));
+    assert_eq!(
+        code(call(&pdf_tool(&env), &env.ctx(), args).await),
+        "file_too_complex"
+    );
+    assert_eq!(env.output_versions().await, 0);
+    assert_eq!(env.claims().await, 0);
+}
+
+#[sqlx::test]
+async fn render_runs_in_the_pool_and_times_out(pool: PgPool) {
+    let limits = DocLimits {
+        call_timeout: Duration::from_millis(1),
+        ..DocLimits::default()
+    };
+    let env = Env::with_limits(pool, limits).await;
+    let args = doc_args("slow", thai_paragraphs(10));
+    let start = Instant::now();
+    let result = bounded(call(&pdf_tool(&env), &env.ctx(), args)).await;
+    assert_eq!(code(result), "doc_timeout");
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(env.output_versions().await, 0);
+    assert_eq!(env.claims().await, 0);
+}
+
+#[sqlx::test]
+async fn write_pdf_report_cancelled_during_its_commit_leaves_pool_clean(pool: PgPool) {
+    use support::{assert_pool_clean, cancel_sql};
+    let env = Env::new(pool.clone()).await;
+    let (_, a) = env.cited("แหล่ง").await;
+    let tool = pdf_tool(&env);
+    let args = doc_args("k", vec![para(vec![claim("ข้อ", "fact", &[a])])]);
+    for table in ["artifact_versions", "citations", "claims", "claim_refs"] {
+        let ctx = env.ctx();
+        let blobs = env.output_blobs().await;
+        cancel_sql::drop_during_statement(&pool, table, || call(&tool, &ctx, args.clone())).await;
+        assert_pool_clean(&pool).await;
+        cancel_sql::probe_write(&pool).await;
+        assert_eq!(env.output_versions().await, 0, "{table}");
+        assert_eq!(env.claims().await, 0, "{table}");
+        assert!(env.output_blobs().await <= blobs + 1, "{table}");
+    }
+    call(&tool, &env.ctx(), args).await.unwrap();
+    assert_eq!(env.output_versions().await, 1);
+}
+
+#[sqlx::test]
+async fn write_pdf_report_records_uncited_numbers(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let tool = pdf_tool(&env);
+    let receipt = call(
+        &tool,
+        &env.ctx(),
+        json!({"name": "u", "content": {"blocks": [para(vec![json!("งบประมาณ 3,450 บาท")])]}}),
+    )
+    .await
+    .unwrap();
+    let stored = env.stored_claims(&file_id(&receipt)).await;
+    assert_eq!(stored.len(), 1, "{stored:?}");
+    assert_eq!(
+        (stored[0].1.as_str(), stored[0].3.as_str(), stored[0].4),
+        ("number", "block:1", false)
+    );
+    assert_eq!(receipt["uncited"].as_array().unwrap().len(), 1);
+    let table = json!({"type": "table", "header": [], "rows": [[["งบประมาณ 3,450 บาท"]]]});
+    let receipt = call(
+        &tool,
+        &env.ctx(),
+        json!({"name": "t", "content": {"blocks": [para(vec![json!("ก")]), table]}}),
+    )
+    .await
+    .unwrap();
+    let stored = env.stored_claims(&file_id(&receipt)).await;
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].3, "block:2");
+    let receipt = call(
+        &tool,
+        &env.ctx(),
+        json!({"name": "y", "content": {"title": "ปี 2567", "blocks": []}}),
+    )
+    .await
+    .unwrap();
+    let stored = env.stored_claims(&file_id(&receipt)).await;
+    assert_eq!(stored[0].3, "block:0");
+}
+
+/// Each block's pieces joined, as (page, text).
+fn joined_blocks(extracted: &Extracted) -> Vec<(u32, String)> {
+    let mut out: Vec<(u32, u32, String)> = Vec::new();
+    for block in &extracted.blocks {
+        let docs::Locator::PdfPage { page } = block.locator else {
+            continue;
+        };
+        match out.last_mut() {
+            Some((p, ordinal, text)) if *p == page && *ordinal == block.ordinal => {
+                text.push_str(&block.text)
+            }
+            _ => out.push((page, block.ordinal, block.text.clone())),
+        }
+    }
+    out.into_iter().map(|(p, _, t)| (p, t)).collect()
+}
+
+#[sqlx::test]
+async fn write_pdf_report_places_a_claim_that_breaks_across_pages(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (_, a) = env.cited("แหล่ง 1").await;
+    let rows = [row(a, "x")];
+    let second = format!("ข้อความที่ยาวและขึ้นหน้าใหม่ {}", thai(380, 3));
+    let build = |k: usize| -> Vec<Value> {
+        let mut blocks = vec![para(vec![claim("ข้อแรกของรายงาน", "fact", &[a])])];
+        blocks.extend((0..k).map(|i| para(vec![json!(format!("บรรทัดที่ {}", thai(20, i)))])));
+        blocks.push(para(vec![claim(&second, "fact", &[a])]));
+        blocks
+    };
+    let want = key(&second);
+    let mut found = None;
+    for k in 1..=200 {
+        let c = content(json!(build(k)));
+        let rendered = render(&c, &rows);
+        let extracted = pdf_text(&rendered.bytes);
+        let whole = joined_blocks(&extracted)
+            .iter()
+            .any(|(page, text)| *page <= 2 && key(text).contains(&want));
+        if !whole && rendered.claims[1].location == "page:1" {
+            found = Some(k);
+            break;
+        }
+    }
+    let k = found.expect("no k broke the claim across pages");
+    let receipt = call(&pdf_tool(&env), &env.ctx(), doc_args("b", build(k)))
+        .await
+        .unwrap();
+    let stored = env.stored_claims(&file_id(&receipt)).await;
+    assert_eq!(stored[1].3, "page:1");
+}
+
+#[sqlx::test]
+async fn write_pdf_report_refuses_unknown_citations(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let args = doc_args(
+        "f",
+        vec![para(vec![claim("ข้อ", "fact", &[CitationId::new()])])],
+    );
+    assert_eq!(
+        code(call(&pdf_tool(&env), &env.ctx(), args).await),
+        "citation_unknown"
+    );
+    assert_eq!(env.output_versions().await, 0);
+}
+
+#[sqlx::test]
+async fn write_pdf_report_replay_returns_the_stored_version(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (_, a) = env.cited("แหล่ง 1").await;
+    let tool = pdf_tool(&env);
+    let ctx = env.ctx();
+    let args = doc_args("r", vec![para(vec![claim("ข้อสรุป", "fact", &[a])])]);
+    let first = call(&tool, &ctx, args.clone()).await.unwrap();
+    let second = call(&tool, &ctx, args).await.unwrap();
+    assert_eq!(first, second);
+    assert_eq!(env.output_versions().await, 1);
+    assert_eq!(env.claims().await, 1);
+}
+
+#[sqlx::test]
+async fn write_pdf_report_is_trusted_output(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let registry = ToolRegistry::standard(&env.deps());
+    let tool = registry.get("write_pdf_report").unwrap();
+    assert_eq!(tool.side_effect(), SideEffect::Draft);
+    assert_eq!(tool.output_trust(), katwork::agent::OutputTrust::Trusted);
+}
+
+#[sqlx::test]
+async fn write_pdf_report_refuses_characters_without_a_glyph(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let args = doc_args("a", vec![para(vec![json!("٤٥٠")])]);
+    let error = call(&pdf_tool(&env), &env.ctx(), args).await.unwrap_err();
+    assert_eq!(error.code(), "invalid_args");
+    let shown = format!("{error:?} {error}");
+    assert!(shown.contains("unsupported_character U+0664"), "{shown}");
+    assert!(!shown.contains('٤'));
+    assert_eq!(env.output_versions().await, 0);
 }
