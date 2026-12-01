@@ -11,7 +11,7 @@ bench/katbench/
   worlds/<world-id>/       one world and its gold, for example worlds/minutes-m1/
 ```
 
-A world directory holds its files and its gold. Results are appended to the set and never rewritten.
+A world directory holds its files and its gold. Results are appended to the world and never rewritten.
 
 ## Rules
 
