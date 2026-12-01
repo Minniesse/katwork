@@ -151,6 +151,10 @@ pub(super) fn check(
         DeriveOp::PercentChange if decrease && value.effective.is_sign_positive() => {
             (-value.effective, result)
         }
+        // A sum, a ratio or a share has no direction to read.
+        DeriveOp::Sum | DeriveOp::Ratio | DeriveOp::Share if increase || decrease => {
+            return open("arithmetic_mismatch", json!({"reason": "direction"}));
+        }
         // a is the earlier value: a direction word must match the sign of b - a, and the
         // claim then states the size of the change.
         DeriveOp::Difference if increase || decrease => {

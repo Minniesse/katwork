@@ -68,19 +68,31 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
             if !field_dates[k].iter().any(same) {
                 continue;
             }
-            let own = if k == 0 {
+            if k == 0 {
+                // A date in the quote takes the words of its own clause of the block, and of
+                // every cell fact that carries no other date.
                 let lent: Vec<(&str, bool)> = scan
                     .fields
                     .iter()
                     .enumerate()
-                    .filter(|(j, _)| *j == 0 || field_dates[*j].iter().all(same))
+                    .filter(|(j, _)| *j > 0 && field_dates[*j].iter().all(same))
                     .map(|(_, f)| *f)
                     .collect();
-                Source::read_with(&lent, Some((&scan.numbers, &scan.dates)), ctx)
-            } else {
-                Source::read(&[(text, *strong)], ctx)
-            };
-            if let Ok(own) = own {
+                for d in scan.dates.iter().filter(|d| same(d)) {
+                    let (from, to) = (d.start as usize, d.end as usize);
+                    let Some(clause) = scan.clause_at(from, to - from) else {
+                        continue;
+                    };
+                    let mut fields = vec![(clause.as_str(), true)];
+                    fields.extend(lent.iter().copied());
+                    if let Ok(own) = Source::read(&fields, ctx) {
+                        result = subject::check(&subject.words, &[], &own, true);
+                    }
+                    if result.is_ok() {
+                        break;
+                    }
+                }
+            } else if let Ok(own) = Source::read(&[(text, *strong)], ctx) {
                 result = subject::check(&subject.words, &[], &own, true);
             }
         }

@@ -211,7 +211,7 @@ fn word_at(chars: &[char], at: usize, word: &[char]) -> bool {
 }
 
 /// A Thai letter, vowel or mark (Thai digits are ASCII after `normalize_th`; `฿` is a sign).
-fn is_thai(c: char) -> bool {
+pub(super) fn is_thai(c: char) -> bool {
     ('\u{0E01}'..='\u{0E4E}').contains(&c) && c != '\u{0E3F}'
 }
 
@@ -390,10 +390,11 @@ impl Source {
     /// A Latin or digit word equals a whole such word of the source; a Thai word of at most 3
     /// code points that stood alone equals a whole Thai run; a longer Thai word occurs in the
     /// source's match key.
-    fn has(&self, term: &Term) -> bool {
+    pub(super) fn has(&self, term: &Term) -> bool {
         if term.text == "a" {
-            // A small `a` kept as an entity letter is found as `A` too.
-            return self.latin.contains("a") || self.latin.contains("A");
+            // A small `a` kept as an entity letter matches only a capital `A` standing alone: a
+            // source's article is not it.
+            return self.latin.contains("A");
         }
         if !term.text.starts_with(is_thai) {
             return self.latin.contains(&term.text);

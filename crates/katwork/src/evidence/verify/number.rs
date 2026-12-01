@@ -31,6 +31,8 @@ pub(super) struct Qty {
     pub index: Option<usize>,
     /// Percentage points or basis points, not a percent.
     pub per: Per,
+    /// Read as a loss on a "profit (loss)" line: its sign was turned.
+    pub flipped: bool,
 }
 
 impl Qty {
@@ -59,6 +61,7 @@ impl Qty {
             ambiguous: n.conf < MIN_CONF && !n.alts.is_empty(),
             index,
             per: per_after(text, n.end as usize),
+            flipped: false,
         })
     }
 }
@@ -151,6 +154,45 @@ pub(super) fn context(r: &ResolvedRef, ctx: &Ctx) -> Context {
     })
 }
 
+/// Scale words a unit text may state that `find_numbers` does not read after `1` ("in
+/// thousands", "(Millions of Baht)", "THB thousands", "Unit: millions").
+const SCALE_WORDS: &[&str] = &[
+    "thousand",
+    "thousands",
+    "million",
+    "millions",
+    "billion",
+    "billions",
+    "mn",
+    "bn",
+    "000",
+];
+
+/// Whether the ref states a scale that no reading could read: its context read nothing, and its
+/// header unit, unit context or row or column header (each not instruction-like) holds a scale
+/// word. Its figures are then held open (`scale_unstated`).
+pub(super) fn scale_unread(r: &ResolvedRef, context: &Context) -> bool {
+    let ResolvedRef::Ok {
+        unit_context, cell, ..
+    } = r
+    else {
+        return false;
+    };
+    if context.is_some() {
+        return false;
+    }
+    let mut texts: Vec<&str> = unit_context.iter().map(String::as_str).collect();
+    if let Some(cell) = cell {
+        for text in [&cell.header_unit, &cell.row_header, &cell.col_header] {
+            texts.extend(text.as_deref());
+        }
+    }
+    texts
+        .into_iter()
+        .filter(|t| instruction_like(t).is_none())
+        .any(|t| has_word(t, SCALE_WORDS))
+}
+
 /// Why a ref yields no quantities to compare, as a check code.
 pub(super) type Stop = (CheckMethod, &'static str, Value);
 
@@ -180,6 +222,7 @@ pub(super) fn quantities(scan: &Scan, method: CheckMethod) -> Result<Vec<Qty>, S
                 ambiguous: false,
                 index: None,
                 per: Per::Unit,
+                flipped: false,
             };
             let qty = if thousands > 0 {
                 // The format shows the value in thousands, millions...: that is its stated scale.
@@ -349,16 +392,105 @@ const LOSS_WORDS: &[&str] = &["ขาดทุน", "loss", "losses", "deficit"]
 /// The equal figures of one quote tried for a part that meets the claim's subject.
 const MAX_EQUAL_TRIED: usize = 64;
 
+/// The code points of one ref's figure parts read in all.
+const MAX_PART_CODE_POINTS: usize = 400_000;
+
 /// A label in which a gain word stands directly before a bracketed loss word ("กำไร
 /// (ขาดทุน)", "profit (loss)", "profit/(loss)", "income (loss)"): on its line a bracketed
 /// figure is a loss. The reverse label ("ขาดทุน (กำไร)", "loss (gain)") shows a gain that way.
 fn gain_then_loss(text: &str) -> bool {
-    let key = match_key(text).text;
-    GAIN_WORDS.iter().any(|gain| {
-        LOSS_WORDS.iter().any(|loss| {
-            key.contains(&format!("{gain}({loss})")) || key.contains(&format!("{gain}/({loss})"))
+    labels(text, GAIN_WORDS, LOSS_WORDS)
+}
+
+/// A reversed label: a loss word directly before a bracketed gain word, or a bracketed gain word
+/// directly before a loss word (`ขาดทุน (กำไร)`, `loss (gain)`, `(กำไร) ขาดทุน`).
+fn loss_then_gain(text: &str) -> bool {
+    labels(text, LOSS_WORDS, GAIN_WORDS) || {
+        let key = label_key(text);
+        GAIN_WORDS.iter().any(|gain| {
+            LOSS_WORDS
+                .iter()
+                .any(|loss| at_word_start(&key, &format!("({gain}){loss}")))
+        })
+    }
+}
+
+/// Whether `first`, then an optional `/`, then `second` in brackets occur together in `text`'s
+/// match key, the Latin word starting at a word edge ("regain (loss)" is no label).
+fn labels(text: &str, first: &[&str], second: &[&str]) -> bool {
+    let key = label_key(text);
+    first.iter().any(|a| {
+        second.iter().any(|b| {
+            at_word_start(&key, &format!("{a}({b})")) || at_word_start(&key, &format!("{a}/({b})"))
         })
     })
+}
+
+/// `normalize_th(text)` with the spaces beside brackets and slashes removed, so `profit (loss)`
+/// and `profit/(loss)` read as `profit(loss)` and `profit/(loss)` while words keep their spaces.
+fn label_key(text: &str) -> String {
+    let chars: Vec<char> = katwork_thai::normalize_th(text).text.chars().collect();
+    let sign = |c: Option<&char>| c.is_some_and(|c| matches!(c, '(' | ')' | '/'));
+    chars
+        .iter()
+        .enumerate()
+        .filter(|(i, c)| {
+            **c != ' '
+                || !(sign(chars.get(i + 1)) || i.checked_sub(1).is_some_and(|p| sign(chars.get(p))))
+        })
+        .map(|(_, c)| *c)
+        .collect()
+}
+
+/// `needle` occurs in `key` where the code point before it is not a Latin letter or digit.
+fn at_word_start(key: &str, needle: &str) -> bool {
+    key.match_indices(needle).any(|(at, _)| {
+        key[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric())
+    })
+}
+
+/// Whether a claim word is found in `texts` only inside brackets (`increase (decrease)`,
+/// `surplus (deficit)`, `รายได้ (ค่าใช้จ่าย)`): such a word names the other sign of the line.
+fn only_bracketed(words: &[subject::Term], texts: &[String], ctx: &Ctx) -> bool {
+    let mut inside = String::new();
+    let mut outside = String::new();
+    for text in texts {
+        let mut depth = 0usize;
+        for c in text.chars() {
+            match c {
+                '(' => {
+                    depth += 1;
+                    inside.push(' ');
+                    outside.push(' ');
+                }
+                ')' => {
+                    depth = depth.saturating_sub(1);
+                    inside.push(' ');
+                    outside.push(' ');
+                }
+                c if depth > 0 => {
+                    inside.push(c);
+                    outside.push(' ');
+                }
+                c => {
+                    outside.push(c);
+                    inside.push(' ');
+                }
+            }
+        }
+        inside.push_str(" | ");
+        outside.push_str(" | ");
+    }
+    let (Ok(inside), Ok(outside)) = (
+        Source::read(&[(inside.as_str(), true)], ctx),
+        Source::read(&[(outside.as_str(), true)], ctx),
+    ) else {
+        return false;
+    };
+    words.iter().any(|w| inside.has(w) && !outside.has(w))
 }
 
 /// The words that make a sign-only difference a matter of wording ("a loss of 1,250" against
@@ -631,7 +763,20 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
         Ok(sources) => sources,
         Err(stop) => return vec![stopped(stop, at)],
     };
+    if scan.scale_unread && !sources.is_empty() && sources.iter().all(|s| s.scale == 0) {
+        return vec![stopped(
+            (
+                CheckMethod::Number,
+                "scale_unstated",
+                json!({"reason": "unit_text_unread"}),
+            ),
+            at,
+        )];
+    }
     // On a line labelled "profit (loss)", a bracketed figure is the loss a loss claim names.
+    // The headers are read once; a figure's own part only when the quote holds such a label,
+    // and only for figures of the claim's size, at most MAX_EQUAL_TRIED of them. A reversed
+    // label anywhere beside the figure keeps the plain reading.
     let flips = claim.loss && mine.effective.is_sign_positive();
     let headers: String = scan
         .fields
@@ -641,40 +786,51 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
         .map(|(text, _)| *text)
         .collect::<Vec<_>>()
         .join(" | ");
-    // The headers are read once; a figure's own part only when the quote holds such a label,
-    // and only for figures of the claim's size, at most MAX_EQUAL_TRIED of them.
     let header_label = flips && gain_then_loss(&headers);
+    let header_reversed = flips && loss_then_gain(&headers);
     let quote_label = flips && gain_then_loss(scan.exact);
     let mut looked = 0;
     let mut labelled = |s: &Qty| {
-        if header_label {
-            return true;
-        }
-        if !quote_label || s.effective.abs() != mine.effective.abs() {
+        if !flips || header_reversed || s.effective.abs() != mine.effective.abs() {
             return false;
         }
         let Some(i) = s.index else {
-            return true;
+            return header_label || (quote_label && !loss_then_gain(scan.exact));
         };
+        if !header_label && !quote_label {
+            return false;
+        }
         looked += 1;
-        looked <= MAX_EQUAL_TRIED
-            && scan
-                .part(i)
-                .is_some_and(|(readings, _)| readings.iter().any(|t| gain_then_loss(t)))
+        if looked > MAX_EQUAL_TRIED {
+            return false;
+        }
+        let Some((spans, _)) = scan.part(i) else {
+            return false;
+        };
+        let texts: Vec<String> = spans.iter().map(|span| scan.text(*span)).collect();
+        let here = texts.iter().any(|t| gain_then_loss(t));
+        let reversed = texts.iter().any(|t| loss_then_gain(t));
+        (header_label || here) && !reversed
     };
     let sources: Vec<Qty> = sources
         .into_iter()
         .map(|mut s| {
-            if flips && labelled(&s) {
+            if labelled(&s) {
                 s.raw = -s.raw;
                 s.effective = -s.effective;
+                s.flipped = true;
             }
             s
         })
         .collect();
     // The subject rule over a source figure's own part (a cell's value: the whole ref), and
-    // whether a range, product or alternative joins it to another figure.
-    let part_met = |s: &Qty| -> (Result<(), subject::Miss>, bool) {
+    // whether a range, product or alternative joins it to another figure. Each distinct part is
+    // read once (a joined group's figures share theirs), and at most MAX_PART_CODE_POINTS of a
+    // ref are read in all.
+    let mut read_parts: std::collections::HashMap<Vec<(usize, usize)>, Result<(), subject::Miss>> =
+        std::collections::HashMap::new();
+    let mut budget = MAX_PART_CODE_POINTS;
+    let mut part_met = |s: &Qty| -> (Result<(), subject::Miss>, bool, Vec<String>) {
         let miss = |code: &'static str, detail| subject::Miss {
             verdict: CheckVerdict::Inconclusive,
             code,
@@ -689,6 +845,9 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                     true,
                 ),
                 false,
+                std::iter::once(scan.exact.to_owned())
+                    .chain(std::iter::once(headers.clone()))
+                    .collect(),
             ),
             Some(None) => (
                 Err(miss(
@@ -696,15 +855,35 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                     json!({"reason": "figure_not_located"}),
                 )),
                 false,
+                vec![],
             ),
-            Some(Some((readings, joined))) => {
-                let met = readings.iter().try_for_each(|text| {
+            Some(Some((spans, joined))) => {
+                let mut texts: Vec<String> = Vec::new();
+                if let Some(met) = read_parts.get(&spans) {
+                    return (met.clone(), joined, texts);
+                }
+                let size: usize = spans.iter().map(|(a, b)| b - a).sum();
+                if size > budget {
+                    return (
+                        Err(miss(
+                            "number_ambiguous",
+                            json!({"reason": "too_many_equal_figures"}),
+                        )),
+                        joined,
+                        texts,
+                    );
+                }
+                budget -= size;
+                texts = spans.iter().map(|span| scan.text(*span)).collect();
+                let met = texts.iter().try_for_each(|text| {
                     let mut own = Source::read(&[(text.as_str(), true)], ctx)
                         .map_err(|_| miss("text_too_long", json!({})))?;
                     own.extend(scan.headers.clone());
                     subject::check(&claim.subject.words, &claim.subject.periods, &own, true)
                 });
-                (met, joined)
+                read_parts.insert(spans, met.clone());
+                texts.push(headers.clone());
+                (met, joined, texts)
             }
         }
     };
@@ -726,14 +905,14 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                 .collect();
             let mut tried = Vec::new();
             for s in candidates.iter().take(MAX_EQUAL_TRIED) {
-                let (met, joined) = part_met(s);
+                let (met, joined, texts) = part_met(s);
                 let ok = met.is_ok();
-                tried.push((*s, joined, met));
+                tried.push((*s, joined, met, texts));
                 if ok {
                     break;
                 }
             }
-            let found = tried.iter().position(|(_, _, met)| met.is_ok());
+            let found = tried.iter().position(|(_, _, met, _)| met.is_ok());
             if found.is_none() && candidates.len() > MAX_EQUAL_TRIED {
                 return vec![stopped(
                     (
@@ -744,7 +923,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                     at,
                 )];
             }
-            let Some((s, joined, met)) =
+            let Some((s, joined, met, texts)) =
                 (!tried.is_empty()).then(|| tried.swap_remove(found.unwrap_or(0)))
             else {
                 return vec![stopped(
@@ -752,6 +931,21 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                     at,
                 )];
             };
+            // A word found only in a bracketed alternative names the line's other sign.
+            if met.is_ok()
+                && !s.flipped
+                && s.effective.is_sign_positive()
+                && only_bracketed(&claim.subject.words, &texts, ctx)
+            {
+                return vec![stopped(
+                    (
+                        CheckMethod::Number,
+                        "sign_differs",
+                        json!({"reason": "bracketed_alternative"}),
+                    ),
+                    at,
+                )];
+            }
             out.push(settle(
                 Compared::Equal(Basis::Exact),
                 met,

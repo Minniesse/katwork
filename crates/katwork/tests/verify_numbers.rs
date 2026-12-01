@@ -566,9 +566,13 @@ fn dropped_comparator_on_a_number_is_not_passed() {
 
 #[test]
 fn comparator_belongs_to_a_different_figure() {
-    // The counts agree (one "more than" each), but the source's belongs to the 3.
+    // The counts agree (one "more than" each), but the source's belongs to the 3 (and the
+    // words "more than" sit in the 3's clause, so the subject is not met either).
     let c = number("more than 5 staff", q("5 staff and more than 3 managers"));
-    assert_eq!(status(&c), (ClaimStatus::Unverified, "qualifier_mismatch"));
+    assert_eq!(
+        status(&c),
+        (ClaimStatus::Unverified, "subject_not_in_source")
+    );
     assert!(
         of_method(&c, CheckMethod::Qualifier)
             .iter()
@@ -817,7 +821,8 @@ fn year_in_claim_is_not_a_quantity() {
 
 #[test]
 fn ordinal_beside_a_figure_is_not_ambiguous() {
-    let text = "งบ 1,250 ล้านบาท วาระที่ 3";
+    // The ordinal stands before the figure: a figure after a Thai space would end its clause.
+    let text = "วาระที่ 3 งบ 1,250 ล้านบาท";
     assert_figure(&number(text, q(text)), OK);
 }
 
@@ -1931,6 +1936,204 @@ fn fix_round_2_edges() {
     );
     let early = format!("{}cost 1", "x 1; ".repeat(63));
     assert_figure(&number("cost 1", q(&early)), OK);
+}
+
+// ---------------------------------------------------------------- fix round 3
+
+#[test]
+fn a_one_figure_clause_is_read_like_any_other() {
+    let miss = (Inconclusive, "subject_not_in_source");
+    for (text, source) in [
+        ("ค่าใช้จ่าย 1,250 ล้านบาท", "รายได้ 1,250 ล้านบาท ค่าใช้จ่ายคงที่"),
+        ("ค่าใช้จ่าย 1,250", "รายได้ 1,250 ส่วนค่าใช้จ่ายคงที่"),
+        ("costs 1,250", "revenue 1,250 and costs unchanged"),
+        ("cost 1,250", "revenue 1,250 but cost unchanged"),
+        ("cost 1,250", "revenue 1,250: cost flat"),
+        ("cost 1,250", "revenue 1,250 - cost flat"),
+        ("cost 1,250", "revenue 1,250 (cost flat)"),
+    ] {
+        assert_figure(&number(text, q(source)), miss);
+    }
+    assert_figure(
+        &number(
+            "cost 1,250",
+            in_block("1,250 cost", "revenue 1,250 cost; other 5"),
+        ),
+        miss,
+    );
+    for (text, source) in [
+        ("staff 5", "5 staff"),
+        ("revenue 1,250 baht", "revenue 1,250 baht"),
+        ("revenue 1,250", "revenue: 1,250"),
+        ("ค่าใช้จ่าย 1,250 ล้านบาท", "ค่าใช้จ่าย 1,250 ล้านบาท"),
+    ] {
+        assert_figure(&number(text, q(source)), OK);
+    }
+}
+
+#[test]
+fn more_joiners_hold_both_figures() {
+    let held = (ClaimStatus::Unverified, "qualifier_mismatch");
+    for (text, source) in [
+        ("รายได้ 1,250", "รายได้ระหว่าง 1,250 และ 1,300"),
+        ("ratio 3", "ratio 3:2"),
+        ("ratio 3", "ratio 3 : 1"),
+        ("score 3", "score 3:2"),
+        ("odds 1", "odds 1:3"),
+        ("revenue 1,250", "revenue 1,250 : 1,300"),
+        ("revenue 1,250", "revenue 1,250 ÷ 2"),
+        ("revenue 1,250", "revenue 1,250 minus 1,300"),
+        ("revenue 1,250", "revenue 1,250 less 1,300"),
+        ("revenue 1,250", "revenue 1,250 plus 1,300"),
+        ("revenue 1,250", "revenue 1,250 = 1,300"),
+        ("revenue 1,250", "revenue 1,250 & 1,300"),
+        ("revenue 1,250", "revenue 1,250 times 2"),
+        ("revenue 1,250", "revenue 1,250 plus or minus 10"),
+        ("revenue 1,250", "revenue 1,250 till 1,300"),
+        ("revenue 1,250", "revenue 1,250 and/or 1,300"),
+        ("revenue 1,250", "revenue 1,250 vs 1,300"),
+        ("revenue 1,250", "revenue 1,250 versus 1,300"),
+        ("รายได้ 1,250", "รายได้ 1,250 คูณ 2"),
+    ] {
+        assert_eq!(status(&number(text, q(source))), held, "{text} / {source}");
+    }
+    // A slash between two figures reads as one code: nothing to compare, never a pass.
+    assert_eq!(
+        status(&number("revenue 1,250", q("revenue 1,250 / 2"))).0,
+        ClaimStatus::Unverified
+    );
+}
+
+#[test]
+fn a_bracketed_alternative_is_not_the_figure() {
+    let held = (Inconclusive, "sign_differs");
+    for (text, source) in [
+        (
+            "decrease in cash 1,250",
+            "increase (decrease) in cash 1,250",
+        ),
+        (
+            "decrease in cash 1,250",
+            "net increase (decrease) in cash equivalents 1,250",
+        ),
+        ("deficit 1,250", "surplus (deficit) 1,250"),
+        ("expense 1,250", "income (expense) 1,250"),
+        ("payments 1,250", "receipts (payments) 1,250"),
+        ("outflow 1,250", "net cash inflow (outflow) 1,250"),
+        ("liabilities 1,250", "assets (liabilities) 1,250"),
+        ("ค่าใช้จ่าย 1,250", "รายได้ (ค่าใช้จ่าย) 1,250"),
+        ("เงินสด ลดลง 1,250", "เงินสด เพิ่มขึ้น (ลดลง) 1,250"),
+        ("loss 1,250", "gain on sale (loss) 1,250"),
+        ("loss 1,250", "regain (loss) (1,250)"),
+    ] {
+        let c = number(text, q(source));
+        assert_figure(&c, held);
+        assert_eq!(
+            status(&c),
+            (ClaimStatus::Unverified, "sign_differs"),
+            "{text}"
+        );
+    }
+    // A reversed label anywhere beside the figure keeps the bracket a gain.
+    for r in [
+        cell(col(
+            row(number_cell("-1250"), "ขาดทุน (กำไร) จากอัตราแลกเปลี่ยน"),
+            "กำไร (ขาดทุน) สุทธิ",
+        )),
+        cell(row(
+            number_cell("-1250"),
+            "กำไร(ขาดทุน)ก่อนภาษี | ขาดทุน (กำไร) จากอัตราแลกเปลี่ยน",
+        )),
+    ] {
+        assert_figure(&number("ขาดทุน 1,250", r), held);
+    }
+    // The word outside the brackets is the figure's.
+    assert_figure(
+        &number(
+            "increase in cash 1,250",
+            q("increase (decrease) in cash 1,250"),
+        ),
+        OK,
+    );
+}
+
+#[test]
+fn fix_round_3_edges() {
+    let miss = (Inconclusive, "subject_not_in_source");
+    // A small a needs a capital A standing alone in the source.
+    assert_figure(
+        &number("plan a budget 1,250", q("Plan B has a budget of 1,250")),
+        miss,
+    );
+    assert_figure(
+        &number(
+            "Entity a revenue 1,250",
+            q("Entity B reported a revenue of 1,250"),
+        ),
+        miss,
+    );
+    let c = derived(
+        "plan a total 30",
+        DeriveOp::Sum,
+        vec![
+            q("Plan B has a travel budget 10"),
+            q("Plan B has a food budget 20"),
+        ],
+    );
+    assert_figure(&c, miss);
+    // A date in the quote is bound to its clause.
+    assert_figure(
+        &date(
+            "seminar 1 October 2025",
+            q("seminar moved; meeting 1 October 2025"),
+        ),
+        miss,
+    );
+    assert_figure(
+        &date(
+            "meeting 1 October 2025",
+            q("seminar moved; meeting 1 October 2025"),
+        ),
+        OK,
+    );
+    // A unit text with no readable scale holds the figure open.
+    let unread = (Inconclusive, "scale_unstated");
+    for text in ["revenue 1,250", "revenue 1,250,000"] {
+        let r = with_unit_context(cell(row(number_cell("1250"), "revenue")), "in thousands");
+        assert_figure(&number(text, r), unread);
+        let r = cell(col(
+            row(number_cell("1250"), "revenue"),
+            "(Millions of Baht)",
+        ));
+        assert_figure(&number(text, r), unread);
+        let r = with_unit_context(cell(row(number_cell("1250"), "revenue")), "Unit: millions");
+        assert_figure(&number(text, r), unread);
+    }
+    // A direction word on a sum, ratio or share is held open.
+    let held = (Inconclusive, "arithmetic_mismatch");
+    assert_figure(
+        &derived(
+            "share decreased 25%",
+            DeriveOp::Share,
+            vec![q("share 25"), q("share 100")],
+        ),
+        held,
+    );
+    assert_figure(
+        &derived(
+            "total fell 30",
+            DeriveOp::Sum,
+            vec![q("travel 10"), q("food 20")],
+        ),
+        held,
+    );
+}
+
+/// Known gap: a subject word inside a compound of the source (`cost` in `cost-center`) is a
+/// whole word there and passes. Pinned so a fix shows up.
+#[test]
+fn known_gaps_compound_subject() {
+    assert_figure(&number("cost 1,250", q("cost-center 1,250")), OK);
 }
 
 // ---------------------------------------------------------------- lists

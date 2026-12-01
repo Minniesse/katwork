@@ -162,3 +162,35 @@ fn loss_figures_200k() {
     };
     timed("loss figures, 200000 code points", &claim);
 }
+
+/// One ref quoting `pattern` repeated whole up to `code_points`, against `cost 1`: every figure
+/// equals the claim's and a joiner chains them all into one part.
+fn joined_figures(label: &str, pattern: &str, code_points: usize) {
+    let quote = pattern.repeat(code_points / pattern.chars().count());
+    let len = quote.chars().count() as u32;
+    let claim = ClaimInput {
+        kind: ClaimKind::Number,
+        text: "cost 1".into(),
+        cited: true,
+        derive: None,
+        refs: vec![ResolvedRef::Ok {
+            exact: quote.clone(),
+            block_text: quote,
+            quote_start: 0,
+            quote_end: len,
+            unit_context: None,
+            cell: None,
+            sheet: None,
+            quality: RefQuality::Full,
+        }],
+    };
+    timed(&format!("{label}, {code_points} code points"), &claim);
+}
+
+#[test]
+#[ignore = "a measurement, run by hand in release"]
+fn joined_figures_200k() {
+    joined_figures("x 1 x 1 ...", "x 1 ", 200_000);
+    joined_figures("1 to 1 to ...", "1 to ", 200_000);
+    joined_figures("1 or 1 or ...", "1 or ", 200_000);
+}
