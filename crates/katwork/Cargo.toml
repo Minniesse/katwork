@@ -61,6 +61,11 @@ rust_decimal.workspace = true
 # support: a Kat's document holds no pictures.
 docx-rs = { version = "=0.4.22", default-features = false }
 rust_xlsxwriter = { version = "=0.101.0", default-features = false }
+# The PDF report writer (Task 32): Typst with KatWork's own World (no file, package or system font).
+typst.workspace = true
+typst-pdf.workspace = true
+typst-layout.workspace = true
+comemo.workspace = true
 # Bidi classes, to refuse right-to-left letters in a writer's content (they reorder figures).
 unicode-bidi = { version = "0.3.18", default-features = false, features = ["hardcoded-data"] }
 
