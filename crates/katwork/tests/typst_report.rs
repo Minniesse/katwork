@@ -1,6 +1,6 @@
 #![allow(
     clippy::disallowed_methods,
-    reason = "Test fixtures drain SQL; lock probes hold their own connections"
+    reason = "The shared writer environment drains SQL"
 )]
 //! The PDF report writer (SP2a Task 32).
 #[path = "support/files.rs"]

@@ -2471,6 +2471,7 @@ const DISALLOWED_METHODS_WAIVERS: &[&str] = &[
     "crates/katwork/tests/support/legacy.rs",
     "crates/katwork/tests/support/locks.rs",
     "crates/katwork/tests/support/mod.rs",
+    "crates/katwork/tests/typst_report.rs",
 ];
 
 /// Why `code` (comments removed, literals kept) switches off the clippy layer or pulls in a
