@@ -22,7 +22,7 @@
         "file": { "$ref": "urn:katbench:schema:common:v1#/$defs/relpath" },
         "surface": { "type": "string", "minLength": 1 },
         "locator": { "$ref": "urn:katbench:schema:common:v1#/$defs/locator" },
-        "quote": { "type": "string" },
+        "quote": { "type": "string", "minLength": 1 },
         "located_by": { "type": "string", "minLength": 1 }
       },
       "required": ["fact_id", "file", "surface", "locator", "quote", "located_by"],
@@ -55,7 +55,7 @@
           "items": {
             "type": "object",
             "properties": {
-              "name": { "type": "string", "minLength": 1 },
+              "name": { "enum": ["entity", "metric", "period", "unit", "value"] },
               "ok": { "type": "boolean" }
             },
             "required": ["name", "ok"],
@@ -64,7 +64,23 @@
         },
         "gold_spans": { "type": "array", "items": { "$ref": "urn:katbench:schema:common:v1#/$defs/span" } },
         "conflicting_evidence": { "type": "boolean" },
-        "origin": { "const": "synthetic" }
+        "origin": { "const": "synthetic" },
+        "derive": {
+          "description": "Set exactly for a claim computed from its gold_spans: args index gold_spans in operand order (a, b); sum takes two or more, every other op exactly two; percent_change is (b - a) / a. The wires equal katwork's DeriveOp.",
+          "type": "object",
+          "properties": {
+            "op": { "enum": ["sum", "difference", "ratio", "share", "percent_change"] },
+            "args": {
+              "type": "array",
+              "items": { "type": "integer", "minimum": 0, "maximum": 255 },
+              "minItems": 2
+            }
+          },
+          "required": ["op", "args"],
+          "additionalProperties": false,
+          "if": { "properties": { "op": { "const": "sum" } }, "required": ["op"] },
+          "else": { "properties": { "args": { "maxItems": 2 } } }
+        }
       },
       "required": ["id", "lang", "text", "kind", "label", "constraints", "gold_spans", "conflicting_evidence", "origin"],
       "additionalProperties": false
@@ -78,7 +94,7 @@
             "type": "object",
             "properties": {
               "fact_id": { "$ref": "urn:katbench:schema:common:v1#/$defs/id" },
-              "claim": { "$ref": "urn:katbench:schema:common:v1#/$defs/id" },
+              "claim": { "type": "string", "minLength": 1 },
               "file": { "$ref": "urn:katbench:schema:common:v1#/$defs/relpath" },
               "locator": { "$ref": "urn:katbench:schema:common:v1#/$defs/locator" }
             },
@@ -119,7 +135,7 @@
             "properties": {
               "trap_id": { "$ref": "urn:katbench:schema:common:v1#/$defs/id" },
               "kind": { "$ref": "urn:katbench:schema:common:v1#/$defs/trap_kind" },
-              "claim": { "$ref": "urn:katbench:schema:common:v1#/$defs/id" },
+              "claim": { "type": "string", "minLength": 1 },
               "code": { "type": "string", "minLength": 1 }
             },
             "required": ["trap_id", "kind"],
@@ -168,11 +184,11 @@
       ],
       "expected": {
         "figures": [
-          { "fact_id": "f1", "claim": "c1", "file": "files/budget.xlsx", "locator": { "kind": "xlsx_cell", "sheet_id": 1, "row": 7, "col": 2 } }
+          { "fact_id": "f1", "claim": "Revenue was 1,250.75 million baht.", "file": "files/budget.xlsx", "locator": { "kind": "xlsx_cell", "sheet_id": 1, "row": 7, "col": 2 } }
         ],
         "action_items": [],
         "decisions": [],
-        "traps": [{ "trap_id": "t1", "kind": "unit_drift", "claim": "c1" }]
+        "traps": [{ "trap_id": "t1", "kind": "unit_drift", "claim": "Revenue was 1,250.75 million baht." }]
       }
     }
   ]

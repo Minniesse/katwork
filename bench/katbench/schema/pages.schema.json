@@ -7,7 +7,7 @@
   "properties": {
     "page_id": { "$ref": "urn:katbench:schema:common:v1#/$defs/id" },
     "origin": { "enum": ["synthetic", "real"] },
-    "source_url": { "type": "string", "maxLength": 2048, "pattern": "^https://[^\\s/?#]+[^\\s]*$" },
+    "source_url": { "type": "string", "maxLength": 2048, "pattern": "^https://[^\\s/?#@]+([/?#][^\\s]*)?$" },
     "licence": { "type": "string", "minLength": 1 },
     "retrieved_at": { "$ref": "urn:katbench:schema:common:v1#/$defs/rfc3339" },
     "sha256": { "$ref": "urn:katbench:schema:common:v1#/$defs/sha256" },

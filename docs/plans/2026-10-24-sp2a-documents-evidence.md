@@ -2823,7 +2823,8 @@ docs/adr/0010-untrusted-content-posture.md, docs/adr/0011-craft-apps-in-katwork.
     pub struct Period { pub r#type: PeriodType /* calendar | fiscal | academic */, pub label: i32, pub era: Era /* be | ce */ }
     pub struct Trap { pub id: String, pub kind: TrapKind, pub facts: Vec<String>, pub files: Vec<String>,
         pub step: String /* the generator stage that planted it */, pub cause: String /* one sentence */ }
-    pub enum TrapKind { ConflictingFigure, StaleFigure, MissingEvidence, UnitDrift, EraMix, InjectedInstruction }
+    pub enum TrapKind { ConflictingFigure, StaleFigure, MissingEvidence, UnitDrift, EraMix, InjectedInstruction,
+        SignError /* a figure with its sign flipped */, RatioError /* a ratio or percentage that does not follow from its operands */ }
 
     pub struct Gold { pub schema: String /* "katbench.gold/v1" */, pub world: String, pub world_sha256: String,
         pub placements: Vec<Placement>, pub claims: Vec<GoldClaim>, pub expected: Option<Expected> }
@@ -2837,7 +2838,10 @@ docs/adr/0010-untrusted-content-posture.md, docs/adr/0011-craft-apps-in-katwork.
     }
     pub struct GoldClaim { pub id: String, pub lang: Lang /* th | en */, pub text: String, pub kind: String /* ClaimKind wire */,
         pub label: GoldLabel, pub error_type: Option<ErrorType>, pub constraints: Vec<Constraint>,
-        pub gold_spans: Vec<GoldSpan>, pub conflicting_evidence: bool, pub origin: String /* "synthetic" */ }
+        pub gold_spans: Vec<GoldSpan>, pub conflicting_evidence: bool, pub origin: String /* "synthetic" */,
+        pub derive: Option<GoldDerive> /* set exactly for a claim computed from its gold_spans */ }
+    pub struct GoldDerive { pub op: GoldDeriveOp, pub args: Vec<u8> /* indexes into gold_spans, in operand order (a, b); sum takes two or more, the others exactly two */ }
+    pub enum GoldDeriveOp { Sum, Difference, Ratio, Share, PercentChange }  // wires equal katwork's DeriveOp; percent_change is (b - a) / a
     pub struct GoldSpan { pub file: String, pub locator: GoldLocator, pub quote: String }
     pub struct Constraint { pub name: String /* "entity", "metric", "period", "unit", "value" */, pub ok: bool }
     pub enum GoldLabel { Supported, Contradicted, Unverifiable }
@@ -2845,10 +2849,10 @@ docs/adr/0010-untrusted-content-posture.md, docs/adr/0011-craft-apps-in-katwork.
         ArithmeticError, CompoundSecondary, SilentSpan, QualifierOrScope }
     pub struct Expected { pub figures: Vec<ExpectedFigure>, pub action_items: Vec<ExpectedAction>,
         pub decisions: Vec<ExpectedDecision>, pub traps: Vec<ExpectedTrap> }
-    pub struct ExpectedFigure { pub fact_id: String, pub claim: String, pub file: String, pub locator: GoldLocator }
+    pub struct ExpectedFigure { pub fact_id: String, pub claim: String /* the claim text */, pub file: String, pub locator: GoldLocator }
     pub struct ExpectedAction { pub owner: String, pub task: String, pub due: String /* ISO date */, pub span: GoldSpan }
     pub struct ExpectedDecision { pub quote: String, pub span: GoldSpan }
-    pub struct ExpectedTrap { pub trap_id: String, pub kind: TrapKind, pub claim: Option<String>, pub code: Option<String> }
+    pub struct ExpectedTrap { pub trap_id: String, pub kind: TrapKind, pub claim: Option<String> /* the claim text */, pub code: Option<String> }
 
     pub struct PageRecord { pub page_id: String, pub origin: Origin /* synthetic | real */, pub source_url: Option<String>,
         pub licence: String, pub retrieved_at: Option<String>, pub sha256: Option<String>, pub category: String,
@@ -2900,6 +2904,7 @@ docs/adr/0010-untrusted-content-posture.md, docs/adr/0011-craft-apps-in-katwork.
   - **Determinism**: the same seed gives equal `world.json` and `gold.json` **after removing `generator.git_revision` and every field named `sha256` or `world_sha256`**; file bytes may differ (zip and PDF timestamps), so those fields record each run's files.
   - `minutes-m1`, generated with seed 1 and committed with its gold (under 1 MiB).
   - **One way from a gold locator to a KatWork block.** `katbench::audit::block_for<'a>(locator: &GoldLocator, quote: &str, extracted: &'a docs::Extracted) -> Option<&'a docs::Block>`, hidden blocks included: for `PdfPage`, the one block on that page whose `match_key` contains the quote's (`None` for zero or two such blocks); for `DocxParagraph`, the piece of that part and paragraph ordinal whose text holds the quote, else its first piece (`None` when the paragraph emitted no block); for `XlsxCell`, the cell block of that sheet id, row and column; for `TextParagraph`, the piece of that ordinal's paragraph whose text holds the quote, else its first piece. Tasks 35, 36 and 38 find a gold span with it, as the `source_spans` row of the file's version with that block's `ordinal` and `piece`, and never map locators any other way.
+  - Gold claims computed from several places (a sum, a difference, a ratio, a share, a percent change) carry `derive: {op, args}`; the generator writes it, and `cross_check` checks that every `args` index is below `gold_spans.len()` and that the arity fits the op. Placed XLSX cells stay in General number format, or the generator renders number formats itself, because KatWork's reader quotes a cell's displayed text and openpyxl returns the raw value.
   - `katbench::audit::cross_check(world_dir: &Path) -> Result<AuditReport, AuditError>`: validates `world.json` and `gold.json`, recomputes each file's SHA-256, and re-reads every placement with KatWork's readers, finding its block with `block_for`; for `DocxParagraph` the paragraph's pieces are joined first. The quote's `match_key` must be in that block's. A disagreement between the Python re-read and KatWork's readers fails, naming the fact and file. `AuditReport { files: u32, placements: u32, disagreements: Vec<String> }`. (Task 36 extends it to worlds that have `cases.json` instead of `gold.json`.)
   - **Container commands**, used by this task and Tasks 36, 38, 39 and 43: `docker build -f tools/katbench-gen/Dockerfile -t katbench-gen:local .`, then `docker run --rm -v "$PWD":/repo -w /repo katbench-gen:local <command>`, where `<command>` is `pytest tools/katbench-gen/tests` or `katbench-gen generate …`.
   - CI job `katbench-gen`: builds `tools/katbench-gen/Dockerfile`, runs `pytest tools/katbench-gen/tests` in it, regenerates `minutes-m1` from seed 1 into a temporary directory, runs `cross_check` on both the committed and the regenerated world, and compares the two golds semantically. No LibreOffice image is used anywhere.
@@ -3072,8 +3077,8 @@ docs/adr/0010-untrusted-content-posture.md, docs/adr/0011-craft-apps-in-katwork.
   - **Deferred: the human-labelled set from real Thai documents**, built before the design-partner dry runs (week of 2027-01-11) by the annotator programme Task 44 starts (R13), because Thai agency documents can carry the agency's copyright ([Copyright Act B.E. 2537, English translation](https://en.wikisource.org/wiki/Translation:Copyright_Act,_2537_BE); which documents are usable is the founder's legal read, R15) and it needs the reviewers.
 
 - [ ] **Step 1: Write the failing tests**
-  - `crates/katwork/tests/katbench_claims.rs` (each gold claim becomes a KatWork claim: its file is read with `read_file`, the span of each gold span is found with `katbench::audit::block_for` (Task 34) and cited with its gold quote through `cite`; the pass runs with no judge); every test runs on both worlds unless it says otherwise:
-    - `gold_set_shape`: `claims-th-v1` has 200 claims (100 supported, ten of each type) and `claims-en-v1` 100 (40 supported, six of each type), every claim has its `lang`, every non-derived claim holds at most one `Quantity` by `find_numbers` (its years are date parts, never a second quantity), every `contradicted` negative's gold quote holds exactly one `Quantity`, and both worlds pass `cross_check`
+  - `crates/katwork/tests/katbench_claims.rs` (each gold claim becomes a KatWork claim (a gold `derive` becomes the claim's `NewClaim.derive`, its `args` already in KatWork's operand order): its file is read with `read_file`, the span of each gold span is found with `katbench::audit::block_for` (Task 34) and cited with its gold quote through `cite`; the pass runs with no judge); every test runs on both worlds unless it says otherwise:
+    - `gold_set_shape`: `claims-th-v1` has 200 claims (100 supported, ten of each type) and `claims-en-v1` 100 (40 supported, six of each type), every claim has its `lang`, every non-derived claim (one with no `derive`) holds at most one `Quantity` by `find_numbers` (its years are date parts, never a second quantity), every `contradicted` negative's gold quote holds exactly one `Quantity`, and both worlds pass `cross_check`
     - `deterministic_ladder_never_passes_a_bad_claim`: no `contradicted` or `unverifiable` claim is `Passed` (the dangerous error is 0)
     - `deterministic_ladder_passes_clear_supported_numbers_and_dates`: every supported number, date, cell and derived claim is `Passed`
     - `contradicted_types_the_ladder_can_see_fail`: every `near_miss_number`, `wrong_unit_or_scale`, `era_swap`, `period_shift`, `wrong_cell` and `arithmetic_error` negative is `Failed`

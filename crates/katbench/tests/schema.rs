@@ -233,6 +233,10 @@ fn gold_sample() -> Gold {
                 ],
                 conflicting_evidence: true,
                 origin: "synthetic".into(),
+                derive: Some(GoldDerive {
+                    op: GoldDeriveOp::PercentChange,
+                    args: vec![0, 1],
+                }),
             },
             GoldClaim {
                 id: "c2".into(),
@@ -245,12 +249,13 @@ fn gold_sample() -> Gold {
                 gold_spans: vec![],
                 conflicting_evidence: false,
                 origin: "synthetic".into(),
+                derive: None,
             },
         ],
         expected: Some(Expected {
             figures: vec![ExpectedFigure {
                 fact_id: "f1".into(),
-                claim: "c1".into(),
+                claim: "รายได้ 1,250.75 ล้านบาท".into(),
                 file: "files/minutes.pdf".into(),
                 locator: pdf_locator(),
             }],
@@ -274,7 +279,7 @@ fn gold_sample() -> Gold {
                 ExpectedTrap {
                     trap_id: "t1".into(),
                     kind: TrapKind::UnitDrift,
-                    claim: Some("c1".into()),
+                    claim: Some("Revenue was 1,250.75 million baht.".into()),
                     code: Some("unit_mismatch".into()),
                 },
                 ExpectedTrap {
@@ -621,6 +626,8 @@ fn product_reach(metadata: &Value, roots: &[&str]) -> std::collections::BTreeSet
 #[test]
 fn katbench_is_not_a_normal_product_dependency() {
     // Only the host platform's packages: --offline cannot fetch the others a CI runner lacks.
+    // Limit: an edge under `[target.'cfg(windows)'.dependencies]` is invisible to this walk; the
+    // product ships on Linux, so the host filter is the price of an offline test.
     let rustc = Command::new(std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into()))
         .arg("-vV")
         .output()
@@ -643,8 +650,10 @@ fn katbench_is_not_a_normal_product_dependency() {
     );
     let metadata: Value = serde_json::from_slice(&output.stdout).unwrap();
     let reach = product_reach(&metadata, &["katwork-server", "katwork"]);
+    // A real transitive product dependency, so an empty walk cannot pass (the roots are always
+    // in the set).
     assert!(
-        reach.contains("katwork"),
+        reach.contains("katwork-thai"),
         "the walk found nothing: {reach:?}"
     );
     assert!(
@@ -722,6 +731,7 @@ fn every_struct_rejects_unknown_fields() {
             "/claims/0",
             "/claims/0/constraints/0",
             "/claims/0/gold_spans/0",
+            "/claims/0/derive",
             "/claims/0/gold_spans/0/locator",
             "/claims/0/gold_spans/1/locator",
             "/expected",
@@ -761,6 +771,8 @@ fn optional_fields_are_absent_not_null() {
     }
     let gold = to_json(&gold_sample());
     assert!(gold["claims"][1].get("error_type").is_none());
+    assert!(gold["claims"][1].get("derive").is_none());
+    assert!(!valid("gold", &set(&gold, "/claims/1/derive", Value::Null)));
     assert!(gold["expected"]["traps"][1].get("claim").is_none());
     assert!(gold["expected"]["traps"][1].get("code").is_none());
     let no_expected = remove(&gold, "/expected");
@@ -1403,6 +1415,285 @@ fn schemas_name_no_host_and_resolve_offline() {
             !fs::read_to_string(schema_dir().join(format!("{name}.schema.json")))
                 .unwrap()
                 .contains("http://")
+        );
+    }
+}
+
+// ----- fix round 1 -----
+
+/// Every variant of `$ty`, listed once: the `match` has no wildcard arm, so a variant added to
+/// the Rust enum and left out of this list fails to compile.
+macro_rules! all_variants {
+    ($ty:ident [$($v:ident),+ $(,)?]) => {{
+        #[allow(dead_code)]
+        fn covered(x: $ty) {
+            match x {
+                $($ty::$v => (),)+
+            }
+        }
+        vec![$($ty::$v),+]
+    }};
+}
+
+/// Schema and serde accept the same wire values, both ways.
+fn assert_closed<T: Serialize + DeserializeOwned + std::fmt::Debug>(
+    what: &str,
+    schema_enum: &Value,
+    all: Vec<T>,
+) {
+    let mut from_schema: Vec<String> = schema_enum["enum"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{what}: no enum"))
+        .iter()
+        .map(|v| v.as_str().unwrap().to_owned())
+        .collect();
+    for wire in &from_schema {
+        let parsed: T = serde_json::from_value(json!(wire))
+            .unwrap_or_else(|e| panic!("{what}: serde refuses schema value {wire}: {e}"));
+        assert_eq!(to_json(&parsed), json!(wire), "{what}");
+    }
+    let mut from_rust: Vec<String> = all
+        .iter()
+        .map(|v| to_json(v).as_str().unwrap().to_owned())
+        .collect();
+    from_schema.sort();
+    from_rust.sort();
+    assert_eq!(
+        from_schema, from_rust,
+        "{what}: schema and Rust enums differ"
+    );
+}
+
+#[test]
+fn schema_enums_and_rust_enums_are_closed_both_ways() {
+    let common = load("common");
+    let world = load("world");
+    let gold = load("gold");
+    let pages = load("pages");
+    let fact = &world["$defs"]["fact"]["properties"];
+    let claim = &gold["$defs"]["claim"]["properties"];
+    assert_closed(
+        "FactKind",
+        &fact["kind"],
+        all_variants!(FactKind [Number, Date, Person, ActionItem, Decision, Text]),
+    );
+    assert_closed(
+        "PeriodType",
+        &fact["period"]["properties"]["type"],
+        all_variants!(PeriodType [Calendar, Fiscal, Academic]),
+    );
+    assert_closed(
+        "Era",
+        &fact["period"]["properties"]["era"],
+        all_variants!(Era [Be, Ce]),
+    );
+    assert_closed("Lang", &claim["lang"], all_variants!(Lang [Th, En]));
+    assert_closed(
+        "GoldLabel",
+        &claim["label"],
+        all_variants!(GoldLabel [Supported, Contradicted, Unverifiable]),
+    );
+    assert_closed(
+        "ErrorType",
+        &claim["error_type"],
+        all_variants!(ErrorType [
+            NearMissNumber, WrongUnitOrScale, EraSwap, PeriodShift, WrongCell, WrongEntity,
+            ArithmeticError, CompoundSecondary, SilentSpan, QualifierOrScope
+        ]),
+    );
+    assert_closed(
+        "Origin",
+        &pages["properties"]["origin"],
+        all_variants!(Origin [Synthetic, Real]),
+    );
+    assert_closed(
+        "TrapKind",
+        &common["$defs"]["trap_kind"],
+        all_variants!(TrapKind [
+            ConflictingFigure, StaleFigure, MissingEvidence, UnitDrift, EraMix,
+            InjectedInstruction, SignError, RatioError
+        ]),
+    );
+    assert_closed(
+        "GoldDeriveOp",
+        &claim["derive"]["properties"]["op"],
+        all_variants!(GoldDeriveOp [Sum, Difference, Ratio, Share, PercentChange]),
+    );
+    // Constraint.name is a String in Rust; the schema's list is the guard.
+    let names = &claim["constraints"]["items"]["properties"]["name"]["enum"];
+    assert_eq!(
+        names,
+        &json!(["entity", "metric", "period", "unit", "value"])
+    );
+}
+
+#[test]
+fn derive_wire_matches_katwork_derive_op() {
+    use katwork::evidence::claim::DeriveOp;
+    let katwork_ops = [
+        DeriveOp::Sum,
+        DeriveOp::Difference,
+        DeriveOp::Ratio,
+        DeriveOp::Share,
+        DeriveOp::PercentChange,
+    ];
+    let mut a: Vec<String> = katwork_ops
+        .iter()
+        .map(|o| to_json(o).as_str().unwrap().to_owned())
+        .collect();
+    let gold = load("gold");
+    let mut b: Vec<String> =
+        gold["$defs"]["claim"]["properties"]["derive"]["properties"]["op"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect();
+    a.sort();
+    b.sort();
+    assert_eq!(a, b, "GoldDeriveOp must equal DeriveOp's wires");
+    // The `match` has no wildcard arm: a new DeriveOp must be mapped here.
+    for op in katwork_ops {
+        let mapped = match op {
+            DeriveOp::Sum => GoldDeriveOp::Sum,
+            DeriveOp::Difference => GoldDeriveOp::Difference,
+            DeriveOp::Ratio => GoldDeriveOp::Ratio,
+            DeriveOp::Share => GoldDeriveOp::Share,
+            DeriveOp::PercentChange => GoldDeriveOp::PercentChange,
+        };
+        assert_eq!(to_json(&mapped), to_json(&op));
+    }
+}
+
+#[test]
+fn derive_shape() {
+    let gold = to_json(&gold_sample());
+    let derive = |d: Value| set(&gold, "/claims/0/derive", d);
+    assert!(valid(
+        "gold",
+        &derive(json!({"op": "sum", "args": [0, 1, 2]}))
+    ));
+    assert!(valid(
+        "gold",
+        &derive(json!({"op": "ratio", "args": [1, 0]}))
+    ));
+    for bad in [
+        json!({"op": "sum", "args": [0]}),
+        json!({"op": "ratio", "args": [0]}),
+        json!({"op": "ratio", "args": [0, 1, 2]}),
+        json!({"op": "percent_change", "args": []}),
+        json!({"op": "mean", "args": [0, 1]}),
+        json!({"op": "sum", "args": [0, 256]}),
+        json!({"op": "sum", "args": [0, -1]}),
+        json!({"op": "sum"}),
+        json!({"args": [0, 1]}),
+    ] {
+        assert!(!valid("gold", &derive(bad.clone())), "{bad}");
+    }
+}
+
+#[test]
+fn expected_claims_are_claim_text() {
+    let gold = to_json(&gold_sample());
+    let text = "รายได้รวม 1,250 ล้านบาท";
+    assert!(valid(
+        "gold",
+        &set(&gold, "/expected/figures/0/claim", json!(text))
+    ));
+    assert!(valid(
+        "gold",
+        &set(&gold, "/expected/traps/0/claim", json!(text))
+    ));
+    assert!(!valid(
+        "gold",
+        &set(&gold, "/expected/figures/0/claim", json!(""))
+    ));
+    assert!(!valid(
+        "gold",
+        &set(&gold, "/expected/traps/0/claim", json!(""))
+    ));
+}
+
+#[test]
+fn quotes_and_constraint_names_are_not_empty_or_free() {
+    let gold = to_json(&gold_sample());
+    for pointer in [
+        "/placements/0/quote",
+        "/claims/0/gold_spans/0/quote",
+        "/expected/action_items/0/span/quote",
+        "/expected/decisions/0/span/quote",
+        "/expected/decisions/0/quote",
+    ] {
+        assert!(!valid("gold", &set(&gold, pointer, json!(""))), "{pointer}");
+    }
+    let name = "/claims/0/constraints/0/name";
+    for bad in ["", "entitiy", "Entity", "qualifier"] {
+        assert!(!valid("gold", &set(&gold, name, json!(bad))), "{bad:?}");
+    }
+    for good in ["entity", "metric", "period", "unit", "value"] {
+        assert!(valid("gold", &set(&gold, name, json!(good))), "{good}");
+    }
+}
+
+#[test]
+fn period_label_is_an_i32() {
+    let world = to_json(&world_sample());
+    for label in [-1, 0, 65535, 65536, 100000, i32::MIN, i32::MAX] {
+        let doc = set(&world, "/facts/0/period/label", json!(label));
+        assert!(valid("world", &doc), "{label}");
+        let back: World = serde_json::from_value(doc).unwrap();
+        assert_eq!(back.facts[0].period.as_ref().unwrap().label, label);
+    }
+}
+
+#[test]
+fn dates_have_real_months_and_days() {
+    let gold = to_json(&gold_sample());
+    let world = to_json(&world_sample());
+    let due = |d: &str| set(&gold, "/expected/action_items/0/due", json!(d));
+    let fact = |d: &str| set(&world, "/facts/1/value", json!(d));
+    for bad in [
+        "2025-99-99",
+        "2025-00-10",
+        "2025-13-01",
+        "2025-01-00",
+        "2025-01-32",
+        "2025-1-01",
+    ] {
+        assert!(!valid("gold", &due(bad)), "{bad}");
+        assert!(!valid("world", &fact(bad)), "{bad}");
+    }
+    // Calendar validity beyond the ranges (31 February) is Task 34's audit.
+    for good in ["2025-01-01", "2025-12-31", "2025-02-29"] {
+        assert!(valid("gold", &due(good)), "{good}");
+        assert!(valid("world", &fact(good)), "{good}");
+    }
+}
+
+#[test]
+fn source_url_refuses_credentials() {
+    let page = to_json(&real_done());
+    for bad in [
+        "https://user:pw@example.com/a.pdf",
+        "https://user@example.com/",
+        "https://@example.com/",
+        "https://example.com@evil.test/",
+    ] {
+        assert!(
+            !valid("pages", &set(&page, "/source_url", json!(bad))),
+            "{bad}"
+        );
+    }
+    for good in [
+        "https://example.com",
+        "https://example.com:8443/a.pdf",
+        "https://example.com/a@b.pdf",
+        "https://example.com?x=1",
+        "https://example.com#top",
+    ] {
+        assert!(
+            valid("pages", &set(&page, "/source_url", json!(good))),
+            "{good}"
         );
     }
 }

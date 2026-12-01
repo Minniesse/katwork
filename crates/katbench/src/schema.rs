@@ -82,6 +82,14 @@ wire_enum!(GoldLabel {
     Contradicted,
     Unverifiable
 });
+// The wires equal `katwork::evidence::claim::DeriveOp`'s; a test pins them.
+wire_enum!(GoldDeriveOp {
+    Sum,
+    Difference,
+    Ratio,
+    Share,
+    PercentChange
+});
 wire_enum!(Origin { Synthetic, Real });
 wire_enum!(TrapKind {
     ConflictingFigure,
@@ -184,6 +192,18 @@ pub struct GoldClaim {
     pub conflicting_evidence: bool,
     /// `synthetic` in v1.
     pub origin: String,
+    /// Set exactly for a claim computed from its `gold_spans`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub derive: Option<GoldDerive>,
+}
+
+/// How a derived claim is computed: `args` index `gold_spans` in operand order `(a, b)`.
+/// `sum` takes two or more, every other op exactly two. `percent_change` is `(b - a) / a`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+pub struct GoldDerive {
+    pub op: GoldDeriveOp,
+    pub args: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
