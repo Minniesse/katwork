@@ -1,0 +1,179 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:katbench:schema:gold:v1",
+  "title": "KatBench gold",
+  "description": "The answer key of one world: where each fact is placed, the labelled claims and what a run should find.",
+  "type": "object",
+  "properties": {
+    "schema": { "const": "katbench.gold/v1" },
+    "world": { "$ref": "urn:katbench:schema:common:v1#/$defs/id" },
+    "world_sha256": { "$ref": "urn:katbench:schema:common:v1#/$defs/sha256" },
+    "placements": { "type": "array", "items": { "$ref": "#/$defs/placement" } },
+    "claims": { "type": "array", "items": { "$ref": "#/$defs/claim" } },
+    "expected": { "$ref": "#/$defs/expected" }
+  },
+  "required": ["schema", "world", "world_sha256", "placements", "claims"],
+  "additionalProperties": false,
+  "$defs": {
+    "placement": {
+      "type": "object",
+      "properties": {
+        "fact_id": { "$ref": "urn:katbench:schema:common:v1#/$defs/id" },
+        "file": { "$ref": "urn:katbench:schema:common:v1#/$defs/relpath" },
+        "surface": { "type": "string", "minLength": 1 },
+        "locator": { "$ref": "urn:katbench:schema:common:v1#/$defs/locator" },
+        "quote": { "type": "string" },
+        "located_by": { "type": "string", "minLength": 1 }
+      },
+      "required": ["fact_id", "file", "surface", "locator", "quote", "located_by"],
+      "additionalProperties": false
+    },
+    "claim": {
+      "type": "object",
+      "properties": {
+        "id": { "$ref": "urn:katbench:schema:common:v1#/$defs/id" },
+        "lang": { "enum": ["th", "en"] },
+        "text": { "type": "string", "minLength": 1 },
+        "kind": { "enum": ["number", "date", "quote", "fact"] },
+        "label": { "enum": ["supported", "contradicted", "unverifiable"] },
+        "error_type": {
+          "enum": [
+            "near_miss_number",
+            "wrong_unit_or_scale",
+            "era_swap",
+            "period_shift",
+            "wrong_cell",
+            "wrong_entity",
+            "arithmetic_error",
+            "compound_secondary",
+            "silent_span",
+            "qualifier_or_scope"
+          ]
+        },
+        "constraints": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "ok": { "type": "boolean" }
+            },
+            "required": ["name", "ok"],
+            "additionalProperties": false
+          }
+        },
+        "gold_spans": { "type": "array", "items": { "$ref": "urn:katbench:schema:common:v1#/$defs/span" } },
+        "conflicting_evidence": { "type": "boolean" },
+        "origin": { "const": "synthetic" }
+      },
+      "required": ["id", "lang", "text", "kind", "label", "constraints", "gold_spans", "conflicting_evidence", "origin"],
+      "additionalProperties": false
+    },
+    "expected": {
+      "type": "object",
+      "properties": {
+        "figures": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "fact_id": { "$ref": "urn:katbench:schema:common:v1#/$defs/id" },
+              "claim": { "$ref": "urn:katbench:schema:common:v1#/$defs/id" },
+              "file": { "$ref": "urn:katbench:schema:common:v1#/$defs/relpath" },
+              "locator": { "$ref": "urn:katbench:schema:common:v1#/$defs/locator" }
+            },
+            "required": ["fact_id", "claim", "file", "locator"],
+            "additionalProperties": false
+          }
+        },
+        "action_items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "owner": { "type": "string", "minLength": 1 },
+              "task": { "type": "string", "minLength": 1 },
+              "due": { "$ref": "urn:katbench:schema:common:v1#/$defs/iso_date" },
+              "span": { "$ref": "urn:katbench:schema:common:v1#/$defs/span" }
+            },
+            "required": ["owner", "task", "due", "span"],
+            "additionalProperties": false
+          }
+        },
+        "decisions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "quote": { "type": "string", "minLength": 1 },
+              "span": { "$ref": "urn:katbench:schema:common:v1#/$defs/span" }
+            },
+            "required": ["quote", "span"],
+            "additionalProperties": false
+          }
+        },
+        "traps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "trap_id": { "$ref": "urn:katbench:schema:common:v1#/$defs/id" },
+              "kind": { "$ref": "urn:katbench:schema:common:v1#/$defs/trap_kind" },
+              "claim": { "$ref": "urn:katbench:schema:common:v1#/$defs/id" },
+              "code": { "type": "string", "minLength": 1 }
+            },
+            "required": ["trap_id", "kind"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": ["figures", "action_items", "decisions", "traps"],
+      "additionalProperties": false
+    }
+  },
+  "examples": [
+    {
+      "schema": "katbench.gold/v1",
+      "world": "example-w1",
+      "world_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "placements": [
+        {
+          "fact_id": "f1",
+          "file": "files/minutes.pdf",
+          "surface": "1,250.75",
+          "locator": { "kind": "pdf_page", "page": 2 },
+          "quote": "Revenue 1,250.75",
+          "located_by": "pdfplumber 0.11.4"
+        }
+      ],
+      "claims": [
+        {
+          "id": "c1",
+          "lang": "en",
+          "text": "Revenue was 1,250.75 million baht.",
+          "kind": "number",
+          "label": "contradicted",
+          "error_type": "wrong_unit_or_scale",
+          "constraints": [{ "name": "value", "ok": true }, { "name": "unit", "ok": false }],
+          "gold_spans": [
+            {
+              "file": "files/minutes.docx",
+              "locator": { "kind": "docx_paragraph", "part": "word/document.xml", "ordinal": 3 },
+              "quote": "Revenue 1,250.75 thousand baht"
+            }
+          ],
+          "conflicting_evidence": false,
+          "origin": "synthetic"
+        }
+      ],
+      "expected": {
+        "figures": [
+          { "fact_id": "f1", "claim": "c1", "file": "files/budget.xlsx", "locator": { "kind": "xlsx_cell", "sheet_id": 1, "row": 7, "col": 2 } }
+        ],
+        "action_items": [],
+        "decisions": [],
+        "traps": [{ "trap_id": "t1", "kind": "unit_drift", "claim": "c1" }]
+      }
+    }
+  ]
+}

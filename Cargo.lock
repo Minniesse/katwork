@@ -1515,6 +1515,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "katbench"
+version = "0.1.0"
+dependencies = [
+ "jsonschema",
+ "katwork",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "katwork"
 version = "0.1.0"
 dependencies = [
