@@ -522,14 +522,13 @@ fn report_over_200_pages_is_refused_after_layout() {
         max_output_pages: 1_000,
         ..DocLimits::default()
     };
-    let pages = docs::extract(
-        MediaKind::Pdf,
-        &render_pdf_report(&c, &[], &wide).unwrap().bytes,
-        &wide,
-    )
-    .unwrap()
-    .pages
-    .len();
+    let start = Instant::now();
+    let long = render_pdf_report(&c, &[], &wide).unwrap();
+    let render_time = start.elapsed();
+    let pages = docs::extract(MediaKind::Pdf, &long.bytes, &wide)
+        .unwrap()
+        .pages
+        .len();
     assert_eq!(pages, 201, "recalibrate ROWS_FOR_201_PAGES");
     assert_eq!(
         render_pdf_report(&c, &[], &DocLimits::default()).unwrap_err(),
@@ -537,15 +536,16 @@ fn report_over_200_pages_is_refused_after_layout() {
     );
     // The preflight let it through: the after-layout check is what refused it.
     assert!(page_estimate(&c) <= 300);
-    // A 20,000-row table is past the estimate: refused with no compile.
+    // A 20,000-row table is past the estimate: refused with no compile, so far sooner than a
+    // render of the 11,830-row one (building the content alone takes a moment in a debug build).
     let start = Instant::now();
     assert_eq!(
         render_pdf_report(&one_column_table(20_000), &[], &DocLimits::default()).unwrap_err(),
         DocError::TooComplex("pages")
     );
     assert!(
-        start.elapsed() < Duration::from_secs(1),
-        "{:?}",
+        start.elapsed() < render_time / 4,
+        "{:?} against a render of {render_time:?}",
         start.elapsed()
     );
 }

@@ -20,6 +20,14 @@ ignore = [
     # (crates/katwork/tests/typst_report.rs) fails if either changes.
     { id = "RUSTSEC-2026-0194", reason = "quick-xml 0.38 via typst citationberg (CSL styles); KatWork never loads a bibliography or CSL file; remove in #174" },
     { id = "RUSTSEC-2026-0195", reason = "quick-xml 0.38 via typst citationberg (CSL styles); KatWork never loads a bibliography or CSL file; remove in #174" },
+    # Unmaintained crates that only Typst's tree pulls in (a notice, not a vulnerability); they
+    # go when Typst replaces them.
+    { id = "RUSTSEC-2025-0141", reason = "bincode unmaintained, via typst; remove in #174" },
+    { id = "RUSTSEC-2024-0436", reason = "paste unmaintained, via typst; remove in #174" },
+    { id = "RUSTSEC-2026-0206", reason = "rustybuzz unmaintained, via typst; remove in #174" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser unmaintained, via typst; remove in #174" },
+    { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml unmaintained, via typst; remove in #174" },
+    { id = "RUSTSEC-2024-0320", reason = "yaml-rust unmaintained, via typst; remove in #174" },
 ]
 
 [licenses]
