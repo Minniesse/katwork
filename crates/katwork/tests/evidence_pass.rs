@@ -24,6 +24,8 @@ mod hostile;
 mod report;
 #[path = "evidence_pass/schema.rs"]
 mod schema;
+#[path = "evidence_pass/snapshot.rs"]
+mod snapshot;
 #[path = "evidence_pass/sources.rs"]
 mod sources;
 #[path = "evidence_pass/tool.rs"]

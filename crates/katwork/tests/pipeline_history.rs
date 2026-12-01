@@ -21,6 +21,7 @@ fn message(author: Author, name: &str, body: &str) -> Message {
         job_reason: None,
         client_msg_id: None,
         created_at: chrono::Utc::now(),
+        evidence: vec![],
     }
 }
 
