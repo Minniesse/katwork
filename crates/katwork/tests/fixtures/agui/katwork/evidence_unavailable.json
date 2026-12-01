@@ -1,0 +1,13 @@
+{
+  "name": "katwork.evidence",
+  "value": {
+    "runId": "00000000-0000-0000-0000-000000000001",
+    "jobId": "00000000-0000-0000-0000-000000000002",
+    "outcome": "unavailable",
+    "artifactId": "00000000-0000-0000-0000-000000000003",
+    "artifactVersionId": "00000000-0000-0000-0000-000000000004",
+    "version": 2,
+    "name": "รายงาน.docx",
+    "code": "verification_unavailable"
+  }
+}

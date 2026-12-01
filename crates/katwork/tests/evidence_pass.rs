@@ -28,3 +28,5 @@ mod schema;
 mod sources;
 #[path = "evidence_pass/tool.rs"]
 mod tool;
+#[path = "evidence_pass/worker.rs"]
+mod worker;

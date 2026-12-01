@@ -19,6 +19,7 @@ use crate::{
     db,
     docs::DocPool,
     error::KatError,
+    events::{EvidenceEvent, EvidenceOutcomeKind},
     fence::{self, Fence},
     ids::{ArtifactId, ArtifactVersionId, ClaimCheckId, EvidenceReportId, JobId, RunId, SpaceId},
     tenancy::Tenant,
@@ -78,6 +79,49 @@ pub enum EvidenceOutcome {
         name: String,
         code: &'static str,
     },
+}
+
+impl EvidenceOutcome {
+    /// The `katwork.evidence` event: `reportId` and the counts exactly for a report, `code`
+    /// exactly for an unavailable outcome.
+    pub fn event(&self, run_id: RunId, job_id: JobId) -> EvidenceEvent {
+        match self {
+            Self::Report(s) => EvidenceEvent {
+                run_id,
+                job_id,
+                outcome: EvidenceOutcomeKind::Report,
+                artifact_id: s.artifact_id,
+                artifact_version_id: s.artifact_version_id,
+                version: s.version,
+                name: s.name.clone(),
+                report_id: Some(s.report_id),
+                passed: Some(s.passed),
+                failed: Some(s.failed),
+                unverified: Some(s.unverified),
+                code: None,
+            },
+            Self::Unavailable {
+                artifact_id,
+                artifact_version_id,
+                version,
+                name,
+                code,
+            } => EvidenceEvent {
+                run_id,
+                job_id,
+                outcome: EvidenceOutcomeKind::Unavailable,
+                artifact_id: *artifact_id,
+                artifact_version_id: *artifact_version_id,
+                version: *version,
+                name: name.clone(),
+                report_id: None,
+                passed: None,
+                failed: None,
+                unverified: None,
+                code: Some((*code).to_owned()),
+            },
+        }
+    }
 }
 
 /// What `check_artifact` shows: every claim's result after the locked recheck, and the target's

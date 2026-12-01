@@ -319,6 +319,24 @@ pub async fn conclude(
             return Err(KatError::RequestInvalid);
         }
     }
+    // The versions this run wrote, counted in the transaction that decides the job.
+    let counted;
+    let facts = if let Some(run) = facts.run_id {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM artifact_versions WHERE workspace_id=$1 AND run_id=$2",
+        )
+        .bind(job.workspace_id)
+        .bind(run)
+        .fetch_one(&mut **tx)
+        .await?;
+        counted = RunFacts {
+            artifacts_created: u32::try_from(n).unwrap_or(u32::MAX),
+            ..facts.clone()
+        };
+        &counted
+    } else {
+        facts
+    };
     let v = policy::decide_job(facts, &Thresholds::SP1);
     // Job events remain thread-scoped, including when the loop already closed its run.
     let decision_seq = log::append(
@@ -426,6 +444,17 @@ pub async fn conclude(
         )
         .await?;
         if !facts.run_closed {
+            // The cards a completed job shows: before the run closes.
+            for outcome in &facts.evidence {
+                log::append(
+                    tx,
+                    job.workspace_id,
+                    thread_id,
+                    Some(run_id),
+                    &KatworkEvent::Evidence(outcome.event(run_id, job_id)).into(),
+                )
+                .await?;
+            }
             let code = v.reason.map(|r| r.wire());
             sqlx::query(
                 "UPDATE runs SET state='finished',stop_reason=$3,ended_at=clock_timestamp()

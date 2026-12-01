@@ -14,7 +14,9 @@ use crate::{
         Limits, RunAbort, RunEnv, RunFacts, RunInput, StopReason, ToolDeps, ToolRegistry, run,
     },
     chat::thread,
+    error::KatError,
     events::PgEventSink,
+    evidence::pass::{self, PassEnv},
     fence::Fence,
     ids::{MessageId, RunId},
     pipeline,
@@ -284,8 +286,12 @@ async fn execute(
             epoch: c.lease_epoch,
         }),
     );
-    let tools = ToolRegistry::standard(&ToolDeps::from_core(core));
-    run::execute_with_interruption(
+    let deps = ToolDeps::from_core(core);
+    let tools = ToolRegistry::standard(&deps);
+    let pass_tenant = tenant.clone();
+    let pass_cancel = cancel.clone();
+    let deadline = run_deadline(claimed_at, c.remaining);
+    let mut facts = run::execute_with_interruption(
         &RunEnv {
             lock_timeout: core.config.lock_timeout,
             pool: &core.pool,
@@ -309,11 +315,45 @@ async fn execute(
             policy_version: c.policy_version,
             actor: c.input.actor,
             initiator: c.input.initiator,
-            deadline: run_deadline(claimed_at, c.remaining),
+            deadline,
             cancel,
         },
         limits,
         Some(interrupted),
     )
-    .await
+    .await?;
+    // The pass runs inside `execute`, so lease renewal covers it and its time counts against the
+    // task's deadline. A run the loop closed, or one being cancelled, gets no pass.
+    if let Some(run_id) = facts.run_id
+        && !facts.run_closed
+        && !pass_cancel.is_cancelled()
+    {
+        let env = PassEnv {
+            pool: &core.pool,
+            tenant: &pass_tenant,
+            blobs: &*deps.blobs,
+            docs: &deps.docs,
+            extract: &deps.extract,
+            fence: Some(Fence {
+                task_id: c.task_id,
+                epoch: c.lease_epoch,
+            }),
+            run_id: Some(run_id),
+            job_id: Some(c.job_id),
+            lock_timeout: core.config.lock_timeout,
+            cancel: &pass_cancel,
+            deadline: Some(deadline),
+        };
+        match pass::verify_run(&env, run_id).await {
+            Ok(outcomes) => facts.evidence = outcomes,
+            Err(KatError::LeaseLost) => return Err(RunAbort::LeaseLost),
+            Err(e) => {
+                return Err(RunAbort::Infrastructure {
+                    run_id: Some(run_id),
+                    code: e.code(),
+                });
+            }
+        }
+    }
+    Ok(facts)
 }

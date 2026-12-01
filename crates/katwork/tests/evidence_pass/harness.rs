@@ -349,6 +349,29 @@ impl Env {
         .unwrap()
     }
 
+    /// Another job of the fixture's thread, with a leased task and a running run, and its ctx.
+    pub async fn other_job(&self) -> ToolCtx {
+        let (message, job, task, run) = (
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+        );
+        let (f, pool) = (&self.f, &self.pool);
+        sqlx::query("INSERT INTO messages (id, workspace_id, thread_id, author_kind, author_user_id, body) VALUES ($1, $2, $3, 'user', $4, 'Again')").bind(message).bind(f.workspace).bind(f.thread).bind(f.user).execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO jobs (id, workspace_id, thread_id, request_message_id, requested_by) VALUES ($1, $2, $3, $4, $5)").bind(job).bind(f.workspace).bind(f.thread).bind(message).bind(f.user).execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO tasks (id, workspace_id, job_id, kat_id, kat_policy_version, input, state, lease_epoch) VALUES ($1, $2, $3, $4, 1, '{}', 'leased', 1)").bind(task).bind(f.workspace).bind(job).bind(f.kat).execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO task_leases (task_id, worker_id, lease_epoch, expires_at) VALUES ($1, 'worker', 1, clock_timestamp() + interval '1 hour')").bind(task).execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO runs (id, workspace_id, job_id, task_id, kat_id, kind, lease_epoch, kat_config_hash, state) VALUES ($1, $2, $3, $4, $5, 'initial', 1, 'hash', 'running')").bind(run).bind(f.workspace).bind(job).bind(task).bind(f.kat).execute(pool).await.unwrap();
+        ToolCtx {
+            job_id: JobId(job),
+            task_id: TaskId(task),
+            run_id: RunId(run),
+            idempotency_key: Uuid::now_v7().to_string(),
+            ..self.ctx()
+        }
+    }
+
     pub async fn artifact_of(&self, version: ArtifactVersionId) -> ArtifactId {
         sqlx::query_scalar("SELECT artifact_id FROM artifact_versions WHERE id = $1")
             .bind(version)
@@ -521,6 +544,19 @@ pub fn fake(sources: &[&Src]) -> ExtractFn {
     Arc::new(move |_, bytes, _| match map.get(bytes) {
         Some(blocks) => Ok(extracted(ExtractorId::TEXT, blocks.clone())),
         None => Err(katwork::docs::DocError::Malformed("unknown file")),
+    })
+}
+
+/// `fake`, except that any other file is read by the real reader: a worker's writers read their
+/// own output back through the same function.
+pub fn fake_over_real(sources: &[&Src]) -> ExtractFn {
+    let map: HashMap<Vec<u8>, Vec<Block>> = sources
+        .iter()
+        .map(|s| (s.bytes.clone(), s.blocks.clone()))
+        .collect();
+    Arc::new(move |kind, bytes, limits| match map.get(bytes) {
+        Some(blocks) => Ok(extracted(ExtractorId::TEXT, blocks.clone())),
+        None => katwork::docs::extract(kind, bytes, limits),
     })
 }
 
