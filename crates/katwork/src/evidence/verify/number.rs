@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::cell::{self, CellValue};
 use super::qualifier::{self, Meaning, Qualifier};
-use super::scan::{Scan, Sides};
+use super::scan::{Scan, Sides, Through};
 use super::subject::{self, MIN_CONF, Source, Subject};
 use super::{Basis, CheckMethod, CheckOutcome, CheckVerdict, ResolvedRef};
 use crate::evidence::instruction::instruction_like;
@@ -451,16 +451,23 @@ fn at_word_start(key: &str, needle: &str) -> bool {
 
 /// The texts of a figure's sides and the figure itself, for the label searches.
 fn side_texts(scan: &Scan, sides: &Sides) -> Vec<String> {
-    [sides.label, sides.figure, Some(sides.own)]
-        .into_iter()
-        .flatten()
-        .map(|span| scan.text(span))
-        .collect()
+    [
+        sides.label,
+        sides.figure,
+        Some(sides.own),
+        sides.wide.0,
+        sides.wide.1,
+    ]
+    .into_iter()
+    .flatten()
+    .map(|span| scan.text(span))
+    .collect()
 }
 
 /// The subject rule read by side: the claim's words before its figure in the source figure's
 /// label side (its figure side when it has none), its words after in the figure side (or the
-/// label side), its periods in both; a claim with no word and no period is never met. Returns
+/// label side), its periods in both; a claim with no word and no period is never met, and a
+/// claim with words only after its figure never meets a figure that has a label side. Returns
 /// the texts read, for the label searches.
 pub(super) fn by_side(
     claim: &ClaimSide,
@@ -492,17 +499,12 @@ pub(super) fn by_side(
         source.extend(scan.headers.clone());
         Ok(source)
     };
-    let before_side = label
-        .clone()
-        .or_else(|| figure.clone())
-        .unwrap_or_else(|| own.clone());
-    let after_side = figure
-        .clone()
-        .or_else(|| label.clone())
-        .unwrap_or_else(|| own.clone());
     // The periods are read in both sides, each scanned on its own (one figure and one date
     // share a side without lowering either's confidence).
-    let sides_read: Vec<String> = [label, figure].into_iter().flatten().collect();
+    let sides_read: Vec<String> = [label.clone(), figure.clone()]
+        .into_iter()
+        .flatten()
+        .collect();
     let sides_read = if sides_read.is_empty() {
         vec![own.clone()]
     } else {
@@ -515,12 +517,30 @@ pub(super) fn by_side(
         source.extend(scan.headers.clone());
         Ok(source)
     };
-    let met = read(&before_side)
-        .and_then(|s| subject::check(&claim.before, &[], &s, false))
-        .and_then(|()| read(&after_side))
-        .and_then(|s| subject::check(&claim.after, &[], &s, false))
-        .and_then(|()| both())
-        .and_then(|s| subject::check(&[], periods, &s, false));
+    let before_side = label
+        .clone()
+        .or_else(|| figure.clone())
+        .unwrap_or_else(|| own.clone());
+    let after_side = figure
+        .clone()
+        .or_else(|| label.clone())
+        .unwrap_or_else(|| own.clone());
+    // A claim whose words all stand after its figure does not meet a source figure that has a
+    // label side: the label is the source's subject, and the claim names none.
+    let unlabelled = claim.before.is_empty() && !claim.after.is_empty() && label.is_some();
+    let met = if unlabelled {
+        Err(miss(
+            "subject_not_in_source",
+            json!({"reason": "claim_has_no_label_for_a_labelled_figure"}),
+        ))
+    } else {
+        read(&before_side)
+            .and_then(|s| subject::check(&claim.before, &[], &s, false))
+            .and_then(|()| read(&after_side))
+            .and_then(|s| subject::check(&claim.after, &[], &s, false))
+            .and_then(|()| both())
+            .and_then(|s| subject::check(&[], periods, &s, false))
+    };
     (met, texts)
 }
 
@@ -553,7 +573,7 @@ fn only_alternative(words: &[subject::Term], texts: &[String], ctx: &Ctx) -> boo
         SIGN_PAIRS.iter().any(|(first, second)| {
             claimed.contains(second)
                 && !claimed.contains(first)
-                && ["/", "or", "หรือ", "and", "["]
+                && ["/", "or", "หรือ", "and", "[", "และ", "&", "-or-", "|", "vs"]
                     .iter()
                     .any(|join| key.contains(&format!("{first}{join}{second}")))
         })
@@ -832,6 +852,8 @@ pub(super) struct ClaimSide<'a> {
     /// The comparators that belong to the claim's figure.
     pub comparators: Vec<Meaning>,
     pub sign_words: bool,
+    /// The weak separators the claim's words before its figure hold.
+    pub through: Through,
     /// A loss word and no gain word.
     pub loss: bool,
 }
@@ -878,6 +900,7 @@ impl<'a> ClaimSide<'a> {
             counts,
             comparators,
             sign_words: has_word(text, SIGN_WORDS),
+            through: Through::of(&text.chars().take(from).collect::<String>()),
             loss: has_word(text, LOSS_WORDS) && !has_word(text, GAIN_WORDS),
         }
     }
@@ -938,7 +961,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
         if looked > MAX_EQUAL_TRIED {
             return false;
         }
-        let Some(sides) = scan.part(i) else {
+        let Some(sides) = scan.part(i, claim.through) else {
             return false;
         };
         *label_of.entry(sides).or_insert_with_key(|sides| {
@@ -971,7 +994,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
             code,
             detail,
         };
-        match s.index.map(|i| scan.part(i)) {
+        match s.index.map(|i| scan.part(i, claim.through)) {
             None => (
                 subject::check(
                     &claim.subject.words,

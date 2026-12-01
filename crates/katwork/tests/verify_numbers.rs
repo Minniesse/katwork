@@ -2020,14 +2020,22 @@ fn more_joiners_hold_both_figures() {
     ] {
         assert_eq!(status(&number(text, q(source))), held, "{text} / {source}");
     }
-    // The reviewer's probe with `and` in the label: `and` ends a clause only between two
-    // figures, so the label is whole and its bracketed alternative is caught.
+    // The reviewer's probe with `and` in the label: a claim that holds the `and` reads the
+    // whole label, so its bracketed alternative is caught; one without it reads the label
+    // after the `and` (change 5) and does not meet the subject.
+    assert_figure(
+        &number(
+            "decrease in cash and cash equivalents 1,250",
+            q("net increase (decrease) in cash and cash equivalents 1,250"),
+        ),
+        (Inconclusive, "sign_differs"),
+    );
     assert_figure(
         &number(
             "decrease in cash 1,250",
             q("net increase (decrease) in cash and cash equivalents 1,250"),
         ),
-        (Inconclusive, "sign_differs"),
+        (Inconclusive, "subject_not_in_source"),
     );
 }
 
@@ -2463,6 +2471,22 @@ fn reviewers_false_passes_never_pass() {
         ("ค่าใช้จ่าย 1,250 ล้านบาท", "รายได้ 1,250 ล้านบาท ค่าใช้จ่ายคงที่"),
         ("ค่าใช้จ่าย 1,250", "รายได้ 1,250 ส่วนค่าใช้จ่ายคงที่"),
         ("costs 1,250", "revenue 1,250 and costs unchanged"),
+        ("1,250 cost", "revenue 1,250 cost flat"),
+        ("1,250 ค่าใช้จ่าย", "รายได้ 1,250 ค่าใช้จ่ายคงที่"),
+        ("staff 5", "5 managers and staff"),
+        ("revenue 1,250", "revenue unchanged, cost 1,250"),
+        ("revenue 1,250", "revenue unchanged and cost 1,250"),
+        ("รายได้ 1,250", "รายได้คงที่ และค่าใช้จ่าย 1,250"),
+        (
+            "selling expenses 1,250",
+            "selling and administrative expenses 1,250",
+        ),
+        ("ค่าใช้จ่ายในการขาย 1,250", "ค่าใช้จ่ายในการขายและบริหาร 1,250"),
+        ("ขาดทุน 1,250", "กำไร และ ขาดทุน 1,250"),
+        ("loss 1,250", "profit & loss 1,250"),
+        ("loss 1,250", "profit-or-loss 1,250"),
+        ("loss 1,250", "profit | loss 1,250"),
+        ("loss 1,250", "profit vs loss 1,250"),
         ("cost 1,250", "revenue 1,250 but cost unchanged"),
         ("cost 1,250", "revenue 1,250: cost flat"),
         ("cost 1,250", "revenue 1,250 - cost flat"),
@@ -2632,6 +2656,66 @@ fn reviewers_false_passes_never_pass() {
     }
     for (label, c) in claims {
         assert_ne!(status(&c).0, ClaimStatus::Passed, "{label}");
+    }
+}
+
+// ---------------------------------------------------------------- change 5
+
+/// A claim's words before its figure are read in the source's label side only, its words after
+/// in the figure side only (the fallback to the other side needs no words on either).
+#[test]
+fn claim_sides_meet_the_sources_sides() {
+    for (text, source) in [
+        ("1,250 cost", "revenue 1,250 cost flat"),
+        ("1,250 costs", "revenue 1,250 and costs unchanged"),
+        ("1,250 ค่าใช้จ่าย", "รายได้ 1,250 ค่าใช้จ่ายคงที่"),
+        ("staff 5", "5 managers and staff"),
+    ] {
+        assert_ne!(
+            status(&number(text, q(source))).0,
+            ClaimStatus::Passed,
+            "{text} / {source}"
+        );
+    }
+}
+
+/// The label side runs back past a comma, `and` or `และ` only when the claim's own words before
+/// its figure hold that separator.
+#[test]
+fn label_side_stops_at_a_separator_the_claim_lacks() {
+    for (text, source) in [
+        ("revenue 1,250", "revenue unchanged, cost 1,250"),
+        ("revenue 1,250", "revenue unchanged and cost 1,250"),
+        ("รายได้ 1,250", "รายได้คงที่ และค่าใช้จ่าย 1,250"),
+        (
+            "selling expenses 1,250",
+            "selling and administrative expenses 1,250",
+        ),
+        ("ค่าใช้จ่ายในการขาย 1,250", "ค่าใช้จ่ายในการขายและบริหาร 1,250"),
+    ] {
+        assert_ne!(
+            status(&number(text, q(source))).0,
+            ClaimStatus::Passed,
+            "{text} / {source}"
+        );
+    }
+}
+
+/// The second word of a sign pair after any common join is the line's other sign.
+#[test]
+fn sign_pair_joins_cover_thai_and_symbols() {
+    for (text, source) in [
+        ("ขาดทุน 1,250", "กำไร และ ขาดทุน 1,250"),
+        ("loss 1,250", "profit & loss 1,250"),
+        ("loss 1,250", "profit-or-loss 1,250"),
+        ("loss 1,250", "profit | loss 1,250"),
+        ("loss 1,250", "profit vs loss 1,250"),
+    ] {
+        assert_eq!(
+            status(&number(text, q(source))),
+            (ClaimStatus::Unverified, "sign_differs"),
+            "{text} / {source}"
+        );
     }
 }
 
