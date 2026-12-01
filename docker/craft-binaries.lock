@@ -13,3 +13,6 @@ wordcraft https://github.com/Minniesse/wordcraft 25c82b4cd470120b8643df9f525e2f3
 effectcraft https://github.com/Minniesse/effectcraft 98cf3d1a2c66b63528963d5ccb9a6805e9d093e9 effectcraft-cli effectcraft-cli - apps/effectcraft-web - -
 figcraft https://github.com/Minniesse/figcraft 9c552e16c40fb97b7f68cd0d23674729e09ec735 figcraft-cli figcraft-cli - apps/figcraft-web - -
 lightcraft https://github.com/Minniesse/lightcraft fcaf3fb739f2ff8478d5cdc4f6d1b8ec95f0dffb lightcraft-cli lightcraft-cli denoise apps/lightcraft-web - -
+pdfcraft https://github.com/Minniesse/pdfcraft a9c7ac8359ae196b669831b3427aa6e76503d5ec pdfcraft-cli pdfcraft-cli mcp apps/pdfcraft-web - -
+photocraft https://github.com/Minniesse/photocraft ebcdf5f7c7a16f1cbb42bc8c88ae50d0a7eb2836 photocraft-cli photocraft-cli - apps/photocraft-web - -
+vectorcraft https://github.com/Minniesse/vectorcraft 12a54177082421a274ba0061febc2c9955f33b56 vectorcraft-cli vectorcraft-cli - apps/vectorcraft-web - -
