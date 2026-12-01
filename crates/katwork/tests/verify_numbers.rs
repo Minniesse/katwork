@@ -1984,6 +1984,7 @@ fn a_one_figure_clause_is_read_like_any_other() {
         ("revenue 1,250", "revenue 1,250 – cost flat"),
         ("revenue 1,250", "revenue 1,250 but cost unchanged"),
         ("รายได้ 1,250", "รายได้ 1,250 ส่วนค่าใช้จ่ายคงที่"),
+        ("รายได้ 1,250", "รายได้ 1,250ส่วนค่าใช้จ่ายคงที่"),
         ("รายได้ 1,250 ล้านบาท", "รายได้ 1,250 ล้านบาท ค่าใช้จ่ายคงที่"),
     ] {
         assert_figure(&number(text, q(source)), OK);
