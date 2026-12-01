@@ -150,16 +150,22 @@ pub fn terms(claim_text: &str, ctx: &Ctx) -> Result<Subject, TooLong> {
         .zip(&cut)
         .map(|(c, cut)| if *cut { ' ' } else { *c })
         .collect();
-    let words = runs(&rest)
-        .into_iter()
-        .filter(|t| !STOP_WORDS.contains(&t.text.as_str()))
+    let all = runs(&rest);
+    // A lowercase `a` between two words may be an entity letter typed small ("plan a budget"):
+    // it stays; anywhere else it is the article.
+    let between = |i: usize| i > 0 && i + 1 < all.len();
+    let words = all
+        .iter()
+        .enumerate()
+        .filter(|(i, t)| !STOP_WORDS.contains(&t.text.as_str()) || (t.text == "a" && between(*i)))
+        .map(|(_, t)| t.clone())
         .collect();
     Ok(Subject { words, periods })
 }
 
 /// `start..end` widened over one unit word right after it (or, failing that, right before it),
 /// across whitespace.
-fn with_unit_words(chars: &[char], start: usize, end: usize) -> (usize, usize) {
+pub(super) fn with_unit_words(chars: &[char], start: usize, end: usize) -> (usize, usize) {
     let after = end
         + chars[end..]
             .iter()
@@ -385,6 +391,10 @@ impl Source {
     /// code points that stood alone equals a whole Thai run; a longer Thai word occurs in the
     /// source's match key.
     fn has(&self, term: &Term) -> bool {
+        if term.text == "a" {
+            // A small `a` kept as an entity letter is found as `A` too.
+            return self.latin.contains("a") || self.latin.contains("A");
+        }
         if !term.text.starts_with(is_thai) {
             return self.latin.contains(&term.text);
         }

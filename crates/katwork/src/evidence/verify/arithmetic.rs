@@ -108,6 +108,10 @@ pub(super) fn check(
                 json!({"arg": arg, "quantities": found.len()}),
             );
         };
+        // A figure with another reading (`(10)` read as 10 or -10) is not an operand to compute.
+        if qty.ambiguous {
+            return open("number_ambiguous", json!({"arg": arg}));
+        }
         operands.push(qty.clone());
         scans.push(scan);
     }
@@ -138,10 +142,26 @@ pub(super) fn check(
     };
     let decrease = number::has_word(&claim.text, DECREASE);
     let increase = number::has_word(&claim.text, INCREASE);
-    let claimed = if decrease && value.effective.is_sign_positive() {
-        -value.effective
-    } else {
-        value.effective
+    // A change over a base below zero moves the other way from its sign: never read.
+    if derive.op == DeriveOp::PercentChange && values[0].is_sign_negative() {
+        return open("arithmetic_mismatch", json!({"reason": "negative_base"}));
+    }
+    let (claimed, result) = match derive.op {
+        // A decrease word gives the change its minus sign.
+        DeriveOp::PercentChange if decrease && value.effective.is_sign_positive() => {
+            (-value.effective, result)
+        }
+        // a is the earlier value: a direction word must match the sign of b - a, and the
+        // claim then states the size of the change.
+        DeriveOp::Difference if increase || decrease => {
+            let rose = values[1] > values[0];
+            let fell = values[1] < values[0];
+            if (increase && !rose) || (decrease && !fell) || (increase && decrease) {
+                return open("arithmetic_mismatch", json!({"reason": "direction"}));
+            }
+            (value.effective, result.abs())
+        }
+        _ => (value.effective, result),
     };
     let rounded = round_to(result, value.exp);
     let detail = json!({
@@ -157,16 +177,23 @@ pub(super) fn check(
         .cloned()
         .collect();
     let periods = &side.subject.periods;
+    // Every operand holds the claim's words; a sum's periods hold for every operand too, a
+    // change's or a ratio's may come from the union (it spans two periods).
     let met = if derive.op == DeriveOp::Sum {
         scans
             .iter()
             .try_for_each(|scan| subject::check(&words, periods, &scan.source, false))
     } else {
-        let mut union = Source::default();
-        for scan in &scans {
-            union.extend(scan.source.clone());
-        }
-        subject::check(&words, periods, &union, false)
+        scans
+            .iter()
+            .try_for_each(|scan| subject::check(&words, &[], &scan.source, false))
+            .and_then(|()| {
+                let mut union = Source::default();
+                for scan in &scans {
+                    union.extend(scan.source.clone());
+                }
+                subject::check(&[], periods, &union, false)
+            })
     }
     // An operand's other subject leaves the result open, never contradicted.
     .map_err(|mut miss| {

@@ -1,8 +1,11 @@
-//! One reading of a ref per claim: its block is scanned once (for `cuts`), its quote once, and
-//! the figures, dates, words and qualifiers found are shared by every check of that ref.
+//! One reading of a ref per claim: its block and its quote are each scanned once, and the
+//! figures, dates, words, qualifiers and clause layout found are shared by every check of that
+//! ref.
 use std::collections::BTreeMap;
 
-use katwork_thai::{Ctx, DateValue, Found, Number, NumberRole, find_dates, find_numbers};
+use katwork_thai::{
+    Ctx, DateValue, Flags, Found, Number, NumberRole, Unit, find_dates, find_numbers,
+};
 use serde_json::json;
 
 use super::number::{self, Context, Stop};
@@ -21,36 +24,86 @@ pub(super) struct Scan<'a> {
     /// `find_dates` of the quote.
     pub dates: Vec<Found<DateValue>>,
     pub source: Source,
+    /// Every field but the quote (the cell facts), read on their own.
+    pub headers: Source,
     pub context: Context,
     /// How often each negation and comparator occurs over every field (quote and cell facts).
     pub counts: BTreeMap<Meaning, usize>,
     /// The quote's qualifiers paired with its figures, as `qualifier::pair_with_numbers` pairs
     /// them.
     pub paired: Vec<(Meaning, Option<usize>)>,
+    layout: Layout,
+}
+
+/// Where the block's figures and clause separators sit, found once per ref.
+struct Layout {
+    quote_start: usize,
+    quote_end: usize,
+    block: Vec<char>,
+    /// The block's quantities (amounts in words aside) and the runs it could not read that start
+    /// with a digit, by start.
+    figures: Vec<Figure>,
+    /// Whether a range or a product joins each figure to the next.
+    joined_next: Vec<bool>,
+    /// Clause separators, by start, outside every figure and date.
+    separators: Vec<(usize, usize)>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Figure {
+    start: usize,
+    /// The end of the figure as read.
+    end: usize,
+    /// The end with the unit word beside it.
+    reach: usize,
+    percent: bool,
 }
 
 /// A ref read for comparison, or why its figures cannot be compared, first match: a cell fact
-/// that bars the value (`Cell`), a quote that cuts a figure or a date, a text too long to scan.
+/// that bars the value (`Cell`), a block too long to scan or a quote that cuts a figure or a
+/// date (`quote_cuts_number`), a quote or field too long to scan (`text_too_long`).
 pub(super) fn read<'a>(
     ordinal: u32,
     r: &'a ResolvedRef,
     method: CheckMethod,
     ctx: &Ctx,
 ) -> Result<Scan<'a>, Stop> {
-    let ResolvedRef::Ok { exact, cell, .. } = r else {
+    let ResolvedRef::Ok {
+        exact,
+        block_text,
+        quote_start,
+        quote_end,
+        cell,
+        ..
+    } = r
+    else {
         return Err((method, "stale", json!({})));
     };
     if let Some(code) = cell.as_ref().and_then(cell::gate) {
         return Err((CheckMethod::Cell, code, json!({})));
     }
-    if boundary::cuts(r, ctx) {
-        return Err((method, "quote_cuts_number", json!({"quote": exact})));
-    }
+    let cut = || (method, "quote_cuts_number", json!({"quote": exact}));
     let too_long = number::too_long(method);
-    let numbers = find_numbers(exact, ctx).map_err(&too_long)?;
-    let dates = find_dates(exact, ctx).map_err(&too_long)?;
+    let block: Vec<char> = block_text.chars().collect();
+    let whole = *quote_start == 0 && *quote_end as usize == block.len() && exact == block_text;
+    // A quote of the whole block is the block: it is scanned once and cuts nothing.
+    let (numbers, dates, block_numbers, block_dates) = if whole {
+        let numbers = find_numbers(exact, ctx).map_err(|_| cut())?;
+        let dates = find_dates(exact, ctx).map_err(|_| cut())?;
+        (numbers.clone(), dates.clone(), numbers, dates)
+    } else {
+        let block_numbers = find_numbers(block_text, ctx).map_err(|_| cut())?;
+        let block_dates = find_dates(block_text, ctx).map_err(|_| cut())?;
+        if boundary::cuts_in(*quote_start, *quote_end, &block_numbers, &block_dates) {
+            return Err(cut());
+        }
+        let numbers = find_numbers(exact, ctx).map_err(&too_long)?;
+        let dates = find_dates(exact, ctx).map_err(&too_long)?;
+        (numbers, dates, block_numbers, block_dates)
+    };
     let fields = subject::fields(r);
     let source = Source::read_with(&fields, Some((&numbers, &dates)), ctx).map_err(&too_long)?;
+    let headers = Source::read(&fields[1..], ctx).map_err(&too_long)?;
     let mut counts = BTreeMap::new();
     let mut paired = Vec::new();
     for (at, (text, _)) in fields.iter().enumerate() {
@@ -62,6 +115,13 @@ pub(super) fn read<'a>(
             paired = number::pair(&spans, &numbers);
         }
     }
+    let layout = Layout::new(
+        block,
+        *quote_start as usize,
+        *quote_end as usize,
+        &block_numbers,
+        &block_dates,
+    );
     Ok(Scan {
         ordinal,
         exact,
@@ -71,146 +131,249 @@ pub(super) fn read<'a>(
         numbers,
         dates,
         source,
+        headers,
         counts,
         paired,
+        layout,
     })
 }
 
 /// Clause separators: punctuation, and the words that join two clauses.
 const SEPARATOR_WORDS: &[&str] = &["และ", "แต่", "while", "whereas"];
 
-/// Text between two figures that joins them into one range or product (`1,250 to 1,300`,
-/// `1,250–1,300`, `ถึง`, `between ... and`, `1,250 x 2`).
-const JOINERS: &[&str] = &["-", "–", "—", "to", "ถึง", "x", "×", "*"];
+/// Text between two figures that joins them into one range, product or alternative
+/// (`1,250 to 1,300`, `1,250–1,300`, `ถึง`, `between ... and`, `1,250 x 2`, `1,250 or 1,300`).
+const JOINERS: &[&str] = &[
+    "-",
+    "–",
+    "—",
+    "to",
+    "ถึง",
+    "จนถึง",
+    "through",
+    "until",
+    "or",
+    "หรือ",
+    "x",
+    "×",
+    "*",
+];
 
-impl Scan<'_> {
-    /// The part of the quote that belongs to the figure at `index` of [`Scan::numbers`] when the
-    /// quote holds several quantities, and whether a range or a product joins it to another
-    /// figure (the joined figures share one part). In a quote that opens with words, a figure's
-    /// words are those before it back to the previous figure or clause separator, and those
-    /// after it up to the next separator unless another figure comes first; in one that opens
-    /// with a figure, they are those after it up to the next figure or separator. `None` when
-    /// the quote holds one quantity (the whole quote is its part).
-    pub fn segment(&self, index: usize) -> Option<(String, bool)> {
-        // The quantities, and the runs the scan could not read that start with a digit (`1.2 M`):
-        // each bounds its neighbours' parts.
-        let mut figures: Vec<(usize, usize, usize)> = number::counted(&self.numbers)
-            .map(|(i, n)| (i, n.start as usize, n.end as usize))
-            .collect();
-        figures.extend(
-            self.numbers
-                .iter()
-                .enumerate()
-                .filter(|(_, n)| {
-                    n.value.role == NumberRole::Code && n.raw.starts_with(|c: char| c.is_numeric())
-                })
-                .map(|(i, n)| (i, n.start as usize, n.end as usize)),
-        );
-        figures.sort_by_key(|f| f.1);
-        if figures.len() < 2 {
-            return None;
-        }
-        let chars: Vec<char> = self.exact.chars().collect();
-        let text = |from: usize, to: usize| -> String {
-            chars[from.min(to)..to.min(chars.len())]
-                .iter()
-                .collect::<String>()
-                .trim()
-                .to_lowercase()
-        };
-        let joined = |k: usize| {
-            let (_, _, end) = figures[k];
-            let (_, next, _) = figures[k + 1];
-            let between = without_unit_words(&text(end, next));
-            let opens_range = || {
-                let before = text(0, figures[k].1);
-                before.ends_with("between") || before.ends_with("ระหว่าง")
-            };
-            JOINERS.contains(&between.as_str()) || (between == "and" && opens_range())
-        };
-        let at = figures.iter().position(|(i, _, _)| *i == index)?;
-        let (mut lo, mut hi) = (at, at);
-        while lo > 0 && joined(lo - 1) {
-            lo -= 1;
-        }
-        while hi + 1 < figures.len() && joined(hi) {
-            hi += 1;
-        }
-        let separators = self.separators(&chars);
-        let start = figures[lo].1;
-        let end = figures[hi].2;
-        let next_separator = separators
+impl Layout {
+    fn new(
+        block: Vec<char>,
+        quote_start: usize,
+        quote_end: usize,
+        numbers: &[Found<Number>],
+        dates: &[Found<DateValue>],
+    ) -> Layout {
+        let len = block.len();
+        let mut figures: Vec<Figure> = numbers
             .iter()
-            .filter(|(s, _)| *s >= end)
-            .map(|(s, _)| *s)
-            .min()
-            .unwrap_or(chars.len());
-        let next_figure = figures.get(hi + 1).map_or(chars.len(), |f| f.1);
-        // A quote that opens with words is laid out "label figure": a figure's words come
-        // before it. One that opens with a figure is laid out "figure label".
-        let label_first = text(0, figures[0].1).chars().any(char::is_alphanumeric);
-        let (left, right) = if label_first {
-            let previous = lo.checked_sub(1).map_or(0, |p| figures[p].2);
-            let left = separators
-                .iter()
-                .filter(|(_, e)| *e <= start)
-                .map(|(_, e)| *e)
-                .max()
-                .unwrap_or(0)
-                .max(previous);
-            let right = if next_figure < next_separator {
-                end
-            } else {
-                next_separator
-            };
-            (left, right)
-        } else {
-            (start, next_figure.min(next_separator))
-        };
-        Some((chars[left..right].iter().collect(), lo != hi))
-    }
-
-    /// Where clause separators sit in the quote, outside every figure the scan read.
-    fn separators(&self, chars: &[char]) -> Vec<(usize, usize)> {
-        // A sign inside a figure or a date (`1,250`, `ต.ค.`, `พ.ศ.`) separates nothing; a full stop
-        // ends a clause only before a space or the quote's end.
-        let inside = |i: usize| {
-            self.numbers
-                .iter()
-                .map(|n| (n.start, n.end))
-                .chain(self.dates.iter().map(|d| (d.start, d.end)))
-                .any(|(s, e)| (s as usize..e as usize).contains(&i))
-        };
-        let stop = |i: usize| chars.get(i + 1).is_none_or(|c| c.is_whitespace());
-        let mut out: Vec<(usize, usize)> = chars
+            .filter(|n| {
+                let quantity = n.value.role == NumberRole::Quantity
+                    && !n.flags.contains(Flags::AMOUNT_IN_WORDS);
+                let unread =
+                    n.value.role == NumberRole::Code && n.raw.starts_with(|c: char| c.is_numeric());
+                quantity || unread
+            })
+            .map(|n| {
+                let (start, end) = ((n.start as usize).min(len), (n.end as usize).min(len));
+                let reach = if n.value.unit.is_some() {
+                    subject::with_unit_words(&block, start, end).1
+                } else {
+                    end
+                };
+                Figure {
+                    start,
+                    end,
+                    reach,
+                    percent: n.value.unit == Some(Unit::Percent),
+                }
+            })
+            .collect();
+        figures.sort_by_key(|f| f.start);
+        figures.dedup_by_key(|f| f.start);
+        // A sign inside a figure or a date (`1,250`, `ต.ค.`, `พ.ศ.`) separates nothing; a full
+        // stop ends a clause only before a space or the block's end.
+        let mut covered = vec![false; len];
+        for (s, e) in numbers
+            .iter()
+            .map(|n| (n.start, n.end))
+            .chain(dates.iter().map(|d| (d.start, d.end)))
+        {
+            for c in covered
+                .iter_mut()
+                .take((e as usize).min(len))
+                .skip(s as usize)
+            {
+                *c = true;
+            }
+        }
+        let stop = |i: usize| block.get(i + 1).is_none_or(|c| c.is_whitespace());
+        let mut separators: Vec<(usize, usize)> = block
             .iter()
             .enumerate()
             .filter(|(i, c)| {
-                (matches!(c, ',' | ';' | '\n') || (**c == '.' && stop(*i))) && !inside(*i)
+                !covered[*i] && (matches!(c, ',' | ';' | '\n') || (**c == '.' && stop(*i)))
             })
             .map(|(i, _)| (i, i + 1))
             .collect();
-        let lower: Vec<char> = chars
+        let lower: Vec<char> = block
             .iter()
             .map(|c| c.to_lowercase().next().unwrap_or(*c))
             .collect();
-        {
-            for word in SEPARATOR_WORDS {
-                let w: Vec<char> = word.chars().collect();
-                let latin = w[0].is_ascii_alphabetic();
-                for i in 0..lower.len().saturating_sub(w.len() - 1) {
-                    let edge = |c: Option<&char>| c.is_none_or(|c| !c.is_alphanumeric());
-                    if lower[i..].starts_with(&w)
-                        && (!latin
-                            || (edge(i.checked_sub(1).and_then(|p| lower.get(p)))
-                                && edge(lower.get(i + w.len()))))
-                    {
-                        out.push((i, i + w.len()));
-                    }
+        for word in SEPARATOR_WORDS {
+            let w: Vec<char> = word.chars().collect();
+            let latin = w[0].is_ascii_alphabetic();
+            let edge = |c: Option<&char>| c.is_none_or(|c| !c.is_alphanumeric());
+            for i in 0..len.saturating_sub(w.len() - 1) {
+                if lower[i..].starts_with(&w)
+                    && !covered[i]
+                    && (!latin
+                        || (edge(i.checked_sub(1).and_then(|p| lower.get(p)))
+                            && edge(lower.get(i + w.len()))))
+                {
+                    separators.push((i, i + w.len()));
                 }
             }
         }
-        out
+        separators.sort_unstable();
+        let mut kept: Vec<(usize, usize)> = Vec::with_capacity(separators.len());
+        for s in separators {
+            if kept.last().is_none_or(|last| s.0 >= last.1) {
+                kept.push(s);
+            }
+        }
+        let mut layout = Layout {
+            quote_start,
+            quote_end,
+            block,
+            figures,
+            joined_next: vec![],
+            separators: kept,
+        };
+        layout.joined_next = (0..layout.figures.len())
+            .map(|k| k + 1 < layout.figures.len() && layout.joins(k))
+            .collect();
+        layout
+    }
+
+    fn text(&self, from: usize, to: usize) -> String {
+        let to = to.min(self.block.len());
+        self.block[from.min(to)..to]
+            .iter()
+            .collect::<String>()
+            .trim()
+            .to_lowercase()
+    }
+
+    /// Whether figure `k` and the next are one range, product or alternative.
+    fn joins(&self, k: usize) -> bool {
+        let (here, next) = (self.figures[k], self.figures[k + 1]);
+        if next.start < here.reach {
+            return false;
+        }
+        let between = without_unit_words(&self.text(here.reach, next.start));
+        let opens_range = || {
+            let before = self.text(here.start.saturating_sub(16), here.start);
+            before.ends_with("between") || before.ends_with("ระหว่าง")
+        };
+        JOINERS.contains(&between.as_str()) || (between == "and" && opens_range())
+    }
+
+    fn has_words(&self, from: usize, to: usize) -> bool {
+        self.block[from.min(to)..to.min(self.block.len())]
+            .iter()
+            .any(|c| c.is_alphanumeric())
+    }
+
+    /// A numbered-list marker or a leading percent opening a clause (`1.`, `(1)`, `1)`, `๑.`,
+    /// `10% ...`): not one of the clause's figures.
+    fn is_marker(&self, k: usize, clause_start: usize) -> bool {
+        let f = self.figures[k];
+        if self.has_words(clause_start, f.start) {
+            return false;
+        }
+        let after = self.block.get(f.end).copied();
+        let before = self.block[clause_start..f.start]
+            .iter()
+            .rev()
+            .find(|c| !c.is_whitespace())
+            .copied();
+        f.percent || matches!(after, Some('.' | ')')) || (before == Some('(') && after == Some(')'))
+    }
+
+    /// The readings of the figure that starts at `start` in the block, each cut to the quote:
+    /// its clause (the text between two separators) when the clause holds no other figure.
+    /// Otherwise its own part: in a clause laid out "label figure" (words before the first
+    /// figure, none after the last) the words before it back to the previous figure, in one
+    /// laid out "figure label" the words after it up to the next figure, and when either
+    /// layout fits, both readings. A range, product or alternative joins its figures into one
+    /// part (`joined`). `None` when no figure starts there.
+    fn readings(&self, start: usize) -> Option<(Vec<String>, bool)> {
+        let k = self
+            .figures
+            .binary_search_by_key(&start, |f| f.start)
+            .ok()?;
+        let fig = self.figures[k];
+        let i = self.separators.partition_point(|s| s.0 < fig.start);
+        let clause_start = i.checked_sub(1).map_or(0, |p| self.separators[p].1);
+        let clause_end = self.separators.get(i).map_or(self.block.len(), |s| s.0);
+        let lo = self.figures.partition_point(|f| f.start < clause_start);
+        let hi = self.figures.partition_point(|f| f.start < clause_end);
+        let mut first = lo;
+        if first < hi && first != k && self.is_marker(first, clause_start) {
+            first += 1;
+        }
+        // The clause's figures, grouped by joiners.
+        let mut groups: Vec<(usize, usize)> = Vec::new();
+        for j in first..hi {
+            match groups.last_mut() {
+                Some(last) if j > first && self.joined_next[j - 1] => last.1 = j,
+                _ => groups.push((j, j)),
+            }
+        }
+        let g = groups.iter().position(|(a, b)| *a <= k && k <= *b)?;
+        let (a, b) = groups[g];
+        let joined = a != b;
+        let spans: Vec<(usize, usize)> = if groups.len() == 1 {
+            vec![(clause_start, clause_end)]
+        } else {
+            let lead = self.has_words(clause_start, self.figures[groups[0].0].start);
+            let last = groups[groups.len() - 1].1;
+            let trail = self.has_words(self.figures[last].reach, clause_end);
+            let previous = g.checked_sub(1).map(|p| self.figures[groups[p].1].reach);
+            let next = groups.get(g + 1).map(|n| self.figures[n.0].start);
+            let label = (
+                previous.unwrap_or(clause_start),
+                next.map_or(clause_end, |_| self.figures[b].reach),
+            );
+            let figure = (self.figures[a].start, next.unwrap_or(clause_end));
+            match (lead, trail) {
+                (true, false) => vec![label],
+                (false, true) => vec![figure],
+                _ => vec![label, figure],
+            }
+        };
+        let readings = spans
+            .into_iter()
+            .map(|(from, to)| {
+                let (from, to) = (from.max(self.quote_start), to.min(self.quote_end));
+                self.block[from.min(to)..to].iter().collect()
+            })
+            .collect();
+        Some((readings, joined))
+    }
+}
+
+impl Scan<'_> {
+    /// The readings of the quote figure at `index` of [`Scan::numbers`] (see
+    /// [`Layout::readings`]), read from the block around the quote and cut to the quote.
+    pub fn part(&self, index: usize) -> Option<(Vec<String>, bool)> {
+        let n = self.numbers.get(index)?;
+        self.layout
+            .readings(self.layout.quote_start + n.start as usize)
     }
 }
 

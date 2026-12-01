@@ -309,7 +309,7 @@ fn figure_checks(
         (Some(derive), true, _) => out.extend(arithmetic::check(claim, &side, derive, ctx)),
         (None, true, _) => each(CheckMethod::Number, &|read| number::check(&side, read, ctx)),
         (None, false, []) if !subject.periods.is_empty() => {
-            each(CheckMethod::Date, &|read| date::check(&side, read));
+            each(CheckMethod::Date, &|read| date::check(&side, read, ctx));
         }
         (None, false, []) => {}
         _ => out.push(ambiguous()),

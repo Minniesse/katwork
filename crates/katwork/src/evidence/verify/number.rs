@@ -29,8 +29,8 @@ pub(super) struct Qty {
     pub ambiguous: bool,
     /// Its index in `find_numbers` of the quote, for pairing comparators with it.
     pub index: Option<usize>,
-    /// Percentage points (`2.5% points`, `ร้อยละ 2.5 จุด`), not a percent.
-    pub points: bool,
+    /// Percentage points or basis points, not a percent.
+    pub per: Per,
 }
 
 impl Qty {
@@ -58,26 +58,40 @@ impl Qty {
             raw_exp: Some(-decimals),
             ambiguous: n.conf < MIN_CONF && !n.alts.is_empty(),
             index,
-            points: points_after(text, n.end as usize),
+            per: per_after(text, n.end as usize),
         })
     }
 }
 
-/// Whether `points`, `point`, `pp`, `ppt`, `percentage point(s)` or `จุด` follows the figure
-/// ending at `end`.
-fn points_after(text: &str, end: usize) -> bool {
+/// What a figure counts when a word after it says: percentage points or basis points, or the
+/// figure's own unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Per {
+    Unit,
+    /// `points`, `pts`, `pt`, `pp`, `ppt`, `pct pts`, `percentage points`, `จุด`.
+    Points,
+    /// `bp`, `bps`, `basis points`.
+    Basis,
+}
+
+/// What follows the figure ending at `end`: a percent sign or word, then a `-` or spaces, may
+/// stand between it and the word (`2.5%-pts`, `2.5 percent points`).
+fn per_after(text: &str, end: usize) -> Per {
     let mut rest: String = text
         .chars()
         .skip(end)
-        .skip_while(|c| c.is_whitespace())
-        .take(40)
+        .take(48)
         .collect::<String>()
         .to_lowercase();
-    // `2.5 percent points`: a percent word between the figure and `points`.
-    for unit in ["percent", "per cent", "เปอร์เซ็นต์", "เปอร์เซนต์"]
+    let trim = |r: &str| {
+        r.trim_start_matches(|c: char| c.is_whitespace() || c == '-')
+            .to_owned()
+    };
+    rest = trim(&rest);
+    for unit in ["%", "percent", "per cent", "pct", "เปอร์เซ็นต์", "เปอร์เซนต์"]
     {
         if let Some(after) = rest.strip_prefix(unit) {
-            rest = after.trim_start().to_owned();
+            rest = trim(after);
             break;
         }
     }
@@ -85,11 +99,17 @@ fn points_after(text: &str, end: usize) -> bool {
         rest.strip_prefix(w)
             .is_some_and(|after| after.chars().next().is_none_or(|c| !c.is_alphanumeric()))
     };
-    rest.starts_with("จุด")
+    if word("bp") || word("bps") || rest.starts_with("basis point") {
+        Per::Basis
+    } else if rest.starts_with("จุด")
         || rest.starts_with("point")
         || rest.starts_with("percentage point")
-        || word("pp")
-        || word("ppt")
+        || ["pp", "ppt", "pt", "pts"].iter().any(|w| word(w))
+    {
+        Per::Points
+    } else {
+        Per::Unit
+    }
 }
 
 /// `value` × 10^`scale`.
@@ -159,7 +179,7 @@ pub(super) fn quantities(scan: &Scan, method: CheckMethod) -> Result<Vec<Qty>, S
                 raw_exp: None,
                 ambiguous: false,
                 index: None,
-                points: false,
+                per: Per::Unit,
             };
             let qty = if thousands > 0 {
                 // The format shows the value in thousands, millions...: that is its stated scale.
@@ -278,7 +298,11 @@ enum Rel {
 
 fn relate(c: &Qty, s: &Qty) -> Rel {
     let raw_eq = round_to(s.raw, c.raw_exp) == Some(c.raw);
-    if c.points != s.points {
+    if c.per != s.per {
+        if c.per == Per::Basis || s.per == Per::Basis {
+            // Basis points against a percent: another scale.
+            return Rel::ScaleUnstated;
+        }
         // Percentage points and a percent are other units; the same figure is held open.
         return if raw_eq {
             Rel::ScaleUnstated
@@ -318,10 +342,24 @@ fn relate(c: &Qty, s: &Qty) -> Rel {
     Rel::Mismatch
 }
 
-/// Words of a gain and of a loss: a source line holding both ("กำไร (ขาดทุน)", "profit
-/// (loss)") shows a loss as a negative figure.
+/// Words of a gain and of a loss.
 const GAIN_WORDS: &[&str] = &["กำไร", "profit", "profits", "income", "gain", "gains"];
 const LOSS_WORDS: &[&str] = &["ขาดทุน", "loss", "losses", "deficit"];
+
+/// The equal figures of one quote tried for a part that meets the claim's subject.
+const MAX_EQUAL_TRIED: usize = 64;
+
+/// A label in which a gain word stands directly before a bracketed loss word ("กำไร
+/// (ขาดทุน)", "profit (loss)", "profit/(loss)", "income (loss)"): on its line a bracketed
+/// figure is a loss. The reverse label ("ขาดทุน (กำไร)", "loss (gain)") shows a gain that way.
+fn gain_then_loss(text: &str) -> bool {
+    let key = match_key(text).text;
+    GAIN_WORDS.iter().any(|gain| {
+        LOSS_WORDS.iter().any(|loss| {
+            key.contains(&format!("{gain}({loss})")) || key.contains(&format!("{gain}/({loss})"))
+        })
+    })
+}
 
 /// The words that make a sign-only difference a matter of wording ("a loss of 1,250" against
 /// "(1,250)"), not a contradiction.
@@ -593,22 +631,36 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
         Ok(sources) => sources,
         Err(stop) => return vec![stopped(stop, at)],
     };
-    // On a profit-or-loss line a loss is the negative figure.
-    // The quote and the row and column headers name the line; a sheet name ("งบกำไรขาดทุน") does
-    // not.
-    let line: String = scan
+    // On a line labelled "profit (loss)", a bracketed figure is the loss a loss claim names.
+    let flips = claim.loss && mine.effective.is_sign_positive();
+    let headers: String = scan
         .fields
         .iter()
+        .skip(1)
         .filter(|(_, strong)| *strong)
         .map(|(text, _)| *text)
         .collect::<Vec<_>>()
         .join(" | ");
-    let profit_or_loss = has_word(&line, GAIN_WORDS) && has_word(&line, LOSS_WORDS);
-    let mut value = mine.clone();
-    if profit_or_loss && claim.loss && value.effective.is_sign_positive() {
-        value.raw = -value.raw;
-        value.effective = -value.effective;
-    }
+    let labelled = |s: &Qty| {
+        gain_then_loss(&headers)
+            || match s.index {
+                Some(i) => scan
+                    .part(i)
+                    .is_some_and(|(readings, _)| readings.iter().any(|t| gain_then_loss(t))),
+                None => gain_then_loss(scan.exact),
+            }
+    };
+    let sources: Vec<Qty> = sources
+        .into_iter()
+        .map(|mut s| {
+            if flips && labelled(&s) {
+                s.raw = -s.raw;
+                s.effective = -s.effective;
+            }
+            s
+        })
+        .collect();
+    let value = mine.clone();
     let detail = json!({
         "claim": value.effective.to_string(),
         "source": sources.iter().map(|s| s.effective.to_string()).collect::<Vec<_>>(),
@@ -619,40 +671,59 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
     match decide(&value, &sources, sign_words) {
         Decision::Equal => {
             // A value the quote holds more than once: the first equal figure whose own part
-            // meets the subject is the match.
-            let mut tried = Vec::new();
-            for s in sources
+            // meets the subject is the match; at most MAX_EQUAL_TRIED are tried.
+            let candidates: Vec<&Qty> = sources
                 .iter()
                 .filter(|s| !s.ambiguous && relate(&value, s) == Rel::Equal)
-            {
-                let segment = s.index.and_then(|i| scan.segment(i));
-                let own = match &segment {
-                    Some((text, _)) => {
-                        let mut fields = scan.fields.clone();
-                        fields[0] = (text.as_str(), true);
-                        match Source::read(&fields, ctx) {
-                            Ok(own) => Some(own),
-                            Err(e) => {
-                                return vec![stopped(too_long(CheckMethod::Number)(e), at)];
-                            }
-                        }
-                    }
-                    None => None,
+                .collect();
+            let mut tried = Vec::new();
+            for s in candidates.iter().take(MAX_EQUAL_TRIED) {
+                let part = s.index.map(|i| scan.part(i));
+                let met = match &part {
+                    None => subject::check(
+                        &claim.subject.words,
+                        &claim.subject.periods,
+                        &scan.source,
+                        true,
+                    ),
+                    Some(None) => Err(subject::Miss {
+                        verdict: CheckVerdict::Inconclusive,
+                        code: "subject_not_in_source",
+                        detail: json!({"reason": "figure_not_located"}),
+                    }),
+                    Some(Some((readings, _))) => readings.iter().try_for_each(|text| {
+                        let mut own =
+                            Source::read(&[(text.as_str(), true)], ctx).map_err(|_| {
+                                subject::Miss {
+                                    verdict: CheckVerdict::Inconclusive,
+                                    code: "text_too_long",
+                                    detail: json!({}),
+                                }
+                            })?;
+                        own.extend(scan.headers.clone());
+                        subject::check(&claim.subject.words, &claim.subject.periods, &own, true)
+                    }),
                 };
-                let source = own.as_ref().unwrap_or(&scan.source);
-                let met =
-                    subject::check(&claim.subject.words, &claim.subject.periods, source, true);
                 let ok = met.is_ok();
-                tried.push((s, segment, met));
+                let joined = matches!(&part, Some(Some((_, true))));
+                tried.push((*s, joined, met));
                 if ok {
                     break;
                 }
             }
-            let pick = tried
-                .iter()
-                .position(|(_, _, met)| met.is_ok())
-                .unwrap_or(0);
-            let Some((s, segment, met)) = (!tried.is_empty()).then(|| tried.swap_remove(pick))
+            let found = tried.iter().position(|(_, _, met)| met.is_ok());
+            if found.is_none() && candidates.len() > MAX_EQUAL_TRIED {
+                return vec![stopped(
+                    (
+                        CheckMethod::Number,
+                        "number_ambiguous",
+                        json!({"reason": "too_many_equal_figures", "equal": candidates.len()}),
+                    ),
+                    at,
+                )];
+            }
+            let Some((s, joined, met)) =
+                (!tried.is_empty()).then(|| tried.swap_remove(found.unwrap_or(0)))
             else {
                 return vec![stopped(
                     (CheckMethod::Number, "number_ambiguous", json!({})),
@@ -676,7 +747,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                     detail,
                 )
             };
-            if segment.as_ref().is_some_and(|(_, joined)| *joined) {
+            if joined {
                 out.push(mismatch(json!({"reason": "range"})));
             }
             if let Some(i) = s.index {

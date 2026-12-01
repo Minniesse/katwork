@@ -1,25 +1,30 @@
 //! The date check: a claim's date against the dates of a ref, compared by meaning, a
 //! date-formatted cell read from its serial.
-use katwork_thai::{DateValue, Era, Flags, Found};
+use katwork_thai::{Ctx, DateValue, Era, Flags, Found, PeriodCmp, find_dates};
 use serde_json::json;
 
 use super::cell::{self, CellValue};
 use super::number::{ClaimSide, Compared, field_qualifiers, settle, stopped};
 use super::scan::Scan;
-use super::subject::{self, Against};
+use super::subject::{self, Against, MIN_CONF, Miss, Source};
 use super::{Basis, CheckMethod, CheckOutcome, CheckVerdict};
 
 /// The date check of a claim whose text holds dates and no quantity, against one read ref,
 /// plus a `Qualifier` check when the ref's fields hold other negations or comparators than the
 /// claim. A claim with more than one date is `date_ambiguous` (the crate reads none of them with
-/// full confidence).
-pub(super) fn check(claim: &ClaimSide, scan: &Scan) -> Vec<CheckOutcome> {
+/// full confidence). A date that matches is bound to the field it was read from: the claim's
+/// words must be in that field (a cell's serial date belongs to the whole ref).
+pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutcome> {
     let at = Some(scan.ordinal);
     let open = |code: &'static str, detail| stopped((CheckMethod::Date, code, detail), at);
     let mut dates = scan.source.dates.clone();
     // The quote of a date cell is its serial; its day comes from the serial.
-    if let Some(CellValue::Date(Some(date))) = scan.cell.map(cell::value) {
-        dates.push((cell_date(date), true));
+    let serial = match scan.cell.map(cell::value) {
+        Some(CellValue::Date(Some(date))) => Some(cell_date(date)),
+        _ => None,
+    };
+    if let Some(day) = &serial {
+        dates.push((day.clone(), true));
     }
     let subject = claim.subject;
     let [date] = subject.periods.as_slice() else {
@@ -30,11 +35,46 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan) -> Vec<CheckOutcome> {
     };
     let detail = json!({"claim": date.raw});
     let met = || subject::check(&subject.words, &[], &scan.source, true);
+    let same = |d: &Found<DateValue>| {
+        d.conf >= MIN_CONF && subject::compare(&date.value, &d.value) == PeriodCmp::Same
+    };
+    let bound = || -> Result<(), Miss> {
+        let mut result = Err(Miss {
+            verdict: CheckVerdict::Inconclusive,
+            code: "subject_not_in_source",
+            detail: json!({"reason": "date_not_bound"}),
+        });
+        if serial.as_ref().is_some_and(same) {
+            result = met();
+        }
+        for (k, (text, strong)) in scan.fields.iter().enumerate() {
+            if result.is_ok() {
+                break;
+            }
+            let field_dates = if k == 0 {
+                scan.dates.clone()
+            } else {
+                find_dates(text, ctx).unwrap_or_default()
+            };
+            if !field_dates.iter().any(same) {
+                continue;
+            }
+            let own = if k == 0 {
+                Source::read_with(&[(text, true)], Some((&scan.numbers, &scan.dates)), ctx)
+            } else {
+                Source::read(&[(text, *strong)], ctx)
+            };
+            if let Ok(own) = own {
+                result = subject::check(&subject.words, &[], &own, true);
+            }
+        }
+        result
+    };
     let qualified = !claim.counts.is_empty() || !scan.counts.is_empty();
     let first = match subject::against(date, &dates) {
         Against::Same => settle(
             Compared::Equal(Basis::Exact),
-            met(),
+            bound(),
             CheckMethod::Date,
             at,
             detail,

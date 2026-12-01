@@ -1055,8 +1055,10 @@ fn date_cell_compares_as_a_date() {
     let s1904 = serial(2025, 10, 1, true);
     assert_figure(&date("ประชุมวันที่ 1 ต.ค. 2568", date_cell(&s1904, true)), OK);
     // Excel's 29 February 1900 is no day: never a pass, never a failure.
-    let (verdict, _) = figure(&date("ประชุมวันที่ 1 ต.ค. 2568", date_cell("60", false)));
-    assert!(matches!(verdict, Unsupported | Inconclusive), "{verdict:?}");
+    assert_figure(
+        &date("ประชุมวันที่ 1 ต.ค. 2568", date_cell("60", false)),
+        (Unsupported, "date_not_in_source"),
+    );
 }
 
 // ---------------------------------------------------------------- cells
@@ -1541,19 +1543,15 @@ fn one_significant_digit_does_not_absorb_a_finer_source() {
 
 #[test]
 fn operands_are_read_in_order() {
-    // (b - a) / a, with no absolute value: -10 then -15 is +50%.
-    let c = derived(
-        "growth 50%",
-        DeriveOp::PercentChange,
-        vec![q("growth base -10"), q("growth now -15")],
-    );
-    assert_figure(&c, OK);
-    let c = derived(
-        "growth -50%",
-        DeriveOp::PercentChange,
-        vec![q("growth base -10"), q("growth now -15")],
-    );
-    assert_figure(&c, (Inconclusive, "arithmetic_mismatch"));
+    // (b - a) / a over a negative base reads the direction backwards: held open.
+    for text in ["growth 50%", "growth -50%"] {
+        let c = derived(
+            text,
+            DeriveOp::PercentChange,
+            vec![q("growth base -10"), q("growth now -15")],
+        );
+        assert_figure(&c, (Inconclusive, "arithmetic_mismatch"));
+    }
     let c = derived(
         "growth 50%",
         DeriveOp::PercentChange,
@@ -1677,6 +1675,218 @@ fn fix_round_edges() {
         vec![q("growth base 10 ล้าน"), q("growth now 20 ล้าน")],
     );
     assert_figure(&c, (Contradicted, "arithmetic_mismatch"));
+}
+
+// ---------------------------------------------------------------- fix round 2
+
+#[test]
+fn only_a_gain_then_loss_label_reads_a_bracket_as_a_loss() {
+    let held = (Inconclusive, "sign_differs");
+    for (text, r) in [
+        (
+            "ขาดทุน จากการจำหน่ายสินทรัพย์ 1,250",
+            q("ขาดทุน (กำไร) จากการจำหน่ายสินทรัพย์ (1,250)"),
+        ),
+        (
+            "ขาดทุน 1,250",
+            cell(row(number_cell("-1250"), "(กำไร) ขาดทุน")),
+        ),
+        ("net loss 1,250", q("net loss (income) (1,250)")),
+        (
+            "loss on disposal of assets 1,250",
+            q("loss (gain) on disposal of assets (1,250)"),
+        ),
+    ] {
+        let c = number(text, r);
+        assert_figure(&c, held);
+        assert_eq!(
+            status(&c),
+            (ClaimStatus::Unverified, "sign_differs"),
+            "{text}"
+        );
+    }
+    // A gain in another clause names no profit-or-loss line: no figure equals the claim.
+    assert_figure(
+        &number("loss 1,250", q("gain on sale 300, loss (1,250)")),
+        (Unsupported, "number_not_in_source"),
+    );
+    for (text, r) in [
+        ("net loss 1,250", q("net profit (loss) (1,250)")),
+        ("net loss 1,250", q("net profit/(loss) (1,250)")),
+        ("net loss 1,250", q("net income (loss) (1,250)")),
+        (
+            "ขาดทุน 1,250 ล้านบาท",
+            cell(with_header_unit(
+                row(number_cell("-1250"), "กำไร (ขาดทุน)"),
+                "ล้านบาท",
+            )),
+        ),
+    ] {
+        assert_figure(&number(text, r), OK);
+    }
+}
+
+#[test]
+fn a_change_needs_a_direction_it_can_read() {
+    let held = (Inconclusive, "arithmetic_mismatch");
+    let change =
+        |text: &str, a: &str, b: &str| derived(text, DeriveOp::PercentChange, vec![q(a), q(b)]);
+    for c in [
+        change(
+            "net profit decreased 50%",
+            "net profit -10",
+            "net profit -5",
+        ),
+        change(
+            "net profit decreased 150%",
+            "net profit -10",
+            "net profit 5",
+        ),
+        change(
+            "net profit increased 150%",
+            "net profit -10",
+            "net profit 5",
+        ),
+    ] {
+        assert_figure(&c, held);
+        assert_eq!(status(&c).0, ClaimStatus::Unverified);
+    }
+    // A bracketed operand read two ways is not computed.
+    assert_figure(
+        &change("กำไรสุทธิ ลดลง 50%", "กำไรสุทธิ (10)", "กำไรสุทธิ (5)"),
+        (Inconclusive, "number_ambiguous"),
+    );
+    let diff = |text: &str, a: &str, b: &str| derived(text, DeriveOp::Difference, vec![q(a), q(b)]);
+    // a is the earlier value: a fall needs b below a.
+    assert_figure(&diff("sales fell 5", "sales 10", "sales 15"), held);
+    assert_figure(&diff("sales fell 5", "sales 15", "sales 10"), OK);
+    assert_figure(&diff("sales rose 5", "sales 10", "sales 15"), OK);
+    assert_figure(&diff("sales rose 5", "sales 15", "sales 10"), held);
+}
+
+#[test]
+fn many_equal_figures_are_capped() {
+    let quote = "x 1; ".repeat(100);
+    let c = number("cost 1", q(quote.trim_end()));
+    assert_figure(&c, (Inconclusive, "number_ambiguous"));
+    let quote = "x 1; ".repeat(10);
+    let c = number("cost 1", q(quote.trim_end()));
+    assert_figure(&c, (Inconclusive, "subject_not_in_source"));
+}
+
+#[test]
+fn the_figure_part_is_read_from_the_block() {
+    let miss = (Inconclusive, "subject_not_in_source");
+    for (text, source) in [
+        ("cost 1,300", "1. revenue 1,300 cost 1,250"),
+        ("cost 1,300", "(1) revenue 1,300 cost 1,250"),
+        ("cost 1,300", "1) revenue 1,300 cost 1,250"),
+        ("cost 1,300", "2) revenue 1,300 cost 1,250"),
+        (
+            "ค่าใช้จ่าย 1,300 ล้านบาท",
+            "1. รายได้ 1,300 ล้านบาท ค่าใช้จ่าย 1,250 ล้านบาท",
+        ),
+        (
+            "ค่าใช้จ่าย 1,300 ล้านบาท",
+            "๑. รายได้ 1,300 ล้านบาท ค่าใช้จ่าย 1,250 ล้านบาท",
+        ),
+        ("cost 1,300", "10% revenue 1,300 cost 1,250"),
+        ("cost 1,250", "revenue 1,250, cost unchanged"),
+        // Words on both sides of every figure: both readings must hold.
+        ("revenue 1,300", "revenue 1,300 cost 1,250 profit"),
+    ] {
+        assert_figure(&number(text, q(source)), miss);
+    }
+    // A quote cut past the figure's label.
+    for (text, quote, block) in [
+        ("cost 1,300", "1,300 cost 1,250", "revenue 1,300 cost 1,250"),
+        ("cost 1,300", "1,300 cost", "revenue 1,300 cost 1,250"),
+        (
+            "ค่าใช้จ่าย 1,300 ล้านบาท",
+            "1,300 ล้านบาท ค่าใช้จ่าย",
+            "รายได้ 1,300 ล้านบาท ค่าใช้จ่าย 1,250 ล้านบาท",
+        ),
+        (
+            "ค่าใช้จ่าย 1,300",
+            "1,300 ค่าใช้จ่าย",
+            "รายได้ 1,300 ค่าใช้จ่าย 1,250",
+        ),
+    ] {
+        assert_figure(&number(text, in_block(quote, block)), miss);
+    }
+    // Words outside the quote never count.
+    assert_figure(
+        &number(
+            "revenue 1,300",
+            in_block("1,300", "revenue 1,300 cost 1,250"),
+        ),
+        miss,
+    );
+    for (text, source) in [
+        ("revenue 1,300", "1. revenue 1,300 cost 1,250"),
+        ("revenue 1,300", "1,300 revenue 1,250 cost"),
+        ("revenue 1,300", "revenue 1,300 cost 1,250"),
+        ("growth 10%", "10% growth"),
+    ] {
+        assert_figure(&number(text, q(source)), OK);
+    }
+}
+
+#[test]
+fn more_points_ranges_and_entity_letters() {
+    for source in [
+        "margin up 2.5% pts",
+        "margin up 2.5 %pts",
+        "margin up 2.5%-pts",
+        "margin up 2.5% pct pts",
+        "margin up 2.5% pt",
+    ] {
+        assert_figure(
+            &number("margin up 2.5%", q(source)),
+            (Inconclusive, "scale_unstated"),
+        );
+    }
+    for source in ["rate 25 bps", "rate 25 bp", "rate 25 basis points"] {
+        assert_figure(
+            &number("rate 0.25%", q(source)),
+            (Inconclusive, "scale_unstated"),
+        );
+    }
+    for (text, source) in [
+        ("revenue 1,250", "revenue 1,250 or 1,300"),
+        ("revenue 1,250", "revenue either 1,250 or 1,300"),
+        ("revenue 1,250", "revenue 1,250 through 1,300"),
+        ("revenue 1,250", "revenue 1,250 until 1,300"),
+        ("รายได้ 1,250", "รายได้ 1,250 หรือ 1,300"),
+        ("รายได้ 1,250", "รายได้ 1,250 จนถึง 1,300"),
+    ] {
+        assert_eq!(
+            status(&number(text, q(source))),
+            (ClaimStatus::Unverified, "qualifier_mismatch"),
+            "{text} / {source}"
+        );
+    }
+    assert_figure(
+        &number("plan a budget 1,250", q("Plan B budget 1,250")),
+        (Inconclusive, "subject_not_in_source"),
+    );
+    assert_figure(&number("plan a budget 1,250", q("Plan A budget 1,250")), OK);
+    let c = derived(
+        "Entity B revenue change 50%",
+        DeriveOp::PercentChange,
+        vec![q("Entity A revenue 10"), q("Entity B revenue 15")],
+    );
+    assert_figure(&c, (Inconclusive, "subject_not_in_source"));
+}
+
+#[test]
+fn a_header_date_is_bound_to_its_field() {
+    let mut c = facts(CellKind::Text, Some("ประชุม 1 ต.ค. 2568"));
+    c.row_header = Some("สัมมนา 5 ต.ค. 2568".into());
+    assert_figure(
+        &date("สัมมนา 1 ต.ค. 2568", cell(c)),
+        (Inconclusive, "subject_not_in_source"),
+    );
 }
 
 // ---------------------------------------------------------------- lists

@@ -100,3 +100,39 @@ fn many_long_refs() {
     timed("whole-block quotes", &whole);
     task_10("whole-block quotes", &whole);
 }
+
+/// One ref whose quote repeats `x 1; ` up to `code_points`: every figure equals the claim's and
+/// no figure's part holds its subject word.
+fn equal_figures(code_points: usize) {
+    let quote = "x 1; ".repeat(code_points / 5);
+    let len = quote.chars().count() as u32;
+    let claim = ClaimInput {
+        kind: ClaimKind::Number,
+        text: "cost 1".into(),
+        cited: true,
+        derive: None,
+        refs: vec![ResolvedRef::Ok {
+            exact: quote.clone(),
+            block_text: quote,
+            quote_start: 0,
+            quote_end: len,
+            unit_context: None,
+            cell: None,
+            sheet: None,
+            quality: RefQuality::Full,
+        }],
+    };
+    timed(&format!("equal figures, {code_points} code points"), &claim);
+}
+
+#[test]
+#[ignore = "a measurement, run by hand in release"]
+fn equal_figures_20k() {
+    equal_figures(20_000);
+}
+
+#[test]
+#[ignore = "a measurement, run by hand in release"]
+fn equal_figures_200k() {
+    equal_figures(200_000);
+}

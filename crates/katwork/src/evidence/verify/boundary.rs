@@ -1,7 +1,7 @@
 //! A quote never cuts a figure or a date: `cite` widens new quotes to whole tokens (Task 7), and
 //! this catches refs made any other way (an older citation, a relocated quote, a ref built by
 //! hand).
-use katwork_thai::{Ctx, MAX_SCAN_CODE_POINTS, find_dates, find_numbers};
+use katwork_thai::{Ctx, DateValue, Found, Number, find_dates, find_numbers};
 
 use super::ResolvedRef;
 
@@ -19,18 +19,20 @@ pub fn cuts(r: &ResolvedRef, ctx: &Ctx) -> bool {
     else {
         return false;
     };
-    let (start, end) = (*quote_start, *quote_end);
-    // A quote of the whole block cuts nothing, so its block is not scanned again.
-    let len = block_text.chars().take(MAX_SCAN_CODE_POINTS + 1).count();
-    if start == 0 && end as usize == len && len <= MAX_SCAN_CODE_POINTS {
-        return false;
-    }
+    let (Ok(numbers), Ok(dates)) = (find_numbers(block_text, ctx), find_dates(block_text, ctx))
+    else {
+        return true;
+    };
+    cuts_in(*quote_start, *quote_end, &numbers, &dates)
+}
+
+/// [`cuts`] over a block already scanned.
+pub(super) fn cuts_in(
+    start: u32,
+    end: u32,
+    numbers: &[Found<Number>],
+    dates: &[Found<DateValue>],
+) -> bool {
     let cut = |s: u32, e: u32| s < end && e > start && !(s >= start && e <= end);
-    let Ok(numbers) = find_numbers(block_text, ctx) else {
-        return true;
-    };
-    let Ok(dates) = find_dates(block_text, ctx) else {
-        return true;
-    };
     numbers.iter().any(|n| cut(n.start, n.end)) || dates.iter().any(|d| cut(d.start, d.end))
 }
