@@ -111,7 +111,8 @@ impl ExtractorId {
     };
     pub const PDF: ExtractorId = ExtractorId {
         name: Cow::Borrowed("pdf-text"),
-        version: 1,
+        // 2: a block names a suspicion beyond actual_text (SP2a Task 32).
+        version: 2,
     };
 }
 
