@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:katbench:schema:world:v1",
+  "title": "KatBench world",
+  "description": "A seeded entity world: the facts, the planted traps and the files rendered from them.",
+  "type": "object",
+  "properties": {
+    "schema": { "const": "katbench.world/v1" },
+    "id": { "$ref": "urn:katbench:schema:common:v1#/$defs/id" },
+    "seed": { "$ref": "urn:katbench:schema:common:v1#/$defs/u64" },
+    "generator": {
+      "type": "object",
+      "properties": {
+        "version": { "type": "string", "minLength": 1 },
+        "git_revision": { "type": "string", "minLength": 1 }
+      },
+      "required": ["version", "git_revision"],
+      "additionalProperties": false
+    },
+    "org": { "type": "string", "minLength": 1 },
+    "facts": { "type": "array", "items": { "$ref": "#/$defs/fact" } },
+    "traps": { "type": "array", "items": { "$ref": "#/$defs/trap" } },
+    "files": { "type": "array", "items": { "$ref": "#/$defs/world_file" } }
+  },
+  "required": ["schema", "id", "seed", "generator", "org", "facts", "traps", "files"],
+  "additionalProperties": false,
+  "$defs": {
+    "fact": {
+      "type": "object",
+      "properties": {
+        "id": { "$ref": "urn:katbench:schema:common:v1#/$defs/id" },
+        "kind": { "enum": ["number", "date", "person", "action_item", "decision", "text"] },
+        "value": { "type": "string", "maxLength": 4096 },
+        "unit": { "type": "string", "minLength": 1 },
+        "scale": { "type": "integer", "minimum": 0, "maximum": 255 },
+        "period": {
+          "type": "object",
+          "properties": {
+            "type": { "enum": ["calendar", "fiscal", "academic"] },
+            "label": { "type": "integer", "minimum": -2147483648, "maximum": 2147483647 },
+            "era": { "enum": ["be", "ce"] }
+          },
+          "required": ["type", "label", "era"],
+          "additionalProperties": false
+        },
+        "entity": { "type": "string", "minLength": 1 },
+        "surfaces": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+      },
+      "required": ["id", "kind", "value", "surfaces"],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "const": "number" } } },
+          "then": { "properties": { "value": { "pattern": "^-?[0-9]+(\\.[0-9]+)?$" } } }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "date" } } },
+          "then": { "properties": { "value": { "$ref": "urn:katbench:schema:common:v1#/$defs/iso_date" } } }
+        }
+      ]
+    },
+    "trap": {
+      "type": "object",
+      "properties": {
+        "id": { "$ref": "urn:katbench:schema:common:v1#/$defs/id" },
+        "kind": { "$ref": "urn:katbench:schema:common:v1#/$defs/trap_kind" },
+        "facts": { "type": "array", "items": { "$ref": "urn:katbench:schema:common:v1#/$defs/id" } },
+        "files": { "type": "array", "items": { "$ref": "urn:katbench:schema:common:v1#/$defs/relpath" } },
+        "step": { "type": "string", "minLength": 1 },
+        "cause": { "type": "string", "minLength": 1 }
+      },
+      "required": ["id", "kind", "facts", "files", "step", "cause"],
+      "additionalProperties": false
+    },
+    "world_file": {
+      "type": "object",
+      "properties": {
+        "path": { "$ref": "urn:katbench:schema:common:v1#/$defs/relpath" },
+        "media_type": { "$ref": "urn:katbench:schema:common:v1#/$defs/media_type" },
+        "sha256": { "$ref": "urn:katbench:schema:common:v1#/$defs/sha256" }
+      },
+      "required": ["path", "media_type", "sha256"],
+      "additionalProperties": false
+    }
+  },
+  "examples": [
+    {
+      "schema": "katbench.world/v1",
+      "id": "example-w1",
+      "seed": 42,
+      "generator": { "version": "0.1.0", "git_revision": "0123abc" },
+      "org": "Example Co",
+      "facts": [
+        {
+          "id": "f1",
+          "kind": "number",
+          "value": "1250.75",
+          "unit": "THB",
+          "scale": 6,
+          "period": { "type": "fiscal", "label": 2568, "era": "be" },
+          "entity": "Example Co",
+          "surfaces": ["1,250.75", "๑,๒๕๐.๗๕", "1.25 ล้านบาท"]
+        },
+        { "id": "f2", "kind": "date", "value": "2025-03-31", "surfaces": ["31 มีนาคม 2568"] }
+      ],
+      "traps": [
+        {
+          "id": "t1",
+          "kind": "unit_drift",
+          "facts": ["f1"],
+          "files": ["files/minutes.pdf"],
+          "step": "render",
+          "cause": "The second file prints the figure in thousands."
+        }
+      ],
+      "files": [
+        { "path": "files/minutes.pdf", "media_type": "pdf", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+      ]
+    }
+  ]
+}

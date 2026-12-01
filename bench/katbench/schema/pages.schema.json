@@ -1,0 +1,124 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:katbench:schema:pages:v1",
+  "title": "KatBench page record",
+  "description": "One OCR page: where it came from, how it was degraded and its truth. A pages file holds one record per line.",
+  "type": "object",
+  "properties": {
+    "page_id": { "$ref": "urn:katbench:schema:common:v1#/$defs/id" },
+    "origin": { "enum": ["synthetic", "real"] },
+    "source_url": { "type": "string", "maxLength": 2048, "pattern": "^https://[^\\s/?#@]+([/?#][^\\s]*)?$" },
+    "licence": { "type": "string", "minLength": 1 },
+    "retrieved_at": { "$ref": "urn:katbench:schema:common:v1#/$defs/rfc3339" },
+    "sha256": { "$ref": "urn:katbench:schema:common:v1#/$defs/sha256" },
+    "category": { "type": "string", "minLength": 1 },
+    "seed": { "$ref": "urn:katbench:schema:common:v1#/$defs/u64" },
+    "pending": { "type": "boolean" },
+    "degradation": {
+      "type": "object",
+      "properties": {
+        "ops": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "seed": { "$ref": "urn:katbench:schema:common:v1#/$defs/u64" }
+      },
+      "required": ["ops", "seed"],
+      "additionalProperties": false
+    },
+    "dpi": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
+    "truth": {
+      "type": "object",
+      "properties": {
+        "text": { "type": "string" },
+        "lines": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "xywh": {
+                "type": "array",
+                "items": { "$ref": "urn:katbench:schema:common:v1#/$defs/u32" },
+                "minItems": 4,
+                "maxItems": 4
+              },
+              "text": { "type": "string" }
+            },
+            "required": ["xywh", "text"],
+            "additionalProperties": false
+          }
+        },
+        "tables": { "type": "array", "items": { "type": "string" } },
+        "names": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["text", "lines", "tables", "names"],
+      "additionalProperties": false
+    },
+    "truth_ref": { "$ref": "urn:katbench:schema:common:v1#/$defs/relpath" },
+    "annotators": { "type": "array", "items": { "$ref": "urn:katbench:schema:common:v1#/$defs/id" } },
+    "split": { "enum": ["headline", "control", "stress"] }
+  },
+  "required": ["page_id", "origin", "licence", "category", "pending", "dpi", "annotators", "split"],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "description": "Not produced yet: no checksum. Produced: a checksum.",
+      "if": { "properties": { "pending": { "const": true } }, "required": ["pending"] },
+      "then": { "not": { "required": ["sha256"] } },
+      "else": { "required": ["sha256"] }
+    },
+    {
+      "description": "A synthetic page has its generation seed and exactly one truth.",
+      "if": { "properties": { "origin": { "const": "synthetic" } }, "required": ["origin"] },
+      "then": {
+        "required": ["seed"],
+        "oneOf": [{ "required": ["truth"] }, { "required": ["truth_ref"] }]
+      }
+    },
+    {
+      "description": "A real page has no seed. Produced, it names its source and licence and keeps its truth in the private bench directory; pending, it has none of that yet.",
+      "if": { "properties": { "origin": { "const": "real" } }, "required": ["origin"] },
+      "then": {
+        "not": { "required": ["seed"] },
+        "if": { "properties": { "pending": { "const": true } }, "required": ["pending"] },
+        "then": {
+          "properties": { "licence": { "const": "pending" } },
+          "not": { "anyOf": [{ "required": ["source_url"] }, { "required": ["retrieved_at"] }, { "required": ["truth"] }, { "required": ["truth_ref"] }] }
+        },
+        "else": {
+          "properties": { "licence": { "not": { "const": "pending" } } },
+          "required": ["source_url", "retrieved_at", "truth_ref"],
+          "not": { "required": ["truth"] }
+        }
+      }
+    }
+  ],
+  "examples": [
+    {
+      "page_id": "example-p1",
+      "origin": "synthetic",
+      "licence": "CC-BY-4.0",
+      "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "category": "invoice",
+      "seed": 7,
+      "pending": false,
+      "degradation": { "ops": ["blur", "jpeg"], "seed": 9 },
+      "dpi": 150,
+      "truth": {
+        "text": "ใบแจ้งหนี้ 1,250.75",
+        "lines": [{ "xywh": [10, 20, 300, 40], "text": "ใบแจ้งหนี้ 1,250.75" }],
+        "tables": [],
+        "names": []
+      },
+      "annotators": [],
+      "split": "headline"
+    },
+    {
+      "page_id": "example-p2",
+      "origin": "real",
+      "licence": "pending",
+      "category": "gazette",
+      "pending": true,
+      "dpi": 300,
+      "annotators": [],
+      "split": "control"
+    }
+  ]
+}
