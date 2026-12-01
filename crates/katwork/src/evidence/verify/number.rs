@@ -528,7 +528,18 @@ pub(super) fn by_side(
     // A claim whose words all stand after its figure does not meet a source figure that has a
     // label side: the label is the source's subject, and the claim names none.
     let unlabelled = claim.before.is_empty() && !claim.after.is_empty() && label.is_some();
-    let met = if unlabelled {
+    // A claim that holds a weak separator reads a label across it only as the source has the
+    // words: its text before the figure ends the source's label before the figure.
+    let crossed = claim.before_key.as_ref().is_some_and(|key| {
+        let at = sides.own.0.min(scan.text_len());
+        let head = label
+            .as_ref()
+            .and_then(|_| sides.label)
+            .map(|(from, _)| scan.text((from, at)))
+            .unwrap_or_default();
+        !trim_signs(&match_key(&head).text).ends_with(key.as_str())
+    });
+    let met = if unlabelled || (crossed && label.is_some()) {
         Err(miss(
             "subject_not_in_source",
             json!({"reason": "claim_has_no_label_for_a_labelled_figure"}),
@@ -573,9 +584,8 @@ fn only_alternative(words: &[subject::Term], texts: &[String], ctx: &Ctx) -> boo
         SIGN_PAIRS.iter().any(|(first, second)| {
             claimed.contains(second)
                 && !claimed.contains(first)
-                && ["/", "or", "หรือ", "and", "[", "และ", "&", "-or-", "|", "vs"]
-                    .iter()
-                    .any(|join| key.contains(&format!("{first}{join}{second}")))
+                && key.contains(first)
+                && key.contains(second)
         })
     });
     paired || only_bracketed(words, texts, ctx)
@@ -838,6 +848,14 @@ pub(super) fn field_qualifiers(
     })
 }
 
+/// `key` with only its letters and digits: brackets and signs do not change which words follow
+/// which.
+fn trim_signs(key: &str) -> String {
+    key.chars()
+        .filter(|c| c.is_alphanumeric() || subject::is_thai(*c))
+        .collect()
+}
+
 /// What every ref of one claim is compared with, read once per claim.
 pub(super) struct ClaimSide<'a> {
     pub subject: &'a Subject,
@@ -854,6 +872,9 @@ pub(super) struct ClaimSide<'a> {
     pub sign_words: bool,
     /// The weak separators the claim's words before its figure hold.
     pub through: Through,
+    /// The claim's text before its figure, as a key of letters and digits only; set only
+    /// when it holds a weak separator.
+    pub before_key: Option<String>,
     /// A loss word and no gain word.
     pub loss: bool,
 }
@@ -892,6 +913,10 @@ impl<'a> ClaimSide<'a> {
             .filter(|w| w.at >= to && to != usize::MAX)
             .cloned()
             .collect();
+        let before_text: String = text.chars().take(from).collect();
+        let through = Through::of(&before_text);
+        let before_key =
+            (through != Through::default()).then(|| trim_signs(&match_key(&before_text).text));
         ClaimSide {
             subject,
             before,
@@ -900,7 +925,8 @@ impl<'a> ClaimSide<'a> {
             counts,
             comparators,
             sign_words: has_word(text, SIGN_WORDS),
-            through: Through::of(&text.chars().take(from).collect::<String>()),
+            through,
+            before_key,
             loss: has_word(text, LOSS_WORDS) && !has_word(text, GAIN_WORDS),
         }
     }

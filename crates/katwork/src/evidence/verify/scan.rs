@@ -612,6 +612,11 @@ impl Scan<'_> {
         self.layout.sides(at, through)
     }
 
+    /// The block's length in code points.
+    pub fn text_len(&self) -> usize {
+        self.layout.block.len()
+    }
+
     /// The block's text over a span.
     pub fn text(&self, (from, to): (usize, usize)) -> String {
         self.layout.block[from.min(to)..to.min(self.layout.block.len())]

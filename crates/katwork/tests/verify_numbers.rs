@@ -2490,6 +2490,16 @@ fn reviewers_false_passes_never_pass() {
         ("loss 1,250", "profit-or-loss 1,250"),
         ("loss 1,250", "profit | loss 1,250"),
         ("loss 1,250", "profit vs loss 1,250"),
+        ("revenue and cost 1,250", "revenue unchanged and cost 1,250"),
+        ("revenue, cost 1,250", "revenue unchanged, cost 1,250"),
+        (
+            "selling and expenses 1,250",
+            "selling and administrative expenses 1,250",
+        ),
+        ("loss 1,250", "profit and/or loss 1,250"),
+        ("loss 1,250", "profit + loss 1,250"),
+        ("loss 1,250", "profit versus loss 1,250"),
+        ("ขาดทุน 1,250", "กำไร-ขาดทุน 1,250"),
         ("cost 1,250", "revenue 1,250 but cost unchanged"),
         ("cost 1,250", "revenue 1,250: cost flat"),
         ("cost 1,250", "revenue 1,250 - cost flat"),
@@ -2716,6 +2726,47 @@ fn sign_pair_joins_cover_thai_and_symbols() {
         ("loss 1,250", "profit-or-loss 1,250"),
         ("loss 1,250", "profit | loss 1,250"),
         ("loss 1,250", "profit vs loss 1,250"),
+    ] {
+        assert_eq!(
+            status(&number(text, q(source))),
+            (ClaimStatus::Unverified, "sign_differs"),
+            "{text} / {source}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------- change 6
+
+/// A claim's label crosses a comma, `and` or `และ` only when its words around the separator sit
+/// contiguous and in the same order right before the figure in the source.
+#[test]
+fn a_label_crosses_a_separator_only_as_the_source_has_it() {
+    for (text, source) in [
+        ("revenue and cost 1,250", "revenue unchanged and cost 1,250"),
+        ("revenue, cost 1,250", "revenue unchanged, cost 1,250"),
+        (
+            "selling and expenses 1,250",
+            "selling and administrative expenses 1,250",
+        ),
+        ("รายได้และค่าใช้จ่าย 1,250", "รายได้คงที่ และค่าใช้จ่าย 1,250"),
+    ] {
+        assert_ne!(
+            status(&number(text, q(source))).0,
+            ClaimStatus::Passed,
+            "{text} / {source}"
+        );
+    }
+}
+
+/// The first word of a sign pair in the figure's sides makes a claim of only the second word
+/// `sign_differs`, whatever stands between the two.
+#[test]
+fn a_sign_pair_is_held_whatever_joins_it() {
+    for (text, source) in [
+        ("loss 1,250", "profit and/or loss 1,250"),
+        ("loss 1,250", "profit + loss 1,250"),
+        ("loss 1,250", "profit versus loss 1,250"),
+        ("ขาดทุน 1,250", "กำไร-ขาดทุน 1,250"),
     ] {
         assert_eq!(
             status(&number(text, q(source))),
