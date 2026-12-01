@@ -136,3 +136,29 @@ fn equal_figures_20k() {
 fn equal_figures_200k() {
     equal_figures(200_000);
 }
+
+/// A loss claim against a quote under a "profit (loss)" label whose every figure has the
+/// claim's size, with no separators.
+#[test]
+#[ignore = "a measurement, run by hand in release"]
+fn loss_figures_200k() {
+    let quote = format!("profit (loss) {}", "x 1 ".repeat(200_000 / 4 - 4));
+    let len = quote.chars().count() as u32;
+    let claim = ClaimInput {
+        kind: ClaimKind::Number,
+        text: "loss 1".into(),
+        cited: true,
+        derive: None,
+        refs: vec![ResolvedRef::Ok {
+            exact: quote.clone(),
+            block_text: quote,
+            quote_start: 0,
+            quote_end: len,
+            unit_context: None,
+            cell: None,
+            sheet: None,
+            quality: RefQuality::Full,
+        }],
+    };
+    timed("loss figures, 200000 code points", &claim);
+}

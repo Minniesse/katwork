@@ -17,6 +17,7 @@ use crate::docs::CellFacts;
 pub(super) struct Scan<'a> {
     pub ordinal: u32,
     pub exact: &'a str,
+    quote_chars: Vec<char>,
     pub cell: Option<&'a CellFacts>,
     pub fields: Vec<(&'a str, bool)>,
     /// `find_numbers` of the quote, every role.
@@ -125,6 +126,7 @@ pub(super) fn read<'a>(
     Ok(Scan {
         ordinal,
         exact,
+        quote_chars: exact.chars().collect(),
         cell: cell.as_ref(),
         context: number::context(r, ctx),
         fields,
@@ -370,10 +372,20 @@ impl Layout {
 impl Scan<'_> {
     /// The readings of the quote figure at `index` of [`Scan::numbers`] (see
     /// [`Layout::readings`]), read from the block around the quote and cut to the quote.
+    /// `None` too when the block's text there is not the quote's (a quote relocated by its
+    /// match key may differ from the block in its code points).
     pub fn part(&self, index: usize) -> Option<(Vec<String>, bool)> {
         let n = self.numbers.get(index)?;
-        self.layout
-            .readings(self.layout.quote_start + n.start as usize)
+        let (start, end) = (n.start as usize, n.end as usize);
+        let at = self.layout.quote_start + start;
+        let same = self
+            .quote_chars
+            .get(start..end)
+            .is_some_and(|quoted| self.layout.block.get(at..at + (end - start)) == Some(quoted));
+        if !same {
+            return None;
+        }
+        self.layout.readings(at)
     }
 }
 

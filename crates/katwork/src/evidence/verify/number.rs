@@ -641,14 +641,26 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
         .map(|(text, _)| *text)
         .collect::<Vec<_>>()
         .join(" | ");
-    let labelled = |s: &Qty| {
-        gain_then_loss(&headers)
-            || match s.index {
-                Some(i) => scan
-                    .part(i)
-                    .is_some_and(|(readings, _)| readings.iter().any(|t| gain_then_loss(t))),
-                None => gain_then_loss(scan.exact),
-            }
+    // The headers are read once; a figure's own part only when the quote holds such a label,
+    // and only for figures of the claim's size, at most MAX_EQUAL_TRIED of them.
+    let header_label = flips && gain_then_loss(&headers);
+    let quote_label = flips && gain_then_loss(scan.exact);
+    let mut looked = 0;
+    let mut labelled = |s: &Qty| {
+        if header_label {
+            return true;
+        }
+        if !quote_label || s.effective.abs() != mine.effective.abs() {
+            return false;
+        }
+        let Some(i) = s.index else {
+            return true;
+        };
+        looked += 1;
+        looked <= MAX_EQUAL_TRIED
+            && scan
+                .part(i)
+                .is_some_and(|(readings, _)| readings.iter().any(|t| gain_then_loss(t)))
     };
     let sources: Vec<Qty> = sources
         .into_iter()
@@ -660,6 +672,42 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
             s
         })
         .collect();
+    // The subject rule over a source figure's own part (a cell's value: the whole ref), and
+    // whether a range, product or alternative joins it to another figure.
+    let part_met = |s: &Qty| -> (Result<(), subject::Miss>, bool) {
+        let miss = |code: &'static str, detail| subject::Miss {
+            verdict: CheckVerdict::Inconclusive,
+            code,
+            detail,
+        };
+        match s.index.map(|i| scan.part(i)) {
+            None => (
+                subject::check(
+                    &claim.subject.words,
+                    &claim.subject.periods,
+                    &scan.source,
+                    true,
+                ),
+                false,
+            ),
+            Some(None) => (
+                Err(miss(
+                    "subject_not_in_source",
+                    json!({"reason": "figure_not_located"}),
+                )),
+                false,
+            ),
+            Some(Some((readings, joined))) => {
+                let met = readings.iter().try_for_each(|text| {
+                    let mut own = Source::read(&[(text.as_str(), true)], ctx)
+                        .map_err(|_| miss("text_too_long", json!({})))?;
+                    own.extend(scan.headers.clone());
+                    subject::check(&claim.subject.words, &claim.subject.periods, &own, true)
+                });
+                (met, joined)
+            }
+        }
+    };
     let value = mine.clone();
     let detail = json!({
         "claim": value.effective.to_string(),
@@ -678,34 +726,8 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                 .collect();
             let mut tried = Vec::new();
             for s in candidates.iter().take(MAX_EQUAL_TRIED) {
-                let part = s.index.map(|i| scan.part(i));
-                let met = match &part {
-                    None => subject::check(
-                        &claim.subject.words,
-                        &claim.subject.periods,
-                        &scan.source,
-                        true,
-                    ),
-                    Some(None) => Err(subject::Miss {
-                        verdict: CheckVerdict::Inconclusive,
-                        code: "subject_not_in_source",
-                        detail: json!({"reason": "figure_not_located"}),
-                    }),
-                    Some(Some((readings, _))) => readings.iter().try_for_each(|text| {
-                        let mut own =
-                            Source::read(&[(text.as_str(), true)], ctx).map_err(|_| {
-                                subject::Miss {
-                                    verdict: CheckVerdict::Inconclusive,
-                                    code: "text_too_long",
-                                    detail: json!({}),
-                                }
-                            })?;
-                        own.extend(scan.headers.clone());
-                        subject::check(&claim.subject.words, &claim.subject.periods, &own, true)
-                    }),
-                };
+                let (met, joined) = part_met(s);
                 let ok = met.is_ok();
-                let joined = matches!(&part, Some(Some((_, true))));
                 tried.push((*s, joined, met));
                 if ok {
                     break;
@@ -761,12 +783,16 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
             }
         }
         Decision::Contradicts(code) => {
-            let met = subject::check(
-                &claim.subject.words,
-                &claim.subject.periods,
-                &scan.source,
-                true,
-            );
+            // The one source figure contradicts only through its own part.
+            let met = match sources.as_slice() {
+                [s] => part_met(s).0,
+                _ => subject::check(
+                    &claim.subject.words,
+                    &claim.subject.periods,
+                    &scan.source,
+                    true,
+                ),
+            };
             out.push(settle(
                 Compared::Differs(code, qualified),
                 met,

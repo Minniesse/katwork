@@ -1889,6 +1889,50 @@ fn a_header_date_is_bound_to_its_field() {
     );
 }
 
+#[test]
+fn fix_round_2_edges() {
+    // A lone figure contradicts only through its own clause.
+    assert_figure(
+        &number("cost 1,300", q("revenue 1,250, cost unchanged")),
+        (Inconclusive, "subject_not_in_source"),
+    );
+    // A date in a text cell's quote takes the words of the cell's headers.
+    let mut c = facts(CellKind::Text, Some("1 ต.ค. 2568"));
+    c.row_header = Some("วันประชุม".into());
+    assert_figure(&date("วันประชุม 1 ต.ค. 2568", cell(c)), OK);
+    // A quote whose figure is not the block's text there is not located.
+    let r = ResolvedRef::Ok {
+        exact: "revenue 1,250".into(),
+        block_text: "revenue ๑,๒๕๐".into(),
+        quote_start: 0,
+        quote_end: 13,
+        unit_context: None,
+        cell: None,
+        sheet: None,
+        quality: RefQuality::Full,
+    };
+    assert_figure(
+        &number("revenue 1,250", r),
+        (Inconclusive, "subject_not_in_source"),
+    );
+    // A list marker or a leading percent opens no part.
+    for source in [
+        "(1) revenue 1,300 cost 1,250",
+        "1) revenue 1,300 cost 1,250",
+        "10% revenue 1,300 cost 1,250",
+    ] {
+        assert_figure(&number("revenue 1,300", q(source)), OK);
+    }
+    // Only the first 64 equal figures are tried.
+    let late = format!("{}cost 1", "x 1; ".repeat(64));
+    assert_figure(
+        &number("cost 1", q(&late)),
+        (Inconclusive, "number_ambiguous"),
+    );
+    let early = format!("{}cost 1", "x 1; ".repeat(63));
+    assert_figure(&number("cost 1", q(&early)), OK);
+}
+
 // ---------------------------------------------------------------- lists
 
 #[test]

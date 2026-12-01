@@ -47,20 +47,36 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
         if serial.as_ref().is_some_and(same) {
             result = met();
         }
+        // Each field's own dates; a cell fact with a date of its own that is not the claim's
+        // lends the quote no words.
+        let field_dates: Vec<Vec<Found<DateValue>>> = scan
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(k, (text, _))| {
+                if k == 0 {
+                    scan.dates.clone()
+                } else {
+                    find_dates(text, ctx).unwrap_or_default()
+                }
+            })
+            .collect();
         for (k, (text, strong)) in scan.fields.iter().enumerate() {
             if result.is_ok() {
                 break;
             }
-            let field_dates = if k == 0 {
-                scan.dates.clone()
-            } else {
-                find_dates(text, ctx).unwrap_or_default()
-            };
-            if !field_dates.iter().any(same) {
+            if !field_dates[k].iter().any(same) {
                 continue;
             }
             let own = if k == 0 {
-                Source::read_with(&[(text, true)], Some((&scan.numbers, &scan.dates)), ctx)
+                let lent: Vec<(&str, bool)> = scan
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, _)| *j == 0 || field_dates[*j].iter().all(same))
+                    .map(|(_, f)| *f)
+                    .collect();
+                Source::read_with(&lent, Some((&scan.numbers, &scan.dates)), ctx)
             } else {
                 Source::read(&[(text, *strong)], ctx)
             };
