@@ -620,8 +620,19 @@ fn product_reach(metadata: &Value, roots: &[&str]) -> std::collections::BTreeSet
 
 #[test]
 fn katbench_is_not_a_normal_product_dependency() {
+    // Only the host platform's packages: --offline cannot fetch the others a CI runner lacks.
+    let rustc = Command::new(std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into()))
+        .arg("-vV")
+        .output()
+        .unwrap();
+    let host = String::from_utf8(rustc.stdout)
+        .unwrap()
+        .lines()
+        .find_map(|l| l.strip_prefix("host: ").map(str::to_owned))
+        .unwrap();
     let output = Command::new(env!("CARGO"))
         .args(["metadata", "--format-version", "1", "--locked", "--offline"])
+        .args(["--filter-platform", &host])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
         .unwrap();
