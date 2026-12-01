@@ -455,8 +455,8 @@ fn side_texts(scan: &Scan, sides: &Sides) -> Vec<String> {
         sides.label,
         sides.figure,
         Some(sides.own),
-        sides.wide.0,
-        sides.wide.1,
+        sides.wide_label,
+        sides.wide_figure,
     ]
     .into_iter()
     .flatten()

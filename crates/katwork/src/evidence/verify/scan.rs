@@ -509,10 +509,9 @@ impl Layout {
     /// (`joined`). `None` when no figure starts there.
     fn sides(&self, start: usize, through: Through) -> Option<Sides> {
         let mut sides = self.sides_in(start, through)?;
-        sides.wide = match self.sides_in(start, THROUGH_ALL) {
-            Some(all) => (all.label, all.figure),
-            None => (None, None),
-        };
+        if let Some(all) = self.sides_in(start, THROUGH_ALL) {
+            (sides.wide_label, sides.wide_figure) = (all.label, all.figure);
+        }
         Some(sides)
     }
 
@@ -565,7 +564,8 @@ impl Layout {
             figure: figure.filter(|s| worded(*s)).map(cut),
             own: cut((self.figures[a].start, self.figures[b].reach)),
             joined: a != b,
-            wide: (None, None),
+            wide_label: None,
+            wide_figure: None,
         })
     }
 
@@ -589,7 +589,8 @@ pub(super) struct Sides {
     pub joined: bool,
     /// The label and figure sides when no weak separator ends a clause (see [`THROUGH_ALL`]),
     /// for the sign-pair and label searches: `profit and loss` is one label there.
-    pub wide: (Option<(usize, usize)>, Option<(usize, usize)>),
+    pub wide_label: Option<(usize, usize)>,
+    pub wide_figure: Option<(usize, usize)>,
 }
 
 impl Scan<'_> {
@@ -649,7 +650,8 @@ impl Scan<'_> {
             figure,
             own: cut((pos, pos + len)),
             joined: false,
-            wide: (None, None),
+            wide_label: None,
+            wide_figure: None,
         })
     }
 }
