@@ -244,3 +244,42 @@ pub fn redact_deleted(claim: &mut ClaimResult, deleted: &BTreeSet<ArtifactId>) -
     }
     true
 }
+
+/// What the evidence route serves for one file version.
+pub enum Latest {
+    /// The stored report, as written.
+    Report(serde_json::Value),
+    /// The newest pass could not run.
+    Unavailable { code: String },
+}
+
+/// The newest row of version `version` of `artifact_id`, in record order. A missing row, a
+/// version of another workspace, and a deleted file are `NotFound`.
+pub async fn latest(
+    pool: &sqlx::PgPool,
+    tenant: &crate::tenancy::Tenant,
+    artifact_id: ArtifactId,
+    version: i32,
+) -> Result<Latest, crate::error::KatError> {
+    let row: Option<(String, Option<String>, Option<serde_json::Value>)> =
+        crate::db::guarded(pool, async |conn| {
+            Ok(sqlx::query_as(
+                "SELECT e.outcome, e.code, e.report FROM evidence_reports e
+                 JOIN artifact_versions v ON v.id = e.artifact_version_id AND v.workspace_id = e.workspace_id
+                 JOIN artifacts a ON a.id = v.artifact_id AND a.workspace_id = v.workspace_id
+                 WHERE e.workspace_id = $1 AND a.id = $2 AND v.version = $3 AND a.deleted_at IS NULL
+                 ORDER BY e.created_at DESC, e.id DESC LIMIT 1",
+            )
+            .bind(tenant.workspace_id())
+            .bind(artifact_id)
+            .bind(version)
+            .fetch_optional(conn)
+            .await?)
+        })
+        .await?;
+    match row {
+        Some((outcome, _, Some(report))) if outcome == "report" => Ok(Latest::Report(report)),
+        Some((_, Some(code), _)) => Ok(Latest::Unavailable { code }),
+        _ => Err(crate::error::KatError::NotFound),
+    }
+}
