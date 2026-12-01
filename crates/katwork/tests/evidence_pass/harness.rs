@@ -13,7 +13,7 @@ use katwork::{
     evidence::{
         citation,
         cite::Cite,
-        claim::{self, NewClaim},
+        claim::{self, ClaimKind, NewClaim},
         codes::CODES,
         pass::PassEnv,
         span,
@@ -326,6 +326,29 @@ impl Env {
         .unwrap();
     }
 
+    /// A new version of the output `file`, written with a plain paragraph and `claims`.
+    pub async fn write_docx_version(
+        &self,
+        file: ArtifactId,
+        name: &str,
+        claims: Value,
+    ) -> ArtifactVersionId {
+        let inlines = claims.as_array().cloned().unwrap_or_default();
+        let args = json!({"name": name, "file_id": file, "content": {"title": "รายงาน",
+            "blocks": [{"type": "paragraph", "text": inlines}]}});
+        WriteDocx::new(self.deps())
+            .call(&self.ctx(), args)
+            .await
+            .unwrap();
+        sqlx::query_scalar(
+            "SELECT id FROM artifact_versions WHERE artifact_id = $1 ORDER BY version DESC LIMIT 1",
+        )
+        .bind(file)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
     pub async fn artifact_of(&self, version: ArtifactVersionId) -> ArtifactId {
         sqlx::query_scalar("SELECT artifact_id FROM artifact_versions WHERE id = $1")
             .bind(version)
@@ -526,4 +549,21 @@ pub async fn blob_bytes(env: &Env, version: ArtifactVersionId) -> Vec<u8> {
         )
         .await
         .unwrap()
+}
+
+/// A stored claim at `block:<ordinal>`: cited exactly when `cite` is not empty.
+pub fn new_claim(ordinal: u32, text: &str, cite: &[CitationId]) -> NewClaim {
+    NewClaim {
+        ordinal,
+        kind: if cite.is_empty() {
+            ClaimKind::Fact
+        } else {
+            ClaimKind::Number
+        },
+        text: text.into(),
+        location: format!("block:{ordinal}"),
+        cited: !cite.is_empty(),
+        derive: None,
+        cite: cite.to_vec(),
+    }
 }

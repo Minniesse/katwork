@@ -486,6 +486,20 @@ async fn source_moved_to_another_space_is_never_published(pool: PgPool) {
     let (result, ()) = tokio::join!(run, mover);
     assert_eq!(result.unwrap_err().code(), "verification_unavailable");
     assert_eq!(env.rows("evidence_reports").await, 0);
+    // The read-only check refuses the same way.
+    let tool = katwork::evidence::check_tool::CheckArtifact::new(crate::files::deps(&env.core, ex));
+    let error = tool
+        .call(
+            &env.ctx(),
+            json!({"file_id": env.artifact_of(version).await}),
+        )
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        matches!(error, katwork::agent::ToolError::Failed(ref code) if code == "verification_unavailable"),
+        "{error:?}"
+    );
 }
 
 #[sqlx::test(migrations = "./migrations")]

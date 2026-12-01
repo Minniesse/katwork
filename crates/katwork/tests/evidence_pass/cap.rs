@@ -1,31 +1,9 @@
 //! The comparison cap: 500 claims are compared, the rest are marked, and a source is read once.
-use katwork::{
-    evidence::{
-        claim::{ClaimKind, NewClaim},
-        pass,
-    },
-    ids::*,
-};
+use katwork::{evidence::pass, ids::*};
 use serde_json::json;
 use sqlx::PgPool;
 
 use crate::harness::*;
-
-fn new_claim(ordinal: u32, text: &str, cite: &[CitationId]) -> NewClaim {
-    NewClaim {
-        ordinal,
-        kind: if cite.is_empty() {
-            ClaimKind::Fact
-        } else {
-            ClaimKind::Number
-        },
-        text: text.into(),
-        location: format!("block:{ordinal}"),
-        cited: !cite.is_empty(),
-        derive: None,
-        cite: cite.to_vec(),
-    }
-}
 
 /// `count` claims: even ordinals uncited, odd ones citing one of two spans of source A, and
 /// the last one (when it is even) citing source B.

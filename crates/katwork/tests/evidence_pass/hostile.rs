@@ -209,6 +209,24 @@ async fn rich_text_hidden_run_never_supplies_a_value(pool: PgPool) {
     }
     let refs = c["refs"].to_string();
     assert!(!refs.contains("9,999"), "{refs}");
+    // The read-only check shows the claim's own figure only.
+    let tool = katwork::evidence::check_tool::CheckArtifact::new(env.deps());
+    let katwork::agent::ToolOutput::Text(lines) = tool
+        .call(&env.ctx(), json!({"file_id": env.artifact_of(out).await}))
+        .await
+        .unwrap()
+    else {
+        panic!("check_artifact never asks");
+    };
+    for l in lines.split('\n').filter(|l| l.contains("\"claim\":")) {
+        let v: Value = serde_json::from_str(l).unwrap();
+        if let Some(source) = v.get("source_value") {
+            assert!(
+                !source.to_string().contains("9999") && !source.to_string().contains("9,999"),
+                "{v}"
+            );
+        }
+    }
     let source_side: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM claim_checks WHERE (detail->'source')::text LIKE '%9,999%'",
     )

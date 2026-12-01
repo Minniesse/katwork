@@ -1,13 +1,7 @@
 //! A pass and a deletion: nothing of a deleted file is read, stored or shown.
 use std::sync::Arc;
 
-use katwork::{
-    evidence::{
-        claim::{ClaimKind, NewClaim},
-        pass,
-    },
-    ids::*,
-};
+use katwork::{evidence::pass, ids::*};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -210,21 +204,5 @@ async fn racing(pool: PgPool, after_step_1: bool) {
     assert_eq!(redacted, 0);
     if after_step_1 {
         assert!(!seen.lock().unwrap().contains(&sha_of(&s.bytes)));
-    }
-}
-
-fn new_claim(ordinal: u32, text: &str, cite: &[CitationId]) -> NewClaim {
-    NewClaim {
-        ordinal,
-        kind: if cite.is_empty() {
-            ClaimKind::Fact
-        } else {
-            ClaimKind::Number
-        },
-        text: text.into(),
-        location: format!("block:{ordinal}"),
-        cited: !cite.is_empty(),
-        derive: None,
-        cite: cite.to_vec(),
     }
 }

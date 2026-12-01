@@ -2,6 +2,7 @@
 //! the citations `cite` makes over spans, the claims writers record, and the instruction
 //! detector (ADR-0007, ADR-0010). Kats never supply a locator: they cite span ids the harness
 //! minted.
+pub mod check_tool;
 pub mod citation;
 pub mod cite;
 pub mod claim;

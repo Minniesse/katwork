@@ -26,3 +26,5 @@ mod report;
 mod schema;
 #[path = "evidence_pass/sources.rs"]
 mod sources;
+#[path = "evidence_pass/tool.rs"]
+mod tool;
