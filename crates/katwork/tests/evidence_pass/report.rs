@@ -164,6 +164,8 @@ fn deleted_source_overrides_a_live_contradiction() {
     let (a, b, c) = (ArtifactId::new(), ArtifactId::new(), ArtifactId::new());
     let mut claim = claim(1, ClaimStatus::Failed, "number_mismatch");
     claim.refs = vec![ref_result(a, 0), ref_result(b, 1)];
+    claim.refs[1].hidden = true;
+    claim.refs[1].instruction_like = true;
     claim.checks = vec![check(
         CheckMethod::Number,
         CheckVerdict::Contradicted,
@@ -206,6 +208,7 @@ fn deleted_source_overrides_a_live_contradiction() {
     assert_eq!(claim.refs[1].display, "");
     assert_eq!(claim.refs[1].reason, Some("source_deleted"));
     assert!(claim.refs[1].deleted && !claim.refs[0].deleted);
+    assert!(!claim.refs[1].hidden && !claim.refs[1].instruction_like);
     assert_ne!(claim.refs[0].display, "");
     assert!(
         serde_json::to_value(&claim.refs[0])

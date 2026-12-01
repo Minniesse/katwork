@@ -13,7 +13,7 @@ use crate::{
         claim::{ClaimKind, Derive},
         source_ref::SourceRef,
     },
-    ids::{ArtifactId, ArtifactVersionId, CitationId, ClaimId},
+    ids::{ArtifactId, ArtifactVersionId, CitationId, ClaimId, SpaceId},
     tenancy::Tenant,
 };
 
@@ -66,6 +66,7 @@ pub(super) struct Loaded {
 pub(super) async fn read_target(
     conn: &mut PgConnection,
     tenant: &Tenant,
+    space: Option<SpaceId>,
     version: ArtifactVersionId,
 ) -> Result<Target, KatError> {
     let row = sqlx::query(
@@ -73,10 +74,11 @@ pub(super) async fn read_target(
                 a.deleted_at IS NOT NULL AS deleted
          FROM artifact_versions v
          JOIN artifacts a ON a.id = v.artifact_id AND a.workspace_id = v.workspace_id
-         WHERE v.workspace_id = $1 AND v.id = $2",
+         WHERE v.workspace_id = $1 AND v.id = $2 AND ($3::uuid IS NULL OR a.space_id = $3)",
     )
     .bind(tenant.workspace_id())
     .bind(version)
+    .bind(space)
     .fetch_optional(conn)
     .await?
     .ok_or(KatError::NotFound)?;
@@ -100,15 +102,18 @@ fn unavailable<E>(_: E) -> KatError {
 pub(super) async fn load(
     pool: &PgPool,
     tenant: &Tenant,
+    space: Option<SpaceId>,
     version: ArtifactVersionId,
 ) -> Result<Loaded, KatError> {
+    super::test_hooks::fault(tenant, super::test_hooks::Fault::Load)?;
     let loaded = db::guarded(pool, async |conn| {
         let mut tx = conn.begin().await?;
         let workspace = tenant.workspace_id();
-        let target = read_target(&mut tx, tenant, version).await?;
+        let target = read_target(&mut tx, tenant, space, version).await?;
         let rows = sqlx::query(
-            "SELECT id, ordinal, kind, text, location, cited, derive FROM claims
-             WHERE workspace_id = $1 AND artifact_version_id = $2 ORDER BY ordinal",
+            "SELECT id, ordinal, kind, text, location, cited, derive,
+                    (SELECT count(*) FROM claim_refs r WHERE r.claim_id = claims.id) AS ref_count
+             FROM claims WHERE workspace_id = $1 AND artifact_version_id = $2 ORDER BY ordinal",
         )
         .bind(workspace)
         .bind(version)
@@ -116,12 +121,14 @@ pub(super) async fn load(
         .await?;
         let mut claims = Vec::with_capacity(rows.len());
         let mut at: BTreeMap<ClaimId, usize> = BTreeMap::new();
+        let mut counts: Vec<i64> = Vec::with_capacity(rows.len().min(1 << 16));
         for row in rows {
             let kind: String = row.get("kind");
             let derive: Option<Value> = row.get("derive");
             let ordinal: i32 = row.get("ordinal");
             let id: ClaimId = row.get("id");
             at.insert(id, claims.len());
+            counts.push(row.get("ref_count"));
             claims.push(LoadedClaim {
                 id,
                 ordinal: u32::try_from(ordinal).map_err(unavailable)?,
@@ -136,8 +143,15 @@ pub(super) async fn load(
                 refs: vec![],
             });
         }
+        // Only the first claims are compared: a later claim's refs load their locators and
+        // sources, never the frozen JSON. A source outside the expected Space is left out, and the
+        // count check below fails the pass closed before any of its bytes are opened.
+        let cutoff: i64 = claims
+            .get(super::MAX_CHECKED_CLAIMS - 1)
+            .map_or(i64::MAX, |c| i64::from(c.ordinal));
         let refs = sqlx::query(
-            "SELECT r.claim_id, r.ordinal, r.citation_id, r.source_ref, c.display,
+            "SELECT r.claim_id, r.ordinal, r.citation_id,
+                    CASE WHEN cl.ordinal <= $3 THEN r.source_ref END AS source_ref, c.display,
                     s.part, s.ordinal AS block_ordinal, s.piece, s.extractor, s.extractor_version,
                     s.text_sha256, sv.id AS source_version_id, sv.artifact_id AS source_artifact_id,
                     sv.version AS source_version, sv.sha256 AS source_sha256,
@@ -151,10 +165,13 @@ pub(super) async fn load(
                ON sv.id = s.artifact_version_id AND sv.workspace_id = s.workspace_id
              JOIN artifacts sa ON sa.id = sv.artifact_id AND sa.workspace_id = sv.workspace_id
              WHERE r.workspace_id = $1 AND cl.artifact_version_id = $2
+               AND ($4::uuid IS NULL OR sa.space_id = $4)
              ORDER BY cl.ordinal, r.ordinal",
         )
         .bind(workspace)
         .bind(version)
+        .bind(cutoff)
+        .bind(space)
         .fetch_all(&mut *tx)
         .await?;
         for row in refs {
@@ -168,13 +185,13 @@ pub(super) async fn load(
             if usize::try_from(ordinal).ok() != Some(claim.refs.len()) {
                 return Err(KatError::VerificationUnavailable);
             }
-            let frozen: Value = row.get("source_ref");
+            let frozen: Option<Value> = row.get("source_ref");
             let u = |name: &str| -> Result<u32, KatError> {
                 u32::try_from(row.get::<i32, _>(name)).map_err(unavailable)
             };
             claim.refs.push(LoadedRef {
                 citation_id: row.get("citation_id"),
-                frozen: serde_json::from_value(frozen).ok(),
+                frozen: frozen.and_then(|v| serde_json::from_value(v).ok()),
                 display: row.get("display"),
                 part: row.get("part"),
                 block_ordinal: u("block_ordinal")?,
@@ -192,6 +209,11 @@ pub(super) async fn load(
                 source_role: row.get("source_role"),
                 source_deleted: row.get("source_deleted"),
             });
+        }
+        for (claim, expected) in claims.iter().zip(counts) {
+            if i64::try_from(claim.refs.len()).ok() != Some(expected) {
+                return Err(KatError::VerificationUnavailable);
+            }
         }
         tx.commit().await?;
         Ok(Loaded { target, claims })

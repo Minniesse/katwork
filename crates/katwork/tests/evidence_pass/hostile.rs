@@ -321,7 +321,14 @@ async fn instruction_in_a_cell_field_is_caught_live(pool: PgPool) {
         pass::verify_version(&env.env(&ex), out).await.unwrap();
         let report = env.report_json(out).await;
         let c = Env::by_text(&report, "budget 9,999");
-        assert_eq!(c["code"], "instruction_like_source", "{name}: {c}");
+        // A renamed sheet changes the cell's locator, which the pass now refuses as stale
+        // before any quality is read; every other field is caught by the live detector.
+        let expected = if name == "sheet" {
+            "stale"
+        } else {
+            "instruction_like_source"
+        };
+        assert_eq!(c["code"], expected, "{name}: {c}");
     }
     let _ = (text_block(1, ""), ExtractorId::TEXT);
 }

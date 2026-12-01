@@ -16,7 +16,7 @@ use crate::{
     evidence::{
         instruction::block_instruction_like,
         report::MAX_CHECKED_CLAIMS,
-        source_ref::{SourceRef, suspect_reason},
+        source_ref::{SourceRef, locator_at, suspect_reason},
         span::{self, BlockKey},
         verify::{RefQuality, ResolvedRef, relocate},
     },
@@ -69,6 +69,7 @@ pub(super) async fn bind(
             }
         }
     }
+    let mut spent: u64 = 0;
     for (_, at) in needed {
         let first = &admitted[at[0].0].refs[at[0].1];
         if env.cancel.is_cancelled() {
@@ -95,6 +96,17 @@ pub(super) async fn bind(
         for (c, r) in at {
             let lr = &admitted[c].refs[r];
             if let Some(resolved) = bind_ref(lr, &extracted, &index) {
+                if let ResolvedRef::Ok {
+                    exact, block_text, ..
+                } = &resolved
+                {
+                    // Every ref holds its own copy of its block: the total is bounded here,
+                    // however many refs cite one large block.
+                    spent = spent.saturating_add((exact.len() + block_text.len()) as u64);
+                    if spent > env.bound_bytes {
+                        return Err(KatError::VerificationUnavailable);
+                    }
+                }
                 bound[c][r] = resolved;
             }
         }
@@ -154,6 +166,15 @@ async fn extract_source(env: &PassEnv<'_>, lr: &LoadedRef) -> Result<Option<Extr
         .map_err(|_| KatError::VerificationUnavailable)
 }
 
+/// The locator text of `SourceRef::locator`, from a fresh block.
+fn block_locator(block: &crate::docs::Block) -> String {
+    match &block.locator {
+        Locator::PdfPage { page } => format!("p. {page}"),
+        Locator::Text { .. } => format!("¶ {}", block.ordinal),
+        other => locator_at(other),
+    }
+}
+
 /// One ref against the fresh extraction; `None` is stale.
 fn bind_ref(
     lr: &LoadedRef,
@@ -161,11 +182,18 @@ fn bind_ref(
     index: &HashMap<BlockKey, usize>,
 ) -> Option<ResolvedRef> {
     let frozen: &SourceRef = lr.frozen.as_ref()?;
-    if frozen.sha256 != lr.source_sha256 {
+    if frozen.sha256 != lr.source_sha256
+        || frozen.source != SourceRef::source_uri(lr.source_artifact_id, lr.source_version)
+    {
         return None;
     }
     let key = (lr.part.clone(), lr.block_ordinal, lr.piece);
     let block = &extracted.blocks[*index.get(&key)?];
+    // After an extractor change the same block key can name another cell or page: the frozen
+    // locator must still be the fresh block's own.
+    if frozen.locator() != block_locator(block) {
+        return None;
+    }
     let same_name = *extracted.extractor.name == *lr.extractor;
     if same_name && extracted.extractor.version == lr.extractor_version {
         if span::sha256(&block.text) != lr.text_sha256

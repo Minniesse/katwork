@@ -274,8 +274,19 @@ async fn job_with_an_artifact_ends_ready_with_an_evidence_event(pool: PgPool) {
     ];
     let (status, _) = s.run(fake_over_real(&[&s.src]), Driven::new(steps)).await;
     assert_eq!(status, "ready");
-    let versions: i64 = s.env.rows("artifact_versions WHERE run_id IS NOT NULL AND run_id <> '00000000-0000-0000-0000-000000000000'").await;
-    assert!(versions >= 3);
+    let versions: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM artifact_versions v JOIN runs r ON r.id = v.run_id WHERE r.job_id = $1",
+    )
+    .bind(s.env.f.job)
+    .fetch_one(&s.env.pool)
+    .await
+    .unwrap();
+    assert_eq!(versions, 3);
+    let decision = s.events("katwork.decision").await;
+    assert_eq!(
+        decision.last().unwrap().1["value"]["inputs"]["artifactsCreated"],
+        3
+    );
     let events = s.events("katwork.evidence").await;
     assert_eq!(events.len(), 2, "{events:?}");
     let values: Vec<EvidenceEvent> = events
@@ -372,7 +383,11 @@ async fn worker_lease_loss_during_the_pass_publishes_nothing(pool: PgPool) {
             return katwork::docs::extract(kind, bytes, limits);
         }
         reached_tx.lock().unwrap().send(()).unwrap();
-        release_rx.lock().unwrap().recv().unwrap();
+        release_rx
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap();
         let out = inner(kind, bytes, limits);
         returned_tx.lock().unwrap().send(()).unwrap();
         out
@@ -387,7 +402,7 @@ async fn worker_lease_loss_during_the_pass_publishes_nothing(pool: PgPool) {
             .with_registry(registry(provider)),
     );
     let mut workers = worker::spawn_pool(core.clone(), 1, TTL);
-    tokio::task::spawn_blocking(move || reached_rx.recv())
+    tokio::task::spawn_blocking(move || reached_rx.recv_timeout(Duration::from_secs(30)))
         .await
         .unwrap()
         .unwrap();
@@ -397,7 +412,7 @@ async fn worker_lease_loss_during_the_pass_publishes_nothing(pool: PgPool) {
         .await
         .unwrap();
     release_tx.send(()).unwrap();
-    tokio::task::spawn_blocking(move || returned_rx.recv())
+    tokio::task::spawn_blocking(move || returned_rx.recv_timeout(Duration::from_secs(30)))
         .await
         .unwrap()
         .unwrap();
@@ -434,4 +449,41 @@ async fn evidence_event_matches_the_agui_custom_schema(pool: PgPool) {
         assert_eq!(payload["type"], "CUSTOM");
         let _: EvidenceEvent = serde_json::from_value(payload["value"].clone()).unwrap();
     }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_fault_listing_outputs_is_unavailable_never_no_output(pool: PgPool) {
+    let s = seed(pool).await;
+    katwork::evidence::pass::test_hooks::fail(
+        WorkspaceId(s.env.f.workspace),
+        katwork::evidence::pass::test_hooks::Fault::Discovery,
+    );
+    let (status, _) = s
+        .run(fake_over_real(&[&s.src]), Driven::new(write_once(s.cite)))
+        .await;
+    assert_eq!(status, "ready");
+    let events = s.events("katwork.evidence").await;
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].1["value"]["outcome"], "unavailable");
+    let rows: Vec<(String,)> = sqlx::query_as("SELECT outcome FROM evidence_reports")
+        .fetch_all(&s.env.pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, [("unavailable".to_owned(),)]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_fault_loading_a_pass_is_unavailable(pool: PgPool) {
+    let s = seed(pool).await;
+    katwork::evidence::pass::test_hooks::fail(
+        WorkspaceId(s.env.f.workspace),
+        katwork::evidence::pass::test_hooks::Fault::Load,
+    );
+    let (status, _) = s
+        .run(fake_over_real(&[&s.src]), Driven::new(write_once(s.cite)))
+        .await;
+    assert_eq!(status, "ready");
+    let events = s.events("katwork.evidence").await;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].1["value"]["outcome"], "unavailable");
 }

@@ -16,6 +16,8 @@ mod support;
 mod cap;
 #[path = "evidence_pass/deletion.rs"]
 mod deletion;
+#[path = "evidence_pass/hardening.rs"]
+mod hardening;
 #[path = "evidence_pass/harness.rs"]
 mod harness;
 #[path = "evidence_pass/hostile.rs"]

@@ -343,9 +343,14 @@ async fn execute(
             lock_timeout: core.config.lock_timeout,
             cancel: &pass_cancel,
             deadline: Some(deadline),
+            space_id: Some(thread.space_id),
+            bound_bytes: pass::DEFAULT_BOUND_BYTES,
         };
-        match pass::verify_run(&env, run_id).await {
-            Ok(outcomes) => facts.evidence = outcomes,
+        match pass::verify_run_checked(&env, run_id).await {
+            Ok(done) => {
+                facts.evidence = done.outcomes;
+                facts.evidence_unreadable = done.discovery_failed;
+            }
             Err(KatError::LeaseLost) => return Err(RunAbort::LeaseLost),
             Err(e) => {
                 return Err(RunAbort::Infrastructure {

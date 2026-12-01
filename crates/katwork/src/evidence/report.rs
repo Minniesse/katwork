@@ -238,6 +238,9 @@ pub fn redact_deleted(claim: &mut ClaimResult, deleted: &BTreeSet<ArtifactId>) -
         r.exact = None;
         if deleted.contains(&r.file_id) {
             r.display.clear();
+            // Nothing classified from deleted text survives, whenever the file was deleted.
+            r.hidden = false;
+            r.instruction_like = false;
             r.reason = Some("source_deleted");
             r.deleted = true;
         }

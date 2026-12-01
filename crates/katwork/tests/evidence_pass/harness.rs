@@ -7,7 +7,7 @@ use std::{
 
 use katwork::{
     agent::{ExtractFn, Tool, ToolCtx, ToolDeps, ToolOutput},
-    artifacts::{ArtifactRole, BlobRef, MediaType, store},
+    artifacts::{ArtifactRole, MediaType, store},
     db,
     docs::{Block, DocLimits, ExtractorId, tools::WriteDocx},
     evidence::{
@@ -17,7 +17,7 @@ use katwork::{
         codes::CODES,
         pass::PassEnv,
         span,
-        verify::{Basis, CheckMethod, CheckOutcome, CheckVerdict, ClaimStatus, flags, roll_up},
+        verify::{Basis, CheckMethod, CheckOutcome, CheckVerdict, flags, roll_up},
     },
     fence::Fence,
     ids::*,
@@ -97,6 +97,8 @@ impl Env {
             lock_timeout: std::time::Duration::from_secs(5),
             cancel: &self.cancel,
             deadline: None,
+            space_id: Some(SpaceId(self.f.space)),
+            bound_bytes: katwork::evidence::pass::DEFAULT_BOUND_BYTES,
         }
     }
 
@@ -471,7 +473,6 @@ impl Env {
             assert_eq!(claim["status"], status.wire(), "{claim}");
             assert_eq!(claim["code"], code, "{claim}");
             assert_eq!(claim["flags"], json!(flags(&checks)), "flags of {claim}");
-            let _ = ClaimStatus::Passed;
         }
     }
 }
@@ -563,28 +564,6 @@ pub fn fake_over_real(sources: &[&Src]) -> ExtractFn {
 /// A `write_docx` inline claim object.
 pub fn claim(text: &str, kind: &str, cite: &[CitationId]) -> Value {
     json!({"claim": {"text": text, "kind": kind, "cite": cite}})
-}
-
-#[allow(dead_code)]
-pub async fn blob_bytes(env: &Env, version: ArtifactVersionId) -> Vec<u8> {
-    let (sha256, bytes): (String, i64) =
-        sqlx::query_as("SELECT sha256, bytes FROM artifact_versions WHERE id = $1")
-            .bind(version)
-            .fetch_one(&env.pool)
-            .await
-            .unwrap();
-    env.core
-        .blobs
-        .read(
-            &BlobRef {
-                workspace_id: env.tenant.workspace_id(),
-                sha256,
-                bytes: bytes as u64,
-            },
-            u64::MAX,
-        )
-        .await
-        .unwrap()
 }
 
 /// A stored claim at `block:<ordinal>`: cited exactly when `cite` is not empty.

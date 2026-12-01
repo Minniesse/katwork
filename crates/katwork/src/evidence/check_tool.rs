@@ -120,6 +120,8 @@ impl Tool for CheckArtifact {
             lock_timeout: ctx.lock_timeout,
             cancel: &ctx.cancel,
             deadline: Some(ctx.deadline),
+            space_id: Some(ctx.space_id),
+            bound_bytes: pass::DEFAULT_BOUND_BYTES,
         };
         let checked = match pass::check_only(&env, version.id).await {
             Ok(checked) => checked,

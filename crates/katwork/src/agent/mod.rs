@@ -104,6 +104,9 @@ pub struct RunFacts {
     /// What the verification pass made of each output version, in order; conclusion publishes
     /// one `katwork.evidence` event per entry. Empty until the worker has run the pass.
     pub evidence: Vec<crate::evidence::pass::EvidenceOutcome>,
+    /// The run's outputs could not be listed after the run: conclusion lists them itself and
+    /// reports each as unavailable.
+    pub evidence_unreadable: bool,
 }
 impl RunFacts {
     pub fn not_run(stop: StopReason) -> Self {
@@ -122,6 +125,7 @@ impl RunFacts {
             usage: vec![],
             budget: RunBudget::new(0),
             evidence: vec![],
+            evidence_unreadable: false,
         }
     }
 }

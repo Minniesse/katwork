@@ -55,7 +55,16 @@ pub struct PassEnv<'a> {
     pub lock_timeout: Duration,
     pub cancel: &'a CancellationToken,
     pub deadline: Option<tokio::time::Instant>,
+    /// The Space the output belongs to: the load leaves out a source of any other Space, so its
+    /// text and bytes are never opened. `None` only for a pass with no Space to name.
+    pub space_id: Option<SpaceId>,
+    /// The most bytes of block text one pass may hold at once across every bound ref; more is
+    /// `VerificationUnavailable`, so memory is bounded however many refs cite one large block.
+    pub bound_bytes: u64,
 }
+
+/// The default of `PassEnv::bound_bytes`.
+pub const DEFAULT_BOUND_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct EvidenceSummary {
@@ -137,20 +146,30 @@ async fn prepare(
     env: &PassEnv<'_>,
     version: ArtifactVersionId,
 ) -> Result<(Loaded, Vec<ClaimResult>), KatError> {
-    let loaded = load::load(env.pool, env.tenant, version).await?;
+    let loaded = load::load(env.pool, env.tenant, env.space_id, version).await?;
     let bound = bind::bind(env, &loaded.claims).await?;
-    let claims = results(&loaded, bound);
+    let claims = results(env, &loaded, bound)?;
     Ok((loaded, claims))
 }
 
-fn results(loaded: &Loaded, bound: Vec<Vec<ResolvedRef>>) -> Vec<ClaimResult> {
+fn results(
+    env: &PassEnv<'_>,
+    loaded: &Loaded,
+    bound: Vec<Vec<ResolvedRef>>,
+) -> Result<Vec<ClaimResult>, KatError> {
     let ctx = scan_ctx();
     let mut bound = bound.into_iter();
-    loaded
-        .claims
-        .iter()
-        .enumerate()
-        .map(|(i, claim)| {
+    let mut out = Vec::with_capacity(loaded.claims.len());
+    for (i, claim) in loaded.claims.iter().enumerate() {
+        // Cooperative deadline check: the comparison runs outside the transaction.
+        if i % 16 == 0
+            && env
+                .deadline
+                .is_some_and(|d| tokio::time::Instant::now() >= d)
+        {
+            return Err(KatError::VerificationUnavailable);
+        }
+        out.push({
             let admitted = i < MAX_CHECKED_CLAIMS;
             let resolved = if admitted {
                 bound.next().unwrap_or_default()
@@ -213,8 +232,9 @@ fn results(loaded: &Loaded, bound: Vec<Vec<ResolvedRef>>) -> Vec<ClaimResult> {
                 checks,
                 refs,
             }
-        })
-        .collect()
+        });
+    }
+    Ok(out)
 }
 
 /// The locked recheck, inside the caller's transaction: locks the target and every cited source,
@@ -258,8 +278,30 @@ async fn finalize_on(
     Ok(own.space_id)
 }
 
-/// A pass: appends one report and its checks, or fails with nothing stored.
+/// Runs `work` under the pass deadline: a pass that outlives it is `VerificationUnavailable`,
+/// whoever calls it.
+async fn within<T>(
+    env: &PassEnv<'_>,
+    work: impl std::future::Future<Output = Result<T, KatError>>,
+) -> Result<T, KatError> {
+    match env.deadline {
+        Some(at) => tokio::time::timeout_at(at, work)
+            .await
+            .unwrap_or(Err(KatError::VerificationUnavailable)),
+        None => work.await,
+    }
+}
+
+/// A pass: appends one report and its checks, or fails with nothing stored. It stops at
+/// `env.deadline`, in its CPU work and its SQL alike.
 pub async fn verify_version(
+    env: &PassEnv<'_>,
+    version: ArtifactVersionId,
+) -> Result<EvidenceSummary, KatError> {
+    within(env, verify_inner(env, version)).await
+}
+
+async fn verify_inner(
     env: &PassEnv<'_>,
     version: ArtifactVersionId,
 ) -> Result<EvidenceSummary, KatError> {
@@ -413,6 +455,10 @@ pub async fn check_only(
     env: &PassEnv<'_>,
     version: ArtifactVersionId,
 ) -> Result<Checked, KatError> {
+    within(env, check_inner(env, version)).await
+}
+
+async fn check_inner(env: &PassEnv<'_>, version: ArtifactVersionId) -> Result<Checked, KatError> {
     let (loaded, mut claims) = prepare(env, version).await?;
     let target_space = db::guarded(env.pool, async |conn| {
         let mut tx = conn.begin().await?;
@@ -430,32 +476,78 @@ pub async fn check_only(
     })
 }
 
-/// Appends the explicit `unavailable` outcome for a version whose pass failed.
+/// Appends the explicit `unavailable` outcome for a version whose pass failed. After the lock
+/// wait it rechecks the lease and the cancellation token; and when this run already committed a
+/// row for the version (a pass whose COMMIT was acknowledged late), it returns that row's outcome
+/// instead of appending a second one. A commit whose answer is lost is resolved by reading the
+/// attempt's row back.
 pub async fn record_unavailable(
     env: &PassEnv<'_>,
     version: ArtifactVersionId,
 ) -> Result<EvidenceOutcome, KatError> {
+    let attempt = EvidenceReportId::new();
+    let code = "verification_unavailable";
     db::guarded(env.pool, async |conn| {
         let mut tx = conn.begin().await?;
         db::set_lock_timeout(&mut tx, env.lock_timeout).await?;
         if let Some(f) = &env.fence {
             fence::check(&mut tx, f).await?;
         }
-        let target = load::read_target(&mut tx, env.tenant, version).await?;
+        let target = load::read_target(&mut tx, env.tenant, env.space_id, version).await?;
         let locked = store::lock_for_pass_on(&mut tx, env.tenant, &[target.artifact_id]).await?;
-        if locked
-            .get(&target.artifact_id)
-            .is_none_or(|row| row.deleted)
-        {
+        if locked.get(&target.artifact_id).is_none_or(|row| row.deleted) {
             return Err(KatError::NotFound);
         }
-        let code = "verification_unavailable";
+        // The lock wait may have outlived the lease, or the run may have been cancelled.
+        if let Some(f) = &env.fence {
+            fence::check(&mut tx, f).await?;
+        }
+        if env.cancel.is_cancelled() {
+            return Err(KatError::VerificationUnavailable);
+        }
+        if let Some(run) = env.run_id {
+            type Prior = (String, Option<i32>, Option<i32>, Option<i32>, EvidenceReportId);
+            let existing: Option<Prior> =
+                sqlx::query_as(
+                    "SELECT outcome, passed, failed, unverified, id FROM evidence_reports
+                     WHERE workspace_id = $1 AND run_id = $2 AND artifact_version_id = $3
+                     ORDER BY created_at DESC, id DESC LIMIT 1",
+                )
+                .bind(env.tenant.workspace_id())
+                .bind(run)
+                .bind(version)
+                .fetch_optional(&mut *tx)
+                .await?;
+            if let Some((outcome, passed, failed, unverified, report_id)) = existing {
+                let n = |v: Option<i32>| u32::try_from(v.unwrap_or(0)).unwrap_or(0);
+                return Ok(if outcome == "report" {
+                    EvidenceOutcome::Report(EvidenceSummary {
+                        report_id,
+                        artifact_id: target.artifact_id,
+                        artifact_version_id: version,
+                        version: target.version,
+                        name: target.name,
+                        passed: n(passed),
+                        failed: n(failed),
+                        unverified: n(unverified),
+                    })
+                } else {
+                    EvidenceOutcome::Unavailable {
+                        artifact_id: target.artifact_id,
+                        artifact_version_id: version,
+                        version: target.version,
+                        name: target.name,
+                        code,
+                    }
+                });
+            }
+        }
         sqlx::query(
             "INSERT INTO evidence_reports (id, workspace_id, artifact_version_id, job_id, run_id,
                  outcome, code, verifier_version)
              VALUES ($1, $2, $3, $4, $5, 'unavailable', $6, $7)",
         )
-        .bind(EvidenceReportId::new())
+        .bind(attempt)
         .bind(env.tenant.workspace_id())
         .bind(version)
         .bind(env.job_id)
@@ -464,14 +556,35 @@ pub async fn record_unavailable(
         .bind(i32::try_from(VERIFIER_VERSION).unwrap_or(i32::MAX))
         .execute(&mut *tx)
         .await?;
-        tx.commit().await?;
-        Ok(EvidenceOutcome::Unavailable {
+        let outcome = EvidenceOutcome::Unavailable {
             artifact_id: target.artifact_id,
             artifact_version_id: version,
             version: target.version,
             name: target.name,
             code,
-        })
+        };
+        match tx.commit().await {
+            Ok(()) => Ok(outcome),
+            // The answer to COMMIT was lost: read the attempt's own row back.
+            Err(_) => {
+                let committed = db::guarded(env.pool, async |c| {
+                    Ok(sqlx::query_scalar::<_, bool>(
+                        "SELECT EXISTS (SELECT 1 FROM evidence_reports WHERE workspace_id = $1 AND id = $2)",
+                    )
+                    .bind(env.tenant.workspace_id())
+                    .bind(attempt)
+                    .fetch_one(c)
+                    .await?)
+                })
+                .await
+                .unwrap_or(false);
+                if committed {
+                    Ok(outcome)
+                } else {
+                    Err(KatError::VerificationUnavailable)
+                }
+            }
+        }
     })
     .await
 }
@@ -482,6 +595,7 @@ pub async fn run_outputs(
     tenant: &Tenant,
     run_id: RunId,
 ) -> Result<Vec<ArtifactVersionId>, KatError> {
+    test_hooks::fault(tenant, test_hooks::Fault::Discovery)?;
     db::guarded(pool, async |conn| {
         Ok(sqlx::query_scalar(
             "SELECT DISTINCT ON (artifact_id) id FROM artifact_versions
@@ -495,42 +609,61 @@ pub async fn run_outputs(
     .await
 }
 
-/// A pass over each artifact the run wrote. A pass that cannot finish records `unavailable`; a
-/// version deleted meanwhile records nothing. The only error is `LeaseLost`.
+/// What a run's passes made of its outputs. `discovery_failed` is set when the outputs could not
+/// be listed: the outcomes are then empty, and conclusion, which lists the versions again in its
+/// own transaction, reports each as unavailable instead of as no output.
+pub struct RunEvidence {
+    pub outcomes: Vec<EvidenceOutcome>,
+    pub discovery_failed: bool,
+}
+
+/// `verify_run_checked`'s outcomes alone.
 pub async fn verify_run(
     env: &PassEnv<'_>,
     run_id: RunId,
 ) -> Result<Vec<EvidenceOutcome>, KatError> {
+    Ok(verify_run_checked(env, run_id).await?.outcomes)
+}
+
+/// A pass over each artifact the run wrote, inside one verification window that ends at
+/// `env.deadline`: each output gets an equal share of what is left, less a bookkeeping reserve so
+/// a pass that times out can still record why, and a slow pass never starves the outputs after
+/// it. A pass that cannot finish records `unavailable`; a version deleted meanwhile records
+/// nothing. The only error is `LeaseLost`.
+pub async fn verify_run_checked(env: &PassEnv<'_>, run_id: RunId) -> Result<RunEvidence, KatError> {
     let versions = match run_outputs(env.pool, env.tenant, run_id).await {
         Ok(versions) => versions,
         Err(e) => {
             tracing::warn!(code = e.code(), "evidence_outputs_unreadable");
-            return Ok(vec![]);
+            return Ok(RunEvidence {
+                outcomes: vec![],
+                discovery_failed: true,
+            });
         }
     };
+    let total = versions.len();
     let mut outcomes = Vec::new();
-    for version in versions {
+    for (k, version) in versions.into_iter().enumerate() {
         if env.cancel.is_cancelled() {
             break;
         }
-        // Hold a reserve back, so a timed-out pass can still record why.
-        let pass_deadline = env.deadline.map(|d| {
-            let left = d.saturating_duration_since(tokio::time::Instant::now());
-            d.checked_sub(BOOKKEEPING_RESERVE.min(left / 4))
-                .unwrap_or(d)
-        });
+        let (pass_deadline, slot_end) = match env.deadline {
+            Some(d) => {
+                let now = tokio::time::Instant::now();
+                let left = d.saturating_duration_since(now);
+                let slice = left / u32::try_from(total - k).unwrap_or(u32::MAX).max(1);
+                (
+                    Some(now + slice - BOOKKEEPING_RESERVE.min(slice / 4)),
+                    Some(now + slice),
+                )
+            }
+            None => (None, None),
+        };
         let pass_env = PassEnv {
             deadline: pass_deadline,
             ..*env
         };
-        let pass = verify_version(&pass_env, version);
-        let result = match pass_deadline {
-            Some(at) => tokio::time::timeout_at(at, pass)
-                .await
-                .unwrap_or(Err(KatError::VerificationUnavailable)),
-            None => pass.await,
-        };
-        let error = match result {
+        let error = match verify_version(&pass_env, version).await {
             Ok(summary) => {
                 outcomes.push(EvidenceOutcome::Report(summary));
                 continue;
@@ -541,20 +674,20 @@ pub async fn verify_run(
             Err(e) => e,
         };
         tracing::warn!(code = error.code(), "evidence_pass_unavailable");
-        let record = record_unavailable(env, version);
-        let recorded = match env.deadline {
-            Some(at) => tokio::time::timeout_at(at, record)
-                .await
-                .unwrap_or(Err(KatError::VerificationUnavailable)),
-            None => record.await,
+        let record_env = PassEnv {
+            deadline: slot_end,
+            ..*env
         };
-        match recorded {
+        match within(&record_env, record_unavailable(&record_env, version)).await {
             Ok(outcome) => outcomes.push(outcome),
             Err(KatError::LeaseLost) => return Err(KatError::LeaseLost),
             Err(e) => tracing::warn!(code = e.code(), "evidence_unavailable_unrecorded"),
         }
     }
-    Ok(outcomes)
+    Ok(RunEvidence {
+        outcomes,
+        discovery_failed: false,
+    })
 }
 
 /// Pause points for race tests, as `store::test_hooks` does for the artifact lock.
@@ -586,6 +719,40 @@ pub mod test_hooks {
     #[doc(hidden)]
     pub async fn pause_after_step_2<F: Future>(gate: Gate, fut: F) -> F::Output {
         AFTER_STEP_2.scope(gate, fut).await
+    }
+
+    /// Where a test makes a statement fail, for one workspace.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum Fault {
+        /// The pass's first read of the claims and refs.
+        Load,
+        /// The listing of a run's outputs.
+        Discovery,
+    }
+
+    static FAULTS: std::sync::Mutex<Vec<(crate::ids::WorkspaceId, Fault)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    /// Makes `point` fail with a database error for `workspace` only, so tests running in
+    /// parallel in their own workspaces never see it.
+    #[doc(hidden)]
+    pub fn fail(workspace: crate::ids::WorkspaceId, point: Fault) {
+        FAULTS.lock().expect("faults").push((workspace, point));
+    }
+
+    pub(super) fn fault(
+        tenant: &crate::tenancy::Tenant,
+        point: Fault,
+    ) -> Result<(), crate::error::KatError> {
+        let hit = FAULTS
+            .lock()
+            .expect("faults")
+            .iter()
+            .any(|(w, p)| *w == tenant.workspace_id() && *p == point);
+        if hit {
+            return Err(sqlx::Error::Protocol("injected fault".into()).into());
+        }
+        Ok(())
     }
 
     pub(super) async fn after_step_1() {
