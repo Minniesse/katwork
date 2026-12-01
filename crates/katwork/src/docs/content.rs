@@ -645,10 +645,28 @@ const POSITION_MARKERS: &[&str] = &[
     "page",
 ];
 
-/// Whether `before` ends with a position marker (ignoring trailing spaces and case).
+/// Whether a standalone position marker ends `before` (ignoring trailing spaces and case).
 fn after_position_marker(before: &str) -> bool {
-    let end = before.trim_end().to_lowercase();
-    POSITION_MARKERS.iter().any(|marker| end.ends_with(marker))
+    use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
+
+    let end = before.trim_end();
+    let separated = end.len() < before.len();
+    POSITION_MARKERS.iter().any(|marker| {
+        // The dot in `No.5` marks the word edge. A glued `#12` can be an amount.
+        if !separated && *marker != "no." {
+            return false;
+        }
+        let Some((left, tail)) = end.split_at_checked(end.len().saturating_sub(marker.len()))
+        else {
+            return false;
+        };
+        tail.eq_ignore_ascii_case(marker)
+            && !left.chars().next_back().is_some_and(|c| {
+                c.is_alphanumeric()
+                    || c.general_category_group() == GeneralCategoryGroup::Mark
+                    || c.general_category() == GeneralCategory::ConnectorPunctuation
+            })
+    })
 }
 
 /// The figures of `run`: every number whose role `keep` accepts and every date, in order of

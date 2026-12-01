@@ -787,3 +787,44 @@ fn ordinals_are_kept_out_only_after_noun_markers() {
         assert_eq!(one(text), vec![], "{text}");
     }
 }
+
+#[test]
+fn thai_marker_suffix_is_an_uncited_amount() {
+    let content = doc(vec![ContentBlock::Paragraph {
+        text: vec![Inline::Text("ราคาต่อข้อ 12".into())],
+    }]);
+    assert_eq!(texts(&content).len(), 1, "ราคาต่อข้อ 12");
+}
+
+#[test]
+fn attached_hash_is_an_uncited_amount() {
+    let content = doc(vec![ContentBlock::Paragraph {
+        text: vec![Inline::Text("#12".into())],
+    }]);
+    assert_eq!(texts(&content).len(), 1, "#12");
+}
+
+#[test]
+fn page_marker_suffix_is_an_uncited_amount() {
+    for text in ["ราคาต่อpage 12", "page 12 บาท"] {
+        let content = doc(vec![ContentBlock::Paragraph {
+            text: vec![Inline::Text(text.into())],
+        }]);
+        assert_eq!(texts(&content).len(), 1, "{text}");
+    }
+}
+
+#[test]
+#[ignore = "manual release timing"]
+fn time_short_ordinals() {
+    let mut text = "ข้อ 1 ".repeat(MAX_CHARS / 6);
+    text.push_str("  ");
+    assert_eq!(text.chars().count(), MAX_CHARS);
+    let content = doc(vec![ContentBlock::Paragraph {
+        text: vec![Inline::Text(text)],
+    }]);
+    let start = std::time::Instant::now();
+    let figures = uncited_claims(&content).unwrap();
+    eprintln!("{MAX_CHARS} code points in {:?}", start.elapsed());
+    assert!(figures.is_empty());
+}
