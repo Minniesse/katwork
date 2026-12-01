@@ -2891,15 +2891,15 @@ fn collect_include_targets(tokens: TokenStream, targets: &mut Vec<String>) -> Re
     let tokens: Vec<_> = tokens.into_iter().collect();
     for (at, token) in tokens.iter().enumerate() {
         let rest = &tokens[at + 1..];
-        if let Some((attr, mut after)) = outer_attribute(&tokens[at..])
+        if let Some((inner, attr, mut after)) = source_attribute(&tokens[at..])
             && matches!(attr.stream().into_iter().next(), Some(TokenTree::Ident(name))
-                if name == "path" || name == "r#path" || name == "cfg_attr")
+                if name == "path" || name == "r#path" || name == "cfg_attr" || name == "r#cfg_attr")
         {
             let before = targets.len();
             let meta = syn::parse2(attr.stream()).map_err(|err| err.to_string())?;
             collect_path_attributes(meta, targets)?;
             if targets.len() != before {
-                while let Some((_, rest)) = outer_attribute(after) {
+                while let Some((false, _, rest)) = source_attribute(after) {
                     after = rest;
                 }
                 if let [TokenTree::Ident(vis), rest @ ..] = after
@@ -2914,7 +2914,8 @@ fn collect_include_targets(tokens: TokenStream, targets: &mut Vec<String>) -> Re
                         _ => rest,
                     };
                 }
-                if !matches!(after, [TokenTree::Ident(kw), TokenTree::Ident(_), TokenTree::Punct(end), ..]
+                if inner
+                    || !matches!(after, [TokenTree::Ident(kw), TokenTree::Ident(_), TokenTree::Punct(end), ..]
                     if kw == "mod" && end.as_char() == ';')
                 {
                     return Err(
@@ -2952,12 +2953,20 @@ fn collect_include_targets(tokens: TokenStream, targets: &mut Vec<String>) -> Re
     Ok(())
 }
 
-fn outer_attribute(tokens: &[TokenTree]) -> Option<(&Group, &[TokenTree])> {
-    match tokens {
-        [TokenTree::Punct(hash), TokenTree::Group(group), rest @ ..]
-            if hash.as_char() == '#' && group.delimiter() == Delimiter::Bracket =>
-        {
-            Some((group, rest))
+fn source_attribute(tokens: &[TokenTree]) -> Option<(bool, &Group, &[TokenTree])> {
+    let [TokenTree::Punct(hash), rest @ ..] = tokens else {
+        return None;
+    };
+    if hash.as_char() != '#' {
+        return None;
+    }
+    let (inner, rest) = match rest {
+        [TokenTree::Punct(bang), rest @ ..] if bang.as_char() == '!' => (true, rest),
+        _ => (false, rest),
+    };
+    match rest {
+        [TokenTree::Group(group), rest @ ..] if group.delimiter() == Delimiter::Bracket => {
+            Some((inner, group, rest))
         }
         _ => None,
     }
@@ -2979,7 +2988,7 @@ fn collect_path_attributes(meta: Meta, targets: &mut Vec<String>) -> Result<(), 
         } else {
             return Err("a `path` attribute without a string literal".into());
         }
-    } else if name == "cfg_attr"
+    } else if (name == "cfg_attr" || name == "r#cfg_attr")
         && let Meta::List(list) = meta
     {
         let attrs = list
@@ -3057,8 +3066,12 @@ fn the_docx_rs_guard_refuses_include_imports() {
 
 #[test]
 fn the_docx_rs_guard_refuses_raw_path() {
-    let code = r#"#[r#path = "zzg/b.txt"] pub mod zzb;"#;
-    assert!(fixture_source_violation(code).is_some(), "{code}");
+    for code in [
+        r#"#[r#path = "zzg/b.txt"] pub mod zzb;"#,
+        r#"#[r#cfg_attr(all(), r#path = "zzg/b.txt")] pub mod zzb;"#,
+    ] {
+        assert!(fixture_source_violation(code).is_some(), "{code}");
+    }
 }
 
 #[test]
@@ -3066,6 +3079,7 @@ fn the_docx_rs_guard_refuses_path_on_inline_modules() {
     for code in [
         r#"#[path = "../../x.rs"] mod xx { #[path = "../../docs/zzd.rs"] pub mod m; }"#,
         r#"#[cfg_attr(all(), path = "../../x.rs")] #[cfg(all())] pub(crate) mod xx {}"#,
+        r#"mod xx { #![path = "../../x.rs"] #[path = "../../docs/zzd.rs"] pub mod m; }"#,
     ] {
         assert!(fixture_source_violation(code).is_some(), "{code}");
     }
