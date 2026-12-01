@@ -1,0 +1,936 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "Test fixtures drain SQL; lock probes hold their own connections"
+)]
+//! The PDF report writer (SP2a Task 32).
+#[path = "support/files.rs"]
+mod files;
+#[path = "support/rss.rs"]
+mod rss;
+#[allow(dead_code)]
+mod support;
+#[path = "support/writers.rs"]
+mod writers;
+
+use std::{
+    collections::BTreeSet,
+    time::{Duration, Instant},
+};
+
+use katwork::{
+    artifacts::MediaType,
+    docs::{
+        self, DocError, DocLimits, Extracted, HiddenWhy, MediaKind, Rendered, TextLayer,
+        content::DocContent,
+        deadline,
+        tools::read_back,
+        typst_report::{check_pdf_content, page_estimate, render_pdf_report, report_data},
+        typst_world::ReportWorld,
+    },
+    evidence::{citation::CitationRow, source_ref::SourceRef},
+    ids::*,
+};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use tokio_util::sync::CancellationToken;
+use writers::{Env, claim, para};
+
+// ---- Helpers ----
+
+fn content(blocks: Value) -> DocContent {
+    serde_json::from_value(json!({ "blocks": blocks })).unwrap()
+}
+
+fn titled(title: &str, blocks: Value) -> DocContent {
+    serde_json::from_value(json!({ "title": title, "blocks": blocks })).unwrap()
+}
+
+/// A citation of fixed values but its id and the `display` its footnote shows.
+fn row(id: CitationId, display: &str) -> CitationRow {
+    let source_ref: SourceRef =
+        serde_json::from_str(include_str!("fixtures/evidence/source_ref_pdf.json")).unwrap();
+    CitationRow {
+        id,
+        span_id: SpanId::new(),
+        artifact_id: ArtifactId::new(),
+        job_id: JobId::new(),
+        exact: "x".into(),
+        source_ref,
+        display: display.into(),
+    }
+}
+
+fn render(c: &DocContent, rows: &[CitationRow]) -> Rendered {
+    render_pdf_report(c, rows, &DocLimits::default()).unwrap()
+}
+
+fn pdf_text(bytes: &[u8]) -> Extracted {
+    docs::extract(MediaKind::Pdf, bytes, &DocLimits::default()).unwrap()
+}
+
+fn key(text: &str) -> String {
+    katwork_thai::match_key(text).text
+}
+
+/// Every font name in the PDF, subset tag removed.
+fn font_names(bytes: &[u8]) -> BTreeSet<String> {
+    let doc = lopdf::Document::load_mem(bytes).unwrap();
+    let mut names = BTreeSet::new();
+    for object in doc.objects.values() {
+        let Ok(dict) = object.as_dict() else { continue };
+        if dict.get(b"Type").and_then(|t| t.as_name()).ok() != Some(b"Font".as_slice()) {
+            continue;
+        }
+        if let Ok(name) = dict.get(b"BaseFont").and_then(|n| n.as_name()) {
+            let name = String::from_utf8_lossy(name).into_owned();
+            let bare = match name.split_once('+') {
+                Some((tag, rest))
+                    if tag.len() == 6 && tag.bytes().all(|b| b.is_ascii_uppercase()) =>
+                {
+                    rest.to_owned()
+                }
+                _ => name,
+            };
+            names.insert(bare);
+        }
+    }
+    names
+}
+
+const BUNDLED: [&str; 6] = [
+    "Sarabun-Regular",
+    "Sarabun-Bold",
+    "Sarabun-Italic",
+    "Sarabun-BoldItalic",
+    "NotoSansThai-Regular",
+    "NotoSansThai-Bold",
+];
+
+/// About `chars` Thai characters of words and spaces, varied by `seed`.
+fn thai(chars: usize, seed: usize) -> String {
+    const WORDS: [&str; 8] = [
+        "รายงาน",
+        "ผลการดำเนินงาน",
+        "ประจำปี",
+        "ของบริษัท",
+        "เพิ่มขึ้น",
+        "จากปีก่อน",
+        "อย่างมีนัยสำคัญ",
+        "ตามที่เสนอ",
+    ];
+    let mut out = String::new();
+    let mut i = seed;
+    while out.chars().count() < chars {
+        out.push_str(WORDS[i % WORDS.len()]);
+        out.push(if i.is_multiple_of(3) { ' ' } else { '\u{200B}' });
+        i += 1 + seed % 3;
+    }
+    out.chars().take(chars).collect()
+}
+
+fn lines_of(extracted: &Extracted) -> Vec<String> {
+    extracted.blocks.iter().map(|b| b.text.clone()).collect()
+}
+
+fn hidden(extracted: &Extracted) -> Vec<(HiddenWhy, String)> {
+    extracted
+        .blocks
+        .iter()
+        .filter_map(|b| b.hidden.map(|why| (why, b.text.chars().take(40).collect())))
+        .collect()
+}
+
+/// The right edge of the widest line of the report, in points.
+fn widest_line(extracted: &Extracted) -> f32 {
+    extracted
+        .blocks
+        .iter()
+        .flat_map(|b| b.lines.iter())
+        .map(|line| line.rect[2])
+        .fold(0.0, f32::max)
+}
+
+/// The right text margin of an A4 page with 2.5 cm margins, in points.
+const RIGHT_MARGIN: f32 = 595.3 - 70.9;
+
+fn one_column_table(rows: usize) -> DocContent {
+    let rows: Vec<Value> = (0..rows).map(|_| json!([["x"]])).collect();
+    content(json!([{"type": "table", "header": [], "rows": rows}]))
+}
+
+// ---- The renderer ----
+
+#[test]
+fn report_uses_only_bundled_fonts() {
+    let c = content(json!([
+        {"type": "heading", "level": 1, "text": ["หัวข้อ รายงาน"]},
+        {"type": "paragraph", "text": ["รายได้รวม 1,250 ล้านบาท ˗ 2567"]},
+        {"type": "paragraph", "text": ["English text and \u{02D7} a mark."]},
+        {"type": "table", "header": [["ปี"], ["Total"]], "rows": [[["2567"], ["1,250"]]]},
+    ]));
+    let names = font_names(&render(&c, &[]).bytes);
+    assert!(!names.is_empty());
+    assert!(
+        names.iter().all(|n| BUNDLED.contains(&n.as_str())),
+        "{names:?}"
+    );
+    assert!(names.contains("NotoSansThai-Regular"), "{names:?}");
+    assert!(names.contains("Sarabun-Bold"), "{names:?}");
+}
+
+#[test]
+fn kat_text_with_typst_markup_is_literal() {
+    let id = CitationId::new();
+    let texts = [
+        "#set text(red)",
+        "#show: none",
+        "*bold*",
+        "_it_",
+        "<label>",
+        "@ref",
+        "`code`",
+        "a\\",
+        "\\u{41}",
+        "// c",
+        "/* c */",
+    ];
+    let mut inlines: Vec<Value> = texts.iter().map(|t| json!(format!("{t} x"))).collect();
+    inlines.push(claim("$x^2$ #eval(\"1\")", "fact", &[id]));
+    let c = content(json!([
+        {"type": "paragraph", "text": ["#import \"@preview/x:0.1.0\": *"]},
+        {"type": "paragraph", "text": inlines},
+    ]));
+    let rows = [row(id, "src")];
+    let rendered = render(&c, &rows);
+    let all = key(&lines_of(&pdf_text(&rendered.bytes)).join(" "));
+    for text in texts
+        .iter()
+        .chain(&["#import \"@preview/x:0.1.0\": *", "$x^2$ #eval(\"1\")"])
+    {
+        assert!(all.contains(&key(text)), "{text}");
+    }
+    let world = ReportWorld::new(report_data(&c, &rows).unwrap());
+    typst::compile::<typst_layout::PagedDocument>(&world)
+        .output
+        .unwrap();
+    assert_eq!(world.foreign_requests(), 0);
+}
+
+#[test]
+fn footnotes_carry_citation_display() {
+    let (a, b) = (CitationId::new(), CitationId::new());
+    let c = content(json!([
+        {"type": "paragraph", "text": [claim("one", "fact", &[a, b]), " and ", claim("two", "fact", &[a])]},
+    ]));
+    let rows = [
+        row(a, "รายงาน 2567 หน้า 4.pdf"),
+        row(b, "notes [draft] v2.docx"),
+    ];
+    let extracted = pdf_text(&render(&c, &rows).bytes);
+    let all = key(&lines_of(&extracted).join(" "));
+    for want in [
+        "[1]รายงาน 2567 หน้า 4.pdf",
+        "[2]notes [draft] v2.docx",
+        "[3]รายงาน 2567 หน้า 4.pdf",
+    ] {
+        assert!(all.contains(&key(want)), "{want} in {all}");
+    }
+    // The claim with two citations is followed by both markers.
+    assert!(all.contains(&key("one[1][2]")), "{all}");
+}
+
+#[test]
+fn output_is_pdf_a_2b() {
+    let bytes = render(&content(json!([para(vec![json!("x")])])), &[]).bytes;
+    let doc = lopdf::Document::load_mem(&bytes).unwrap();
+    let metadata = doc
+        .catalog()
+        .unwrap()
+        .get(b"Metadata")
+        .and_then(|m| doc.get_object(m.as_reference()?))
+        .unwrap()
+        .as_stream()
+        .unwrap();
+    let xmp = String::from_utf8_lossy(
+        &metadata
+            .decompressed_content()
+            .unwrap_or_else(|_| metadata.content.clone()),
+    )
+    .into_owned();
+    for (tag, value) in [("part", "2"), ("conformance", "B")] {
+        assert!(
+            xmp.contains(&format!("<pdfaid:{tag}>{value}</pdfaid:{tag}>"))
+                || xmp.contains(&format!("pdfaid:{tag}=\"{value}\"")),
+            "{xmp}"
+        );
+    }
+}
+
+/// The template text, with `//` and `/* */` comments removed.
+fn template() -> String {
+    let text = include_str!("../src/docs/report.typ");
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("//") {
+        out.push_str(&rest[..at]);
+        rest = rest[at..].split_once('\n').map_or("", |(_, tail)| tail);
+    }
+    out.push_str(rest);
+    out
+}
+
+fn has_word(text: &str, word: &str) -> bool {
+    text.match_indices(word).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + word.len()..].chars().next();
+        let part = |c: Option<char>| {
+            c.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '-' || c == '.')
+        };
+        !part(before) && !part(after)
+    })
+}
+
+#[test]
+fn kat_text_never_turns_into_markup_in_the_template() {
+    let template = template();
+    for word in [
+        "eval",
+        "read",
+        "include",
+        "import",
+        "plugin",
+        "raw",
+        "regex",
+        "bibliography",
+        "cite",
+    ] {
+        assert!(!has_word(&template, word), "the template uses `{word}`");
+    }
+    let literals: Vec<&str> = template
+        .split('"')
+        .skip(1)
+        .step_by(2)
+        .filter(|s| s.starts_with('/'))
+        .collect();
+    assert_eq!(literals, ["/data.json"]);
+}
+
+#[test]
+fn world_serves_only_its_data_and_template() {
+    use typst::{
+        World,
+        diag::FileError,
+        syntax::{FileId, RootedPath, VirtualPath, VirtualRoot},
+    };
+    let world = ReportWorld::new(b"{}".to_vec());
+    let id = |root: VirtualRoot, path: &str| -> FileId {
+        RootedPath::new(root, VirtualPath::new(path).unwrap()).intern()
+    };
+    let data = id(VirtualRoot::Project, "/data.json");
+    assert_eq!(world.file(data).unwrap().as_slice(), b"{}");
+    assert!(matches!(
+        world.file(world.main()),
+        Err(FileError::NotFound(_))
+    ));
+    assert!(matches!(
+        world.file(id(VirtualRoot::Project, "/other.json")),
+        Err(FileError::NotFound(_))
+    ));
+    use std::str::FromStr;
+    let package = typst::syntax::package::PackageSpec::from_str("@preview/x:0.1.0").unwrap();
+    assert!(matches!(
+        world.file(id(VirtualRoot::Package(package), "/data.json")),
+        Err(FileError::NotFound(_))
+    ));
+    assert!(world.source(world.main()).is_ok());
+    assert!(matches!(world.source(data), Err(FileError::NotFound(_))));
+    assert_eq!(world.book().families().count(), 2);
+    assert!(world.font(5).is_some());
+    assert!(world.font(6).is_none());
+    assert!(world.today(None).is_none());
+}
+
+/// Guards the quick-xml advisory ignores in deny.toml: quick-xml 0.38 comes only through
+/// Typst's bibliography and CSL code, which nothing here may reach.
+#[test]
+fn katwork_never_loads_a_bibliography() {
+    let template = template();
+    assert!(!has_word(&template, "bibliography") && !has_word(&template, "cite"));
+    let id = CitationId::new();
+    let c = content(json!([
+        {"type": "paragraph", "text": [
+            "#bibliography(\"refs.bib\")", "#cite(<key>)", "@key", "{\"csl\": \"x.csl\"}",
+            claim("#cite(<k>)", "fact", &[id]),
+        ]},
+    ]));
+    let world = ReportWorld::new(report_data(&c, &[row(id, "s")]).unwrap());
+    typst::compile::<typst_layout::PagedDocument>(&world)
+        .output
+        .unwrap();
+    assert_eq!(world.foreign_requests(), 0);
+    // No Rust file or manifest of this repository names those crates or types.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let skipped = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/typst_report.rs");
+    assert!(skipped.exists(), "the scan skips a file that must exist");
+    let words: [&str; 4] = ["hayagr", "citationb", "Biblio", "CslSty"];
+    let words = words.map(|w| match w {
+        "hayagr" => "hayagriva",
+        "citationb" => "citationberg",
+        "Biblio" => "Bibliography",
+        _ => "CslStyle",
+    });
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if entry.file_name() != "target" {
+                    walk(&path, out);
+                }
+            } else if matches!(
+                path.extension().and_then(|e| e.to_str()),
+                Some("rs" | "toml")
+            ) {
+                out.push(path);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    for sub in ["crates", "fuzz"] {
+        walk(&root.join(sub), &mut files);
+    }
+    assert!(files.len() > 50, "the scan found {} files", files.len());
+    for file in files
+        .into_iter()
+        .filter(|f| f.canonicalize().unwrap() != skipped.canonicalize().unwrap())
+    {
+        let text = std::fs::read_to_string(&file).unwrap();
+        let is_toml = file.extension().is_some_and(|e| e == "toml");
+        for line in text.lines() {
+            let code = if is_toml || !line.trim_start().starts_with("//") {
+                line
+            } else {
+                continue;
+            };
+            for word in words {
+                let manifest_only = is_toml && !matches!(word, "hayagriva" | "citationberg");
+                assert!(
+                    manifest_only || !code.contains(word),
+                    "{} names {word}",
+                    file.display()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn claim_is_followed_by_a_bracket_marker() {
+    let id = CitationId::new();
+    let c = content(json!([para(vec![
+        json!("revenue was "),
+        claim("450", "number", &[id]),
+        json!("5 units"),
+    ])]));
+    let extracted = pdf_text(&render(&c, &[row(id, "s")]).bytes);
+    let text: String = lines_of(&extracted)
+        .join(" ")
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '\u{200B}')
+        .collect();
+    assert!(text.contains("450[1]5units"), "{text}");
+    assert!(!text.contains("4501"), "{text}");
+    assert_eq!(key("450[4][5]"), "450[4][5]");
+}
+
+#[test]
+fn claim_in_a_table_header_appears_once() {
+    let id = CitationId::new();
+    let rows: Vec<Value> = (0..120)
+        .map(|i| json!([[format!("r{i}")], ["plain"]]))
+        .collect();
+    let c = content(json!([{
+        "type": "table",
+        "header": [[claim("รายได้ 1,250 ล้านบาท", "number", &[id])], ["col"]],
+        "rows": rows,
+    }]));
+    let extracted = pdf_text(&render(&c, &[row(id, "ที่มา")]).bytes);
+    assert!(
+        extracted.pages.len() >= 2,
+        "{} pages",
+        extracted.pages.len()
+    );
+    let all = extracted
+        .blocks
+        .iter()
+        .map(|b| key(&b.text))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(all.matches(&key("รายได้ 1,250 ล้านบาท")).count(), 1);
+    assert_eq!(all.matches(&key("[1]ที่มา")).count(), 1);
+}
+
+#[test]
+fn thai_digits_nbsp_minus_baht_and_zero_width_characters_render() {
+    let texts = [
+        "๐๑๒๓๔๕๖๗๘๙",
+        "1\u{00A0}250",
+        "\u{2212}5",
+        "฿100",
+        "ราคา 4\u{200B}50",
+        "ก\u{200C}ข\u{200D}ค",
+    ];
+    let inlines: Vec<Value> = texts.iter().map(|t| json!(format!("{t} "))).collect();
+    let extracted = pdf_text(&render(&content(json!([para(inlines)])), &[]).bytes);
+    let all = key(&lines_of(&extracted).join(" "));
+    for text in texts {
+        assert!(all.contains(&key(text)), "{text}");
+    }
+}
+
+// ---- Bounds ----
+
+#[test]
+fn footnote_flood_is_refused_before_layout() {
+    let ids: Vec<CitationId> = (0..8).map(|_| CitationId::new()).collect();
+    let rows: Vec<CitationRow> = ids.iter().map(|id| row(*id, "s")).collect();
+    let inlines: Vec<Value> = (0..4_000)
+        .map(|i| claim(&format!("fact {i}"), "fact", &ids))
+        .collect();
+    let c = content(json!([para(inlines)]));
+    let start = Instant::now();
+    assert_eq!(
+        render_pdf_report(&c, &rows, &DocLimits::default()).unwrap_err(),
+        DocError::TooComplex("footnotes")
+    );
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+/// Rows of a one-column table that lay out to 201 pages (measured with `max_output_pages`
+/// 1,000: 59 rows a page: 11,830 rows are 201 pages).
+const ROWS_FOR_201_PAGES: usize = 11_830;
+
+#[test]
+fn report_over_200_pages_is_refused_after_layout() {
+    let c = one_column_table(ROWS_FOR_201_PAGES);
+    let wide = DocLimits {
+        max_output_pages: 1_000,
+        ..DocLimits::default()
+    };
+    let pages = docs::extract(
+        MediaKind::Pdf,
+        &render_pdf_report(&c, &[], &wide).unwrap().bytes,
+        &wide,
+    )
+    .unwrap()
+    .pages
+    .len();
+    assert_eq!(pages, 201, "recalibrate ROWS_FOR_201_PAGES");
+    assert_eq!(
+        render_pdf_report(&c, &[], &DocLimits::default()).unwrap_err(),
+        DocError::TooComplex("pages")
+    );
+    // The preflight let it through: the after-layout check is what refused it.
+    assert!(page_estimate(&c) <= 300);
+    // A 20,000-row table is past the estimate: refused with no compile.
+    let start = Instant::now();
+    assert_eq!(
+        render_pdf_report(&one_column_table(20_000), &[], &DocLimits::default()).unwrap_err(),
+        DocError::TooComplex("pages")
+    );
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn page_estimate_never_exceeds_the_real_page_count() {
+    let wide = DocLimits {
+        max_output_pages: 1_000,
+        ..DocLimits::default()
+    };
+    let ids: Vec<CitationId> = (0..2).map(|_| CitationId::new()).collect();
+    let rows: Vec<CitationRow> = ids.iter().map(|id| row(*id, "s")).collect();
+    let flood: Vec<Value> = (0..2_000)
+        .map(|i| claim(&format!("fact {i}"), "fact", &ids[..1]))
+        .collect();
+    let thai_pages: Vec<Value> = (0..30).map(|i| para(vec![json!(thai(600, i))])).collect();
+    let cases = [
+        content(json!(thai_pages)),
+        one_column_table(3_000),
+        content(json!([para(flood)])),
+    ];
+    for c in &cases {
+        let real = docs::extract(
+            MediaKind::Pdf,
+            &render_pdf_report(c, &rows, &wide).unwrap().bytes,
+            &wide,
+        )
+        .unwrap()
+        .pages
+        .len();
+        assert!(page_estimate(c) <= real, "{} > {real}", page_estimate(c));
+    }
+}
+
+#[test]
+fn render_stops_soon_after_its_deadline() {
+    let ids: Vec<CitationId> = (0..2).map(|_| CitationId::new()).collect();
+    let rows: Vec<CitationRow> = ids.iter().map(|id| row(*id, "s")).collect();
+    let inlines: Vec<Value> = (0..600)
+        .map(|i| claim(&format!("fact {i}"), "fact", &ids))
+        .collect();
+    let c = content(json!([para(inlines)]));
+    let far = || Instant::now() + Duration::from_secs(3_600);
+    let start = Instant::now();
+    deadline::scope(far(), None, u64::MAX, || {
+        render_pdf_report(&c, &rows, &DocLimits::default()).unwrap()
+    });
+    let plain = start.elapsed();
+    let start = Instant::now();
+    let result = deadline::scope(far(), None, u64::MAX, || {
+        deadline::expire_after_checks(5);
+        render_pdf_report(&c, &rows, &DocLimits::default())
+    });
+    assert_eq!(result.unwrap_err(), DocError::Timeout);
+    assert!(
+        start.elapsed() < plain / 4,
+        "{:?} against a plain render of {plain:?}",
+        start.elapsed()
+    );
+}
+
+// ---- Characters, long runs, tables ----
+
+#[test]
+fn characters_without_a_glyph_are_refused_with_a_code() {
+    for c in ['٤', '４', '①', '𝟎', '中', '😀', '₿', '\u{2011}'] {
+        let want = format!("unsupported_character U+{:04X}", c as u32);
+        let text = format!("a{c}b");
+        let id = CitationId::new();
+        for c in [
+            content(json!([para(vec![json!(text)])])),
+            content(json!([para(vec![claim(&text, "fact", &[id])])])),
+            titled(&text, json!([])),
+        ] {
+            assert_eq!(check_pdf_content(&c), Err(want.clone()));
+            assert!(!want.contains(c_of(&text)));
+        }
+    }
+    let id = CitationId::new();
+    let c = content(json!([para(vec![claim("x", "fact", &[id])])]));
+    let extracted = pdf_text(&render(&c, &[row(id, "٤ שלום \u{202E}x")]).bytes);
+    let all = lines_of(&extracted).join(" ");
+    assert!(all.contains("[1]?"), "{all}");
+    assert!(!all.contains('٤') && !all.contains('\u{202E}'));
+}
+
+fn c_of(text: &str) -> &str {
+    &text[1..text.len() - 1]
+}
+
+#[test]
+fn long_runs_break_onto_the_next_line_and_a_claim_inside_one_reads_back() {
+    let id = CitationId::new();
+    let link = format!("https://example.test/{}", "a".repeat(300));
+    let c = titled(
+        &"T".repeat(200),
+        json!([
+            para(vec![json!(format!("see {link} end")), claim(&link, "fact", &[id])]),
+            {"type": "list", "ordered": false, "items": [[link.clone()]]},
+            {"type": "table", "header": [[link.clone()]], "rows": [[[link.clone()]]]},
+        ]),
+    );
+    let rendered = render(&c, &[row(id, "s")]);
+    let extracted = pdf_text(&rendered.bytes);
+    assert_eq!(hidden(&extracted), vec![]);
+    assert!(
+        widest_line(&extracted) <= RIGHT_MARGIN + 2.0,
+        "{}",
+        widest_line(&extracted)
+    );
+    let all = key(&lines_of(&extracted).join(" "));
+    assert!(all.contains(&key(&link)), "the link reads whole");
+    // The claim reads back where the renderer put it.
+    assert_eq!(rendered.claims[0].location, "page:1");
+}
+
+#[test]
+fn runs_of_the_widest_glyphs_fit_the_page() {
+    for glyph in ["W", "M", "@", "m"] {
+        let run = |n: usize| glyph.repeat(n);
+        let cell = |n: usize| -> Vec<Value> { (0..9).map(|_| json!([run(n)])).collect() };
+        let c = titled(
+            &run(30),
+            json!([
+                {"type": "heading", "level": 1, "text": [run(30)]},
+                {"type": "heading", "level": 3, "text": [run(30)]},
+                para(vec![json!(run(40))]),
+                {"type": "list", "ordered": true, "items": [[run(40)]]},
+                {"type": "table", "header": [], "rows": [cell(6)]},
+            ]),
+        );
+        let extracted = pdf_text(&render(&c, &[]).bytes);
+        assert_eq!(hidden(&extracted), vec![], "{glyph}");
+        assert!(
+            widest_line(&extracted) <= RIGHT_MARGIN + 2.0,
+            "{glyph}: {}",
+            widest_line(&extracted)
+        );
+    }
+}
+
+#[test]
+fn a_thai_run_the_line_breaker_cannot_break_is_refused() {
+    // Unbroken Thai letters with no word in them: the line breaker finds no break, the line
+    // runs off the page and the reader hides it. The report is refused, not written with
+    // text off the page.
+    let c = content(json!([para(vec![json!("ก".repeat(200))])]));
+    assert_eq!(
+        render_pdf_report(&c, &[], &DocLimits::default()).unwrap_err(),
+        DocError::TooComplex("overflow")
+    );
+}
+
+#[test]
+fn long_runs_get_break_opportunities_and_short_ones_and_thai_do_not() {
+    let zws = '\u{200B}';
+    let long = "b".repeat(41);
+    let c = content(json!([para(vec![json!(format!(
+        "{} {} {}",
+        "a".repeat(40),
+        long,
+        thai(100, 1)
+    )),])]));
+    let data: Value = serde_json::from_slice(&report_data(&c, &[]).unwrap()).unwrap();
+    let text = data["blocks"][0]["text"][0].as_str().unwrap().to_owned();
+    assert!(
+        text.starts_with(&format!("{} ", "a".repeat(40))),
+        "40 characters stay whole"
+    );
+    let spread: String = long.chars().flat_map(|c| [c, zws]).collect();
+    assert!(
+        text.contains(spread.trim_end_matches(zws)),
+        "41 characters break anywhere"
+    );
+    assert_eq!(
+        text.matches(zws).count(),
+        40 + thai(100, 1).matches(zws).count()
+    );
+}
+
+#[test]
+fn wide_tables_shrink_then_split_into_column_groups() {
+    for width in [6usize, 9, 10, 16, 32, 63] {
+        let cells = |claims: bool| -> Vec<Value> {
+            (0..width)
+                .map(|i| {
+                    if claims && i == width - 1 {
+                        json!([claim("1,250.00", "number", &[CitationId::new()])])
+                    } else {
+                        json!([format!("1,250.0{}", i % 10)])
+                    }
+                })
+                .collect()
+        };
+        let rows: Vec<Value> = (0..5).map(|_| json!(cells(false))).collect();
+        let c = content(json!([{"type": "table", "header": cells(false), "rows": rows}]));
+        let extracted = pdf_text(&render(&c, &[]).bytes);
+        assert_eq!(hidden(&extracted), vec![], "width {width}");
+        assert!(
+            widest_line(&extracted) <= RIGHT_MARGIN + 2.0,
+            "width {width}"
+        );
+        // Every cell is drawn once: 6 rows of `width` cells.
+        let all = key(&lines_of(&extracted).join(" "));
+        assert_eq!(all.matches("1,250.0").count(), 6 * width, "width {width}");
+    }
+}
+
+#[test]
+fn split_table_claims_are_placed_in_the_order_the_report_draws_them() {
+    // 20 columns split into two groups of 10: the second group's cells come after the first's
+    // rows, so the footnote numbers run group by group.
+    let ids: Vec<CitationId> = (0..2).map(|_| CitationId::new()).collect();
+    let rows_of = |a: &str, b: &str| -> Vec<Value> {
+        (0..20)
+            .map(|i| match i {
+                0 => json!([claim(a, "fact", &ids[..1])]),
+                19 => json!([claim(b, "fact", &ids[1..])]),
+                _ => json!(["x"]),
+            })
+            .collect()
+    };
+    let c = content(json!([{
+        "type": "table",
+        "header": [],
+        "rows": [rows_of("alpha", "beta"), rows_of("gamma", "delta")],
+    }]));
+    let sources = [row(ids[0], "first"), row(ids[1], "second")];
+    let rendered = render(&c, &sources);
+    let texts: Vec<&str> = rendered.claims.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(texts, ["alpha", "beta", "gamma", "delta"]);
+    assert_eq!(
+        rendered
+            .claims
+            .iter()
+            .map(|c| c.ordinal)
+            .collect::<Vec<_>>(),
+        [1, 2, 3, 4]
+    );
+    // Drawn group by group: alpha[1], gamma[2], then beta[3], delta[4].
+    let all = key(&lines_of(&pdf_text(&rendered.bytes)).join(" "));
+    for want in ["alpha[1]", "gamma[2]", "beta[3]", "delta[4]"] {
+        assert!(all.contains(want), "{want} in {all}");
+    }
+}
+
+// ---- Memory ----
+
+#[test]
+#[cfg(target_os = "linux")]
+fn typst_memory_stays_flat_over_100_renders() {
+    let printed = rss::run_child("typst_memory_child", &[]);
+    let line = printed
+        .lines()
+        .find_map(|line| line.find("typst_rss ").map(|at| &line[at..]))
+        .unwrap_or_else(|| panic!("{printed}"));
+    println!("{line}");
+    let field = |name: &str| -> u64 {
+        line.split_whitespace()
+            .find_map(|item| item.strip_prefix(name))
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let growth = field("last_kib=") - field("first_kib=");
+    assert!(growth < 50 * 1024, "{line}");
+}
+
+#[test]
+#[ignore = "run by typst_memory_stays_flat_over_100_renders in a child process"]
+fn typst_memory_child() {
+    let ids: Vec<CitationId> = (0..2).map(|_| CitationId::new()).collect();
+    let rows: Vec<CitationRow> = ids.iter().map(|id| row(*id, "s")).collect();
+    let (mut first, mut last) = (0, 0);
+    for i in 0..100usize {
+        let paragraphs: Vec<Value> = (0..12usize)
+            .map(|p| {
+                let inlines = if p.is_multiple_of(2) {
+                    vec![
+                        json!(format!(
+                            "{} {} ",
+                            thai(300, p),
+                            "Revenue grew in the period ".repeat(8)
+                        )),
+                        claim(&format!("รายได้ {} ล้านบาท", 1000 + i), "number", &ids[..1]),
+                    ]
+                } else {
+                    vec![json!(thai(300, p))]
+                };
+                para(inlines)
+            })
+            .collect();
+        let c = content(json!(paragraphs));
+        // Odd renders, and every render from the 60th, fail after layout and export (output over `max_input_bytes`): the cache
+        // is cleared on a failed render too.
+        let failing = i % 2 == 1 || i >= 60;
+        let limits = DocLimits {
+            max_input_bytes: if failing {
+                1
+            } else {
+                DocLimits::default().max_input_bytes
+            },
+            ..DocLimits::default()
+        };
+        let result = render_pdf_report(&c, &rows, &limits);
+        if failing {
+            assert_eq!(result.unwrap_err(), DocError::TooLarge("output"));
+        } else {
+            result.unwrap();
+        }
+        let peak = rss::peak_kib().unwrap();
+        if i == 0 {
+            first = peak;
+        }
+        last = peak;
+    }
+    println!("typst_rss first_kib={first} last_kib={last}");
+}
+
+// ---- Read-back of a whole Thai report ----
+
+#[sqlx::test]
+async fn thai_report_reads_back_with_ok_text_layer(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let ids: Vec<CitationId> = (0..3).map(|_| CitationId::new()).collect();
+    let rows: Vec<CitationRow> = ids.iter().map(|id| row(*id, "รายงาน 2567.pdf")).collect();
+    let mut blocks: Vec<Value> = Vec::new();
+    for i in 0..30usize {
+        if i == 7 {
+            // A 3,000-character paragraph with a 500-character claim across the reader's
+            // 1,500-character cut.
+            let long_claim = format!("ข้อเท็จจริงสำคัญ {}", thai(480, 5));
+            blocks.push(para(vec![
+                json!(thai(1_400, 2)),
+                claim(&long_claim, "fact", &ids[..2]),
+                json!(thai(1_100, 4)),
+            ]));
+        } else if i.is_multiple_of(3) {
+            blocks.push(para(vec![
+                json!(thai(300, i)),
+                claim(
+                    &format!("ผลการดำเนินงานข้อที่ {i} ระบุว่ารายได้ {} ล้านบาท", 1_000 + i),
+                    "fact",
+                    &ids[2..],
+                ),
+                json!(thai(300, i + 1)),
+            ]));
+        } else {
+            blocks.push(para(vec![json!(thai(1_000, i))]));
+        }
+    }
+    let c = content(json!(blocks));
+    let rendered = render(&c, &rows);
+    let extracted = pdf_text(&rendered.bytes);
+    assert!(
+        extracted.pages.len() >= 6,
+        "{} pages",
+        extracted.pages.len()
+    );
+    assert!(
+        extracted
+            .pages
+            .iter()
+            .all(|p| p.text_layer == TextLayer::Ok),
+        "{:?}",
+        extracted
+            .pages
+            .iter()
+            .map(|p| p.text_layer)
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        rendered
+            .claims
+            .iter()
+            .all(|c| c.location.starts_with("page:"))
+    );
+    read_back(
+        MediaType::Pdf,
+        &rendered.bytes,
+        &rendered.claims,
+        rendered.own_pdf.as_ref(),
+        &env.deps(),
+        env.tenant.workspace_id(),
+        &CancellationToken::new(),
+        tokio::time::Instant::now() + Duration::from_secs(60),
+    )
+    .await
+    .unwrap();
+}

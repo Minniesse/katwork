@@ -304,16 +304,8 @@ impl<'a> Placed<'a> {
 
 /// The PDF pages of one extraction as read-back sees them: `render_pdf_report` places each
 /// claim with them, and `read_back` checks a `page:` location with the same rule.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by render_pdf_report in the next commit")
-)]
 pub(crate) struct PdfPages<'a>(Placed<'a>);
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by render_pdf_report in the next commit")
-)]
 impl<'a> PdfPages<'a> {
     pub(crate) fn new(extracted: &'a Extracted, own_render: bool) -> Result<Self, DocError> {
         Placed::new(extracted, own_render).map(PdfPages)
