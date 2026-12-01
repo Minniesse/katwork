@@ -3,3 +3,9 @@
 # features and web_features follow --no-default-features ("-" for none); thai_gate is <package>::<test> or "-".
 # Rows are added with each fork's merged commit. The KatWork build also sets FIGCRAFT_DEFAULT_SERVER to empty
 # for FigCraft (no default sharing server; the collab gate is off, so nothing reads it).
+gridcraft https://github.com/Minniesse/gridcraft 9c5df5a1d271b47a3eeb22dd1f74a258622c44a0 gridcraft-cli gridcraft-cli - apps/gridcraft-web - -
+deckcraft https://github.com/Minniesse/deckcraft ff39c833e6e8b7d51be329f372e8766add75b9ea deckcraft-cli deckcraft-cli - apps/deckcraft-web - -
+cadcraft https://github.com/Minniesse/cadcraft ef80ec9e00060c7d86d2715254b2be3a5ac030b4 cadcraft-cli cadcraft-cli - apps/cadcraft-web - -
+designcraft https://github.com/Minniesse/designcraft 59d9690d636c509b001c6f1103d2fd2f55bbfb8b designcraft-cli designcraft-cli - apps/designcraft-web - -
+filmcraft https://github.com/Minniesse/filmcraft c26d62b41080ca2175d004308d8dc5ee83d11547 filmcraft-cli filmcraft-cli - apps/filmcraft-web - -
+soundcraft https://github.com/Minniesse/soundcraft af3f17af837ae9beca32eaa37a444182e7e4bc7f soundcraft-cli soundcraft-cli - apps/soundcraft-web - -
