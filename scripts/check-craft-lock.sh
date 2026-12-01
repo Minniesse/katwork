@@ -38,8 +38,7 @@ check() {
       for (k = 1; k <= m; k++) {
         last = it[k]; sub(/^.*\//, "", last)
         if (it[k] == "") fail(col " has an empty item")
-        else if (it[k] == "default") fail(col " names default, which turns every gate back on")
-        else if (last == "default") fail(col " turns every gate of a dependency back on through " it[k])
+        else if (last == "default") fail(col " names " it[k] ", which turns gates back on")
         else if (it[k] in gate) fail(col " names the KatWork gate " it[k])
         else if (last in gate) fail(col " turns the KatWork gate " last " on through " it[k])
       }
