@@ -13,6 +13,11 @@ permissions:
 jobs:
   fuzz:
     runs-on: [self-hosted, agentos]
+    env:
+      # Keep in step with fuzz/rust-toolchain.toml.
+      RUSTUP_TOOLCHAIN: nightly-2026-10-01
+      CARGO_INCREMENTAL: 0
+      CARGO_FUZZ_VERSION: 0.13.2
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -22,20 +27,25 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           clean: true
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-        with:
-          # Keep in step with fuzz/rust-toolchain.toml.
-          toolchain: nightly-2026-10-01
+      - name: Set up the job's fuzz toolchain
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          echo "CARGO_HOME=$RUNNER_TEMP/fuzz-cargo" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/fuzz-cargo/bin" >> "$GITHUB_PATH"
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
-            ~/.cargo/bin/cargo-fuzz
-            ~/.cargo/registry
+            ${{ runner.temp }}/fuzz-cargo/bin/cargo-fuzz
+            ${{ runner.temp }}/fuzz-cargo/.crates.toml
+            ${{ runner.temp }}/fuzz-cargo/.crates2.json
+            ${{ runner.temp }}/fuzz-cargo/registry
             fuzz/target
-          key: fuzz-${{ runner.os }}-${{ hashFiles('fuzz/Cargo.lock', 'fuzz/rust-toolchain.toml') }}
+          key: fuzz-local-${{ runner.os }}-${{ runner.arch }}-${{ env.CARGO_FUZZ_VERSION }}-${{ hashFiles('fuzz/Cargo.lock', 'fuzz/rust-toolchain.toml') }}-${{ matrix.target }}
       - name: Install cargo-fuzz
         working-directory: fuzz
-        run: command -v cargo-fuzz || cargo install cargo-fuzz --locked --version 0.13.2
+        run: |
+          cargo install cargo-fuzz --locked --version "=$CARGO_FUZZ_VERSION"
+          test "$(cargo fuzz --version)" = "cargo-fuzz $CARGO_FUZZ_VERSION"
       - name: Fuzz for 10 minutes
         working-directory: fuzz
         env:
