@@ -548,7 +548,7 @@ async fn verification_after_lease_loss_writes_nothing(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn lease_lost_during_the_lock_wait_fails_the_second_fence_check(pool: PgPool) {
+async fn verification_after_lease_loss_during_the_lock_wait_writes_nothing(pool: PgPool) {
     let env = Env::new(pool).await;
     let (src, version) = simple(&env).await;
     let ex = fake(&[&src]);
