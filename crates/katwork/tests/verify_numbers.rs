@@ -2315,6 +2315,30 @@ fn more_joiners_and_date_breaks() {
         &number("1,250 ค่าใช้จ่าย", q("รายได้ 1,250 ส่วนค่าใช้จ่าย")),
         (Inconclusive, "subject_not_in_source"),
     );
+    // Rows that only one break decides: `but`; the Thai space between two figures; a points
+    // word that belongs to its figure (so a range of points joins); a date's words after it.
+    assert_figure(
+        &number("1,250 cost", q("revenue 1,250 but cost unchanged")),
+        (Inconclusive, "subject_not_in_source"),
+    );
+    assert_figure(
+        &number(
+            "1,250 ล้านบาท ค่าใช้จ่าย",
+            q("รายได้ 1,250 ล้านบาท ค่าใช้จ่าย 900 ล้านบาท เพิ่มขึ้น"),
+        ),
+        (Inconclusive, "subject_not_in_source"),
+    );
+    assert_eq!(
+        status(&number("margin 2.5% pts", q("margin 2.5% pts to 3.0% pts"))),
+        (ClaimStatus::Unverified, "qualifier_mismatch")
+    );
+    assert_figure(
+        &date(
+            "1 October 2025 meeting",
+            q("seminar 1 October 2025 meeting"),
+        ),
+        OK,
+    );
 }
 
 /// Known gap: Thai has no clause mark before a date's label, so a word earlier in the same
