@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::cell::{self, CellValue};
 use super::qualifier::{self, Meaning, Qualifier};
-use super::scan::Scan;
+use super::scan::{Scan, Sides};
 use super::subject::{self, MIN_CONF, Source, Subject};
 use super::{Basis, CheckMethod, CheckOutcome, CheckVerdict, ResolvedRef};
 use crate::evidence::instruction::instruction_like;
@@ -449,6 +449,118 @@ fn at_word_start(key: &str, needle: &str) -> bool {
     })
 }
 
+/// The texts of a figure's sides and the figure itself, for the label searches.
+fn side_texts(scan: &Scan, sides: &Sides) -> Vec<String> {
+    [sides.label, sides.figure, Some(sides.own)]
+        .into_iter()
+        .flatten()
+        .map(|span| scan.text(span))
+        .collect()
+}
+
+/// The subject rule read by side: the claim's words before its figure in the source figure's
+/// label side (its figure side when it has none), its words after in the figure side (or the
+/// label side), its periods in both; a claim with no word and no period is never met. Returns
+/// the texts read, for the label searches.
+pub(super) fn by_side(
+    claim: &ClaimSide,
+    scan: &Scan,
+    sides: &Sides,
+    periods: &[Found<katwork_thai::DateValue>],
+    ctx: &Ctx,
+) -> (Result<(), subject::Miss>, Vec<String>) {
+    let miss = |code: &'static str, detail| subject::Miss {
+        verdict: CheckVerdict::Inconclusive,
+        code,
+        detail,
+    };
+    let text = |span: Option<(usize, usize)>| span.map(|s| scan.text(s));
+    let (label, figure, own) = (text(sides.label), text(sides.figure), scan.text(sides.own));
+    let texts = side_texts(scan, sides);
+    if claim.before.is_empty() && claim.after.is_empty() && periods.is_empty() {
+        return (
+            Err(miss(
+                "subject_not_in_source",
+                json!({"reason": "claim_has_no_subject"}),
+            )),
+            texts,
+        );
+    }
+    let read = |t: &str| -> Result<Source, subject::Miss> {
+        let mut source =
+            Source::read(&[(t, true)], ctx).map_err(|_| miss("text_too_long", json!({})))?;
+        source.extend(scan.headers.clone());
+        Ok(source)
+    };
+    let before_side = label
+        .clone()
+        .or_else(|| figure.clone())
+        .unwrap_or_else(|| own.clone());
+    let after_side = figure
+        .clone()
+        .or_else(|| label.clone())
+        .unwrap_or_else(|| own.clone());
+    // The periods are read in both sides, each scanned on its own (one figure and one date
+    // share a side without lowering either's confidence).
+    let sides_read: Vec<String> = [label, figure].into_iter().flatten().collect();
+    let sides_read = if sides_read.is_empty() {
+        vec![own.clone()]
+    } else {
+        sides_read
+    };
+    let both = || -> Result<Source, subject::Miss> {
+        let fields: Vec<(&str, bool)> = sides_read.iter().map(|t| (t.as_str(), true)).collect();
+        let mut source =
+            Source::read(&fields, ctx).map_err(|_| miss("text_too_long", json!({})))?;
+        source.extend(scan.headers.clone());
+        Ok(source)
+    };
+    let met = read(&before_side)
+        .and_then(|s| subject::check(&claim.before, &[], &s, false))
+        .and_then(|()| read(&after_side))
+        .and_then(|s| subject::check(&claim.after, &[], &s, false))
+        .and_then(|()| both())
+        .and_then(|s| subject::check(&[], periods, &s, false));
+    (met, texts)
+}
+
+/// Pairs of words that name the two signs of one line (`profit or loss`, `กำไร/ขาดทุน`).
+const SIGN_PAIRS: &[(&str, &str)] = &[
+    ("profit", "loss"),
+    ("profits", "losses"),
+    ("gain", "loss"),
+    ("gains", "losses"),
+    ("income", "expense"),
+    ("income", "loss"),
+    ("surplus", "deficit"),
+    ("inflow", "outflow"),
+    ("inflows", "outflows"),
+    ("receipts", "payments"),
+    ("assets", "liabilities"),
+    ("increase", "decrease"),
+    ("กำไร", "ขาดทุน"),
+    ("รายได้", "ค่าใช้จ่าย"),
+    ("เพิ่มขึ้น", "ลดลง"),
+];
+
+/// Whether a claim word is only the second alternative of a sign pair in `texts` (`profit or
+/// loss`, `profit/loss`, `profit and loss`, `กำไรหรือขาดทุน`, `surplus [deficit]`), or is found
+/// only inside round brackets (`increase (decrease)`): such a word names the line's other sign.
+fn only_alternative(words: &[subject::Term], texts: &[String], ctx: &Ctx) -> bool {
+    let claimed: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+    let paired = texts.iter().any(|text| {
+        let key = match_key(text).text;
+        SIGN_PAIRS.iter().any(|(first, second)| {
+            claimed.contains(second)
+                && !claimed.contains(first)
+                && ["/", "or", "หรือ", "and", "["]
+                    .iter()
+                    .any(|join| key.contains(&format!("{first}{join}{second}")))
+        })
+    });
+    paired || only_bracketed(words, texts, ctx)
+}
+
 /// Whether a claim word is found in `texts` only inside brackets (`increase (decrease)`,
 /// `surplus (deficit)`, `รายได้ (ค่าใช้จ่าย)`): such a word names the other sign of the line.
 fn only_bracketed(words: &[subject::Term], texts: &[String], ctx: &Ctx) -> bool {
@@ -709,6 +821,10 @@ pub(super) fn field_qualifiers(
 /// What every ref of one claim is compared with, read once per claim.
 pub(super) struct ClaimSide<'a> {
     pub subject: &'a Subject,
+    /// The claim's words before its figure (or date), read in the source figure's label side.
+    pub before: Vec<subject::Term>,
+    /// The claim's words after it, read in the source figure's figure side.
+    pub after: Vec<subject::Term>,
     /// The claim's one quantity and its index in `find_numbers` of the text.
     pub figure: Option<(usize, Qty)>,
     /// How often each negation and comparator occurs in the claim.
@@ -736,8 +852,28 @@ impl<'a> ClaimSide<'a> {
             .as_ref()
             .map(|(i, _)| belonging(&pair(&spans, numbers), *i))
             .unwrap_or_default();
+        // Where the claim's figure (or its one date) stands: words before it and after it.
+        let (from, to) = match (&figure, subject.periods.as_slice()) {
+            (Some((i, _)), _) => (numbers[*i].start as usize, numbers[*i].end as usize),
+            (None, [date]) => (date.start as usize, date.end as usize),
+            _ => (usize::MAX, usize::MAX),
+        };
+        let before = subject
+            .words
+            .iter()
+            .filter(|w| w.at < from)
+            .cloned()
+            .collect();
+        let after = subject
+            .words
+            .iter()
+            .filter(|w| w.at >= to && to != usize::MAX)
+            .cloned()
+            .collect();
         ClaimSide {
             subject,
+            before,
+            after,
             figure,
             counts,
             comparators,
@@ -787,8 +923,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
     let header_reversed = flips && loss_then_gain(&headers);
     let quote_label = flips && gain_then_loss(scan.exact);
     let mut looked = 0;
-    let mut label_of: std::collections::HashMap<Vec<(usize, usize)>, bool> =
-        std::collections::HashMap::new();
+    let mut label_of: std::collections::HashMap<Sides, bool> = std::collections::HashMap::new();
     let mut labelled = |s: &Qty| {
         if !flips || header_reversed || s.effective.abs() != mine.effective.abs() {
             return false;
@@ -803,11 +938,11 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
         if looked > MAX_EQUAL_TRIED {
             return false;
         }
-        let Some((spans, _)) = scan.part(i) else {
+        let Some(sides) = scan.part(i) else {
             return false;
         };
-        *label_of.entry(spans).or_insert_with_key(|spans| {
-            let texts: Vec<String> = spans.iter().map(|span| scan.text(*span)).collect();
+        *label_of.entry(sides).or_insert_with_key(|sides| {
+            let texts = side_texts(scan, sides);
             let here = texts.iter().any(|t| gain_then_loss(t));
             let reversed = texts.iter().any(|t| loss_then_gain(t));
             (header_label || here) && !reversed
@@ -828,8 +963,8 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
     // whether a range, product or alternative joins it to another figure. Each distinct part is
     // read once (a joined group's figures share theirs); distinct parts cover the quote at most
     // twice, so a ref's parts are read in at most twice its quote's length.
-    let mut read_parts: std::collections::HashMap<Vec<(usize, usize)>, Result<(), subject::Miss>> =
-        std::collections::HashMap::new();
+    type Met = (Result<(), subject::Miss>, Vec<String>);
+    let mut read_parts: std::collections::HashMap<Sides, Met> = std::collections::HashMap::new();
     let mut part_met = |s: &Qty| -> (Result<(), subject::Miss>, bool, Vec<String>) {
         let miss = |code: &'static str, detail| subject::Miss {
             verdict: CheckVerdict::Inconclusive,
@@ -857,21 +992,13 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                 false,
                 vec![],
             ),
-            Some(Some((spans, joined))) => {
-                let mut texts: Vec<String> = Vec::new();
-                if let Some(met) = read_parts.get(&spans) {
-                    return (met.clone(), joined, texts);
-                }
-                texts = spans.iter().map(|span| scan.text(*span)).collect();
-                let met = texts.iter().try_for_each(|text| {
-                    let mut own = Source::read(&[(text.as_str(), true)], ctx)
-                        .map_err(|_| miss("text_too_long", json!({})))?;
-                    own.extend(scan.headers.clone());
-                    subject::check(&claim.subject.words, &claim.subject.periods, &own, true)
-                });
-                read_parts.insert(spans, met.clone());
+            Some(Some(sides)) => {
+                let (met, mut texts) = read_parts
+                    .entry(sides)
+                    .or_insert_with(|| by_side(claim, scan, &sides, &claim.subject.periods, ctx))
+                    .clone();
                 texts.push(headers.clone());
-                (met, joined, texts)
+                (met, sides.joined, texts)
             }
         }
     };
@@ -923,7 +1050,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
             if met.is_ok()
                 && !s.flipped
                 && s.effective.is_sign_positive()
-                && only_bracketed(&claim.subject.words, &texts, ctx)
+                && only_alternative(&claim.subject.words, &texts, ctx)
             {
                 return vec![stopped(
                     (

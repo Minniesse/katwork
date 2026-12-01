@@ -109,6 +109,11 @@ pub(super) const MIN_CONF: f32 = 0.8;
 pub struct Term {
     pub text: String,
     pub alone: bool,
+    /// Where the word starts in the text it was read from, in code points.
+    pub at: usize,
+    /// For a small `a` kept as a word, the words on each side of it: it is found where the
+    /// source holds the same three words, or a capital `A` standing alone.
+    pub around: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -158,7 +163,13 @@ pub fn terms(claim_text: &str, ctx: &Ctx) -> Result<Subject, TooLong> {
         .iter()
         .enumerate()
         .filter(|(i, t)| !STOP_WORDS.contains(&t.text.as_str()) || (t.text == "a" && between(*i)))
-        .map(|(_, t)| t.clone())
+        .map(|(i, t)| {
+            let mut t = t.clone();
+            if t.text == "a" {
+                t.around = Some((all[i - 1].text.clone(), all[i + 1].text.clone()));
+            }
+            t
+        })
         .collect();
     Ok(Subject { words, periods })
 }
@@ -253,6 +264,7 @@ pub(super) fn runs(text: &str) -> Vec<Term> {
         let gap = |at: Option<&char>| at.is_none_or(|c| class(*c) == Class::Gap);
         let alone = gap(start.checked_sub(1).and_then(|p| chars.get(p))) && gap(chars.get(i));
         let mut text: String = chars[start..i].iter().collect();
+        let at = normalized.source_range(start, i).start as usize;
         if text == "a" {
             let range = normalized.source_range(start, i);
             let written: String = original
@@ -264,7 +276,12 @@ pub(super) fn runs(text: &str) -> Vec<Term> {
                 text = "A".into();
             }
         }
-        out.push(Term { text, alone });
+        out.push(Term {
+            text,
+            alone,
+            at,
+            around: None,
+        });
     }
     out
 }
@@ -317,6 +334,8 @@ pub(super) type Scanned<'a> = (&'a [Found<Number>], &'a [Found<DateValue>]);
 #[derive(Clone, Default)]
 pub(super) struct Source {
     latin: HashSet<String>,
+    /// Each small `a` between two words, with them (`approved a budget`).
+    a_between: HashSet<(String, String)>,
     thai: HashSet<String>,
     key: String,
     /// Each date with whether it may contradict (see [`fields`]).
@@ -363,15 +382,21 @@ impl Source {
         let joined = cut_fields.join(" | ");
         let mut latin = HashSet::new();
         let mut thai = HashSet::new();
-        for t in runs(&joined) {
+        let mut a_between = HashSet::new();
+        let all = runs(&joined);
+        for (i, t) in all.iter().enumerate() {
+            if t.text == "a" && i > 0 && i + 1 < all.len() {
+                a_between.insert((all[i - 1].text.clone(), all[i + 1].text.clone()));
+            }
             if t.text.starts_with(is_thai) {
-                thai.insert(t.text);
+                thai.insert(t.text.clone());
             } else {
-                latin.insert(t.text);
+                latin.insert(t.text.clone());
             }
         }
         Ok(Source {
             latin,
+            a_between,
             thai,
             key: match_key(&joined).text,
             dates,
@@ -381,6 +406,7 @@ impl Source {
     /// The source joined with another (a derived claim reads the union of its operands).
     pub fn extend(&mut self, other: Source) {
         self.latin.extend(other.latin);
+        self.a_between.extend(other.a_between);
         self.thai.extend(other.thai);
         self.key.push('|');
         self.key.push_str(&other.key);
@@ -394,7 +420,11 @@ impl Source {
         if term.text == "a" {
             // A small `a` kept as an entity letter matches only a capital `A` standing alone: a
             // source's article is not it.
-            return self.latin.contains("A");
+            return self.latin.contains("A")
+                || term
+                    .around
+                    .as_ref()
+                    .is_some_and(|around| self.a_between.contains(around));
         }
         if !term.text.starts_with(is_thai) {
             return self.latin.contains(&term.text);

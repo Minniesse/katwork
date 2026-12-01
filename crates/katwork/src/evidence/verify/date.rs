@@ -80,14 +80,37 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                     .collect();
                 for d in scan.dates.iter().filter(|d| same(d)) {
                     let (from, to) = (d.start as usize, d.end as usize);
-                    let Some(clause) = scan.clause_at(from, to - from) else {
+                    let Some(sides) = scan.date_sides(from, to - from) else {
                         continue;
                     };
-                    let mut fields = vec![(clause.as_str(), true)];
-                    fields.extend(lent.iter().copied());
-                    if let Ok(own) = Source::read(&fields, ctx) {
-                        result = subject::check(&subject.words, &[], &own, true);
-                    }
+                    // By side, as a figure is read: the claim's words before its date in the
+                    // date's label side, its words after in its date side.
+                    let text = |span: Option<(usize, usize)>| span.map(|s| scan.text(s));
+                    let (label, after) = (text(sides.label), text(sides.figure));
+                    let own = scan.text(sides.own);
+                    let before_side = label
+                        .clone()
+                        .or_else(|| after.clone())
+                        .unwrap_or_else(|| own.clone());
+                    let after_side = after.or(label).unwrap_or(own);
+                    let read = |t: &str| {
+                        let mut fields = vec![(t, true)];
+                        fields.extend(lent.iter().copied());
+                        Source::read(&fields, ctx)
+                    };
+                    result = if claim.before.is_empty() && claim.after.is_empty() {
+                        Err(Miss {
+                            verdict: CheckVerdict::Inconclusive,
+                            code: "subject_not_in_source",
+                            detail: json!({"reason": "claim_has_no_subject"}),
+                        })
+                    } else {
+                        match (read(&before_side), read(&after_side)) {
+                            (Ok(b), Ok(a)) => subject::check(&claim.before, &[], &b, false)
+                                .and_then(|()| subject::check(&claim.after, &[], &a, false)),
+                            _ => continue,
+                        }
+                    };
                     if result.is_ok() {
                         break;
                     }

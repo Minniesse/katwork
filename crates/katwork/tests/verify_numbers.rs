@@ -1797,8 +1797,9 @@ fn the_figure_part_is_read_from_the_block() {
         ),
         ("cost 1,300", "10% revenue 1,300 cost 1,250"),
         ("cost 1,250", "revenue 1,250, cost unchanged"),
-        // Words on both sides of every figure: both readings must hold.
-        ("revenue 1,300", "revenue 1,300 cost 1,250 profit"),
+        // Words on both sides of the figures: the claim's words before its figure are read in
+        // the source figure's label side.
+        ("cost 1,300", "revenue 1,300 cost 1,250 profit"),
     ] {
         assert_figure(&number(text, q(source)), miss);
     }
@@ -2019,14 +2020,14 @@ fn more_joiners_hold_both_figures() {
     ] {
         assert_eq!(status(&number(text, q(source))), held, "{text} / {source}");
     }
-    // The reviewer's probe with `and` in the label: `and` now ends a clause, so the label's
-    // first half is cut off and the subject is not met.
+    // The reviewer's probe with `and` in the label: `and` ends a clause only between two
+    // figures, so the label is whole and its bracketed alternative is caught.
     assert_figure(
         &number(
             "decrease in cash 1,250",
             q("net increase (decrease) in cash and cash equivalents 1,250"),
         ),
-        (Inconclusive, "subject_not_in_source"),
+        (Inconclusive, "sign_differs"),
     );
 }
 
@@ -2185,6 +2186,429 @@ fn fix_round_3_edges() {
 #[test]
 fn known_gaps_compound_subject() {
     assert_figure(&number("cost 1,250", q("cost-center 1,250")), OK);
+}
+
+// ---------------------------------------------------------------- change 4
+
+/// Ordinary true report sentences, each quoted against itself, must pass (founder decision:
+/// compare the claim's words by side). The two with a bare year read the year as a second
+/// quantity: pinned known gaps.
+#[test]
+fn ordinary_true_sentences_pass_against_themselves() {
+    let sentences = [
+        "the company employed 350 staff",
+        "the plant produced 1,250 tonnes",
+        "operating expenses of 1,250 million baht were reported",
+        "dividend of 0.75 baht per share",
+        "บริษัทมีพนักงาน 350 คน",
+        "รายได้จากการขาย 1,250 ล้านบาท เพิ่มขึ้นจากปีก่อน",
+        "งบประมาณ 1,250 ล้านบาท ได้รับอนุมัติ",
+        "เงินปันผล 0.75 บาทต่อหุ้น",
+        "selling and administrative expenses 1,250",
+        "research and development spending 1,250",
+        "property, plant and equipment 1,250",
+        "ค่าใช้จ่ายในการขายและบริหาร 1,250 ล้านบาท",
+        "เงินสดและรายการเทียบเท่าเงินสด 1,250 ล้านบาท",
+        "ที่ดิน อาคารและอุปกรณ์ 1,250 ล้านบาท",
+        "revenue of a unit 1,250",
+        "the board approved a budget of 1,250 million baht",
+        "revenue 1,250",
+        "total revenue was 1,250 million baht",
+        "net profit for the year 1,250 million baht",
+        "cost of sales rose to 1,250",
+        "cash and cash equivalents 1,250",
+        "earnings per share 2.50 baht",
+        "gross margin 32.5%",
+        "Entity B revenue 1,250 baht",
+        "รายได้รวม 1,250 ล้านบาท",
+        "กำไรสุทธิ 1,250 ล้านบาท",
+        "ต้นทุนขาย 1,250 ล้านบาท",
+        "อัตรากำไรขั้นต้นร้อยละ 32.5",
+        "ฝ่าย ข งบประมาณ 1,250 ล้านบาท",
+        "ยอดขายปี 2567 1,250 ล้านบาท",
+    ];
+    for text in sentences {
+        let c = number(text, q(text));
+        assert_eq!(status(&c), (ClaimStatus::Passed, "checked"), "{text}");
+    }
+    // Known gaps: a bare year after the figure is a second quantity.
+    for text in [
+        "revenue was 1,250 in 2024",
+        "revenue increased to 1,250 million baht in 2567",
+    ] {
+        assert_eq!(
+            status(&number(text, q(text))),
+            (ClaimStatus::Unverified, "claim_number_ambiguous"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn an_alternative_of_a_label_pair_is_not_the_figure() {
+    let held = (Inconclusive, "sign_differs");
+    for (text, source) in [
+        ("loss 1,250", "profit or loss 1,250"),
+        ("loss 1,250", "profit/loss 1,250"),
+        ("loss 1,250", "statement of profit or loss 1,250"),
+        ("loss 1,250", "profit and loss 1,250"),
+        ("ขาดทุน 1,250", "กำไร/ขาดทุน 1,250"),
+        ("ขาดทุน 1,250", "กำไร/ขาดทุน สุทธิ 1,250"),
+        ("ขาดทุน 1,250", "กำไรหรือขาดทุน 1,250"),
+        ("deficit 1,250", "surplus/deficit 1,250"),
+        ("deficit 1,250", "surplus [deficit] 1,250"),
+        ("outflow 1,250", "net inflow / outflow 1,250"),
+    ] {
+        let c = number(text, q(source));
+        assert_figure(&c, held);
+        assert_eq!(
+            status(&c),
+            (ClaimStatus::Unverified, "sign_differs"),
+            "{text} / {source}"
+        );
+    }
+    // The first alternative is the figure's own.
+    assert_figure(&number("profit 1,250", q("profit or loss 1,250")), OK);
+}
+
+#[test]
+fn more_joiners_and_date_breaks() {
+    let held = (ClaimStatus::Unverified, "qualifier_mismatch");
+    for (text, source) in [
+        ("รายได้ 1,250", "รายได้ 1,250 บวก 1,300"),
+        ("รายได้ 1,250", "รายได้ 1,250 ลบ 300"),
+        ("รายได้ 1,250", "รายได้ 1,250 หาร 2"),
+        ("revenue 1,250", "revenue 1,250 multiplied by 2"),
+        ("revenue 1,250", "revenue 1,250 divided by 2"),
+        ("revenue 1,250", "revenue 1,250 by 2"),
+    ] {
+        assert_eq!(status(&number(text, q(source))), held, "{text} / {source}");
+    }
+    assert_figure(
+        &date(
+            "seminar 1 October 2025",
+            q("seminar: meeting 1 October 2025"),
+        ),
+        (Inconclusive, "subject_not_in_source"),
+    );
+    assert_figure(
+        &date(
+            "meeting 1 October 2025",
+            q("seminar: meeting 1 October 2025"),
+        ),
+        OK,
+    );
+    // A claim's words after its figure are read after the source figure.
+    for source in [
+        "revenue 1,250: cost flat",
+        "revenue 1,250 (cost flat)",
+        "revenue 1,250 [cost flat]",
+        "revenue 1,250 - cost flat",
+        "revenue 1,250 – cost flat",
+    ] {
+        assert_figure(
+            &number("1,250 cost", q(source)),
+            (Inconclusive, "subject_not_in_source"),
+        );
+    }
+    assert_figure(
+        &number("1,250 ค่าใช้จ่าย", q("รายได้ 1,250 ส่วนค่าใช้จ่าย")),
+        (Inconclusive, "subject_not_in_source"),
+    );
+}
+
+/// Known gap: Thai has no clause mark before a date's label, so a word earlier in the same
+/// spaced run of Thai (`สัมมนาเลื่อน`) is in the date's label reading. Pinned so a fix shows.
+#[test]
+fn known_gaps_thai_date_label() {
+    assert_figure(
+        &date("สัมมนา 1 ต.ค. 2568", q("สัมมนาเลื่อน ประชุม 1 ต.ค. 2568")),
+        OK,
+    );
+}
+
+/// Every false pass the reviews of this PR found (all rounds): none may pass.
+#[test]
+fn reviewers_false_passes_never_pass() {
+    let cells: Vec<(&str, ResolvedRef)> = vec![
+        (
+            "อนุมัติงบประมาณ 1,250 ล้านบาท",
+            cell(with_header_unit(
+                row(number_cell("1250"), "ไม่อนุมัติงบประมาณ"),
+                "ล้านบาท",
+            )),
+        ),
+        (
+            "approved budget 1,250",
+            cell(row(number_cell("1250"), "budget not approved")),
+        ),
+        (
+            "budget 1,250",
+            cell(row(number_cell("1250"), "budget at most")),
+        ),
+        (
+            "budget 1,250",
+            cell(col(row(number_cell("1250"), "budget"), "at least")),
+        ),
+        (
+            "งบประมาณ 1,250 ล้านบาท",
+            cell(with_header_unit(
+                row(number_cell("1250"), "งบประมาณไม่เกิน"),
+                "ล้านบาท",
+            )),
+        ),
+        (
+            "ขาดทุน 1,250 ล้านบาท",
+            cell(with_header_unit(
+                row(number_cell("1250"), "กำไร (ขาดทุน)"),
+                "ล้านบาท",
+            )),
+        ),
+        (
+            "ขาดทุน 1,250",
+            cell(row(number_cell("-1250"), "(กำไร) ขาดทุน")),
+        ),
+        (
+            "ขาดทุน 1,250",
+            cell(col(
+                row(number_cell("-1250"), "ขาดทุน (กำไร) จากอัตราแลกเปลี่ยน"),
+                "กำไร (ขาดทุน) สุทธิ",
+            )),
+        ),
+        (
+            "revenue 1,250",
+            with_unit_context(cell(row(number_cell("1250"), "revenue")), "in thousands"),
+        ),
+    ];
+    let quotes: Vec<(&str, &str)> = vec![
+        ("net loss 1,250", "net profit (loss) 1,250"),
+        ("net loss 1,250", "net profit/(loss) 1,250"),
+        ("ขาดทุน 1,250 ล้านบาท", "กำไร (ขาดทุน) 1,250 ล้านบาท"),
+        ("ขาดทุน 1,250", "กำไร(ขาดทุน)สุทธิ 1,250"),
+        ("revenue 1,250", "revenue 1,300 cost 1,250"),
+        (
+            "รายได้ 1,250 ล้านบาท",
+            "รายได้ 1,300 ล้านบาท ค่าใช้จ่าย 1,250 ล้านบาท",
+        ),
+        ("revenue 1,300", "revenue 1,250 to 1,300"),
+        ("revenue 1,300", "revenue 1,250–1,300"),
+        ("revenue 1,250", "revenue 1,000-1,250"),
+        ("รายได้ 1,300 ล้านบาท", "รายได้ 1,250 ถึง 1,300 ล้านบาท"),
+        ("revenue 1,250", "revenue 1,250 x 2"),
+        ("Entity A revenue 1,250 baht", "Entity B revenue 1,250 baht"),
+        ("Plan A budget 1,250", "Plan B budget 1,250"),
+        ("margin up 2.5%", "margin up 2.5% points"),
+        ("อัตรากำไร เพิ่มขึ้นร้อยละ 2.5", "อัตรากำไร เพิ่มขึ้นร้อยละ 2.5 จุด"),
+        ("revenue 1,250", "cost 1,250 revenue 900"),
+        ("รายได้ 2 พันล้านบาท", "รายได้ 1,500 ล้านบาท"),
+        ("revenue 1 billion", "revenue 1,499 million"),
+        (
+            "ขาดทุน จากการจำหน่ายสินทรัพย์ 1,250",
+            "ขาดทุน (กำไร) จากการจำหน่ายสินทรัพย์ (1,250)",
+        ),
+        ("net loss 1,250", "net loss (income) (1,250)"),
+        (
+            "loss on disposal of assets 1,250",
+            "loss (gain) on disposal of assets (1,250)",
+        ),
+        ("loss 1,250", "gain on sale 300, loss (1,250)"),
+        ("cost 1,300", "1. revenue 1,300 cost 1,250"),
+        ("cost 1,300", "(1) revenue 1,300 cost 1,250"),
+        ("cost 1,300", "1) revenue 1,300 cost 1,250"),
+        ("cost 1,300", "2) revenue 1,300 cost 1,250"),
+        (
+            "ค่าใช้จ่าย 1,300 ล้านบาท",
+            "1. รายได้ 1,300 ล้านบาท ค่าใช้จ่าย 1,250 ล้านบาท",
+        ),
+        (
+            "ค่าใช้จ่าย 1,300 ล้านบาท",
+            "๑. รายได้ 1,300 ล้านบาท ค่าใช้จ่าย 1,250 ล้านบาท",
+        ),
+        ("cost 1,300", "10% revenue 1,300 cost 1,250"),
+        ("cost 1,250", "revenue 1,250, cost unchanged"),
+        ("margin up 2.5%", "margin up 2.5% pts"),
+        ("margin up 2.5%", "margin up 2.5 %pts"),
+        ("margin up 2.5%", "margin up 2.5%-pts"),
+        ("revenue 1,250", "revenue 1,250 or 1,300"),
+        ("revenue 1,250", "revenue either 1,250 or 1,300"),
+        ("revenue 1,250", "revenue 1,250 through 1,300"),
+        ("revenue 1,250", "revenue 1,250 until 1,300"),
+        ("รายได้ 1,250", "รายได้ 1,250 หรือ 1,300"),
+        ("รายได้ 1,250", "รายได้ 1,250 จนถึง 1,300"),
+        ("plan a budget 1,250", "Plan B budget 1,250"),
+        ("ค่าใช้จ่าย 1,250 ล้านบาท", "รายได้ 1,250 ล้านบาท ค่าใช้จ่ายคงที่"),
+        ("ค่าใช้จ่าย 1,250", "รายได้ 1,250 ส่วนค่าใช้จ่ายคงที่"),
+        ("costs 1,250", "revenue 1,250 and costs unchanged"),
+        ("cost 1,250", "revenue 1,250 but cost unchanged"),
+        ("cost 1,250", "revenue 1,250: cost flat"),
+        ("cost 1,250", "revenue 1,250 - cost flat"),
+        ("cost 1,250", "revenue 1,250 (cost flat)"),
+        ("รายได้ 1,250", "รายได้ระหว่าง 1,250 และ 1,300"),
+        ("plan a budget 1,250", "Plan B has a budget of 1,250"),
+        (
+            "Entity a revenue 1,250",
+            "Entity B reported a revenue of 1,250",
+        ),
+        ("revenue 1,250", "revenue 1,250 times 2"),
+        ("revenue 1,250", "revenue 1,250 plus or minus 10"),
+        ("revenue 1,250", "revenue 1,250 till 1,300"),
+        ("revenue 1,250", "revenue 1,250 and/or 1,300"),
+        ("รายได้ 1,250", "รายได้ 1,250 คูณ 2"),
+        (
+            "decrease in cash 1,250",
+            "increase (decrease) in cash 1,250",
+        ),
+        ("deficit 1,250", "surplus (deficit) 1,250"),
+        ("expense 1,250", "income (expense) 1,250"),
+        ("payments 1,250", "receipts (payments) 1,250"),
+        ("outflow 1,250", "net cash inflow (outflow) 1,250"),
+        ("liabilities 1,250", "assets (liabilities) 1,250"),
+        ("ค่าใช้จ่าย 1,250", "รายได้ (ค่าใช้จ่าย) 1,250"),
+        ("เงินสด ลดลง 1,250", "เงินสด เพิ่มขึ้น (ลดลง) 1,250"),
+        ("loss 1,250", "gain on sale (loss) 1,250"),
+        ("loss 1,250", "regain (loss) (1,250)"),
+        ("ratio 3", "ratio 3:2"),
+        ("ratio 3", "ratio 3 : 1"),
+        ("score 3", "score 3:2"),
+        ("odds 1", "odds 1:3"),
+        ("revenue 1,250", "revenue 1,250 : 1,300"),
+        ("revenue 1,250", "revenue 1,250 ÷ 2"),
+        ("revenue 1,250", "revenue 1,250 / 2"),
+        ("revenue 1,250", "revenue 1,250 minus 1,300"),
+        ("revenue 1,250", "revenue 1,250 less 1,300"),
+        ("revenue 1,250", "revenue 1,250 plus 1,300"),
+        ("revenue 1,250", "revenue 1,250 = 1,300"),
+        ("revenue 1,250", "revenue 1,250 & 1,300"),
+        ("loss 1,250", "profit or loss 1,250"),
+        ("loss 1,250", "profit/loss 1,250"),
+        ("loss 1,250", "statement of profit or loss 1,250"),
+        ("loss 1,250", "profit and loss 1,250"),
+        ("ขาดทุน 1,250", "กำไร/ขาดทุน 1,250"),
+        ("ขาดทุน 1,250", "กำไร/ขาดทุน สุทธิ 1,250"),
+        ("ขาดทุน 1,250", "กำไรหรือขาดทุน 1,250"),
+        ("deficit 1,250", "surplus/deficit 1,250"),
+        ("deficit 1,250", "surplus [deficit] 1,250"),
+        ("outflow 1,250", "net inflow / outflow 1,250"),
+        ("รายได้ 1,250", "รายได้ 1,250 บวก 1,300"),
+        ("รายได้ 1,250", "รายได้ 1,250 ลบ 300"),
+        ("รายได้ 1,250", "รายได้ 1,250 หาร 2"),
+        ("revenue 1,250", "revenue 1,250 multiplied by 2"),
+        ("revenue 1,250", "revenue 1,250 divided by 2"),
+        ("revenue 1,250", "revenue 1,250 by 2"),
+    ];
+    let mut claims: Vec<(String, ClaimInput)> = cells
+        .into_iter()
+        .map(|(text, r)| (text.to_owned(), number(text, r)))
+        .collect();
+    claims.extend(
+        quotes
+            .into_iter()
+            .map(|(text, source)| (format!("{text} / {source}"), number(text, q(source)))),
+    );
+    // Writer-cut quotes and dates.
+    for (text, quote, block) in [
+        ("cost 1,300", "1,300 cost 1,250", "revenue 1,300 cost 1,250"),
+        ("cost 1,300", "1,300 cost", "revenue 1,300 cost 1,250"),
+        ("cost 1,250", "1,250 cost", "revenue 1,250 cost; other 5"),
+    ] {
+        claims.push((
+            format!("{text} / {quote}"),
+            number(text, in_block(quote, block)),
+        ));
+    }
+    claims.push((
+        "seminar date".into(),
+        date(
+            "seminar 1 October 2025",
+            q("seminar moved; meeting 1 October 2025"),
+        ),
+    ));
+    claims.push((
+        "seminar colon".into(),
+        date(
+            "seminar 1 October 2025",
+            q("seminar: meeting 1 October 2025"),
+        ),
+    ));
+    let mut header = facts(CellKind::Text, Some("ประชุม 1 ต.ค. 2568"));
+    header.row_header = Some("สัมมนา 5 ต.ค. 2568".into());
+    claims.push((
+        "header date".into(),
+        date("สัมมนา 1 ต.ค. 2568", cell(header)),
+    ));
+    // Derived claims.
+    let change = |text: &str, op, a: &str, b: &str| derived(text, op, vec![q(a), q(b)]);
+    for (label, c) in [
+        (
+            "sum period",
+            derived(
+                "รายได้ปี 2567 รวม 30",
+                DeriveOp::Sum,
+                vec![q("รายได้ปี 2566 10"), q("รายได้ปี 2567 20")],
+            ),
+        ),
+        (
+            "sum entity",
+            derived(
+                "Entity B total 30",
+                DeriveOp::Sum,
+                vec![q("Entity A travel 10"), q("Entity B food 20")],
+            ),
+        ),
+        (
+            "change entity",
+            change(
+                "Entity B revenue change 50%",
+                DeriveOp::PercentChange,
+                "Entity A revenue 10",
+                "Entity B revenue 15",
+            ),
+        ),
+        (
+            "negative base",
+            change(
+                "net profit decreased 50%",
+                DeriveOp::PercentChange,
+                "net profit -10",
+                "net profit -5",
+            ),
+        ),
+        (
+            "negative base 2",
+            change(
+                "net profit decreased 150%",
+                DeriveOp::PercentChange,
+                "net profit -10",
+                "net profit 5",
+            ),
+        ),
+        (
+            "difference direction",
+            change("sales fell 5", DeriveOp::Difference, "sales 10", "sales 15"),
+        ),
+        (
+            "share direction",
+            change(
+                "share decreased 25%",
+                DeriveOp::Share,
+                "share 25",
+                "share 100",
+            ),
+        ),
+        (
+            "sum direction",
+            change("total fell 30", DeriveOp::Sum, "travel 10", "food 20"),
+        ),
+        (
+            "ratio direction",
+            change("ratio fell 2", DeriveOp::Ratio, "sales 20", "sales 10"),
+        ),
+    ] {
+        claims.push((label.into(), c));
+    }
+    for (label, c) in claims {
+        assert_ne!(status(&c).0, ClaimStatus::Passed, "{label}");
+    }
 }
 
 // ---------------------------------------------------------------- lists
