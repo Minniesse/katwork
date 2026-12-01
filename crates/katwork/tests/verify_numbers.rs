@@ -2491,6 +2491,7 @@ fn reviewers_false_passes_never_pass() {
         ("loss 1,250", "profit | loss 1,250"),
         ("loss 1,250", "profit vs loss 1,250"),
         ("revenue and cost 1,250", "revenue unchanged and cost 1,250"),
+        ("revenue and cost 1,250", "revenue and cost and other 1,250"),
         ("revenue, cost 1,250", "revenue unchanged, cost 1,250"),
         (
             "selling and expenses 1,250",
@@ -2743,6 +2744,7 @@ fn sign_pair_joins_cover_thai_and_symbols() {
 fn a_label_crosses_a_separator_only_as_the_source_has_it() {
     for (text, source) in [
         ("revenue and cost 1,250", "revenue unchanged and cost 1,250"),
+        ("revenue and cost 1,250", "revenue and cost and other 1,250"),
         ("revenue, cost 1,250", "revenue unchanged, cost 1,250"),
         (
             "selling and expenses 1,250",
@@ -2772,6 +2774,14 @@ fn a_sign_pair_is_held_whatever_joins_it() {
             status(&number(text, q(source))),
             (ClaimStatus::Unverified, "sign_differs"),
             "{text} / {source}"
+        );
+    }
+    // A claim that names both words is the line's own.
+    for text in ["profit and loss 1,250", "กำไรและขาดทุน 1,250"] {
+        assert_eq!(
+            status(&number(text, q(text))),
+            (ClaimStatus::Passed, "checked"),
+            "{text}"
         );
     }
 }
