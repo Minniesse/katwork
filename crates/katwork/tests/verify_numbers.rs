@@ -1957,6 +1957,8 @@ fn a_one_figure_clause_is_read_like_any_other() {
         ("รายได้ 900", "1,250 รายได้ 900 ค่าใช้จ่าย"),
         ("revenue 900", "1,250 - revenue 900 - cost"),
         ("revenue 900", "1,250 (revenue) 900 (cost)"),
+        // A list marker does not make a label-first row figure-first.
+        ("cost 1,300", "(1) revenue 1,300 cost 1,250 profit"),
     ] {
         assert_figure(&number(text, q(source)), miss);
     }
@@ -1973,6 +1975,16 @@ fn a_one_figure_clause_is_read_like_any_other() {
         ("revenue 1,250", "revenue: 1,250"),
         ("ค่าใช้จ่าย 1,250 ล้านบาท", "ค่าใช้จ่าย 1,250 ล้านบาท"),
         ("รายได้ 1,250", "1,250 รายได้"),
+        // Each break after a figure gives the figure the words before it alone (without it,
+        // words on both sides would demand the figure reading too).
+        ("revenue 1,250", "revenue 1,250: cost flat"),
+        ("revenue 1,250", "revenue 1,250 (cost flat)"),
+        ("revenue 1,250", "revenue 1,250 [cost flat]"),
+        ("revenue 1,250", "revenue 1,250 - cost flat"),
+        ("revenue 1,250", "revenue 1,250 – cost flat"),
+        ("revenue 1,250", "revenue 1,250 but cost unchanged"),
+        ("รายได้ 1,250", "รายได้ 1,250 ส่วนค่าใช้จ่ายคงที่"),
+        ("รายได้ 1,250 ล้านบาท", "รายได้ 1,250 ล้านบาท ค่าใช้จ่ายคงที่"),
     ] {
         assert_figure(&number(text, q(source)), OK);
     }
@@ -2060,6 +2072,13 @@ fn a_bracketed_alternative_is_not_the_figure() {
     ] {
         assert_figure(&number("ขาดทุน 1,250", r), held);
     }
+    assert_figure(
+        &number(
+            "ขาดทุน 1,250",
+            q("กำไร(ขาดทุน)ก่อนภาษี ขาดทุน (กำไร) จากอัตราแลกเปลี่ยน (1,250)"),
+        ),
+        held,
+    );
     // The word outside the brackets is the figure's.
     assert_figure(
         &number(
