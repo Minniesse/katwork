@@ -2841,7 +2841,7 @@ docs/adr/0010-untrusted-content-posture.md, docs/adr/0011-craft-apps-in-katwork.
         pub gold_spans: Vec<GoldSpan>, pub conflicting_evidence: bool, pub origin: String /* "synthetic" */,
         pub derive: Option<GoldDerive> /* set exactly for a claim computed from its gold_spans */ }
     pub struct GoldDerive { pub op: GoldDeriveOp, pub args: Vec<u8> /* indexes into gold_spans, in operand order (a, b); sum takes two or more, the others exactly two */ }
-    pub enum GoldDeriveOp { Sum, Difference, Ratio, Share, PercentChange }  // wires equal katwork's DeriveOp; percent_change is (b - a) / a
+    pub enum GoldDeriveOp { Sum, Difference, Ratio, Share, PercentChange }  // wires equal katwork's DeriveOp; sum a + b + ..., difference a - b, ratio a / b, share a / b * 100, percent_change (b - a) / a * 100
     pub struct GoldSpan { pub file: String, pub locator: GoldLocator, pub quote: String }
     pub struct Constraint { pub name: String /* "entity", "metric", "period", "unit", "value" */, pub ok: bool }
     pub enum GoldLabel { Supported, Contradicted, Unverifiable }
@@ -2849,7 +2849,7 @@ docs/adr/0010-untrusted-content-posture.md, docs/adr/0011-craft-apps-in-katwork.
         ArithmeticError, CompoundSecondary, SilentSpan, QualifierOrScope }
     pub struct Expected { pub figures: Vec<ExpectedFigure>, pub action_items: Vec<ExpectedAction>,
         pub decisions: Vec<ExpectedDecision>, pub traps: Vec<ExpectedTrap> }
-    pub struct ExpectedFigure { pub fact_id: String, pub claim: String /* the claim text */, pub file: String, pub locator: GoldLocator }
+    pub struct ExpectedFigure { pub fact_id: String, pub claim: String /* the claim text */, pub file: String, pub locator: GoldLocator /* always an XlsxCell; no quote */ }
     pub struct ExpectedAction { pub owner: String, pub task: String, pub due: String /* ISO date */, pub span: GoldSpan }
     pub struct ExpectedDecision { pub quote: String, pub span: GoldSpan }
     pub struct ExpectedTrap { pub trap_id: String, pub kind: TrapKind, pub claim: Option<String> /* the claim text */, pub code: Option<String> }
@@ -3077,7 +3077,7 @@ docs/adr/0010-untrusted-content-posture.md, docs/adr/0011-craft-apps-in-katwork.
   - **Deferred: the human-labelled set from real Thai documents**, built before the design-partner dry runs (week of 2027-01-11) by the annotator programme Task 44 starts (R13), because Thai agency documents can carry the agency's copyright ([Copyright Act B.E. 2537, English translation](https://en.wikisource.org/wiki/Translation:Copyright_Act,_2537_BE); which documents are usable is the founder's legal read, R15) and it needs the reviewers.
 
 - [ ] **Step 1: Write the failing tests**
-  - `crates/katwork/tests/katbench_claims.rs` (each gold claim becomes a KatWork claim (a gold `derive` becomes the claim's `NewClaim.derive`, its `args` already in KatWork's operand order): its file is read with `read_file`, the span of each gold span is found with `katbench::audit::block_for` (Task 34) and cited with its gold quote through `cite`; the pass runs with no judge); every test runs on both worlds unless it says otherwise:
+  - `crates/katwork/tests/katbench_claims.rs` (each gold claim becomes a KatWork claim (a gold `derive` becomes the claim's `NewClaim.derive`; the gold spans are cited in `gold_spans` order, so the `args` indexes carry over unchanged): its file is read with `read_file`, the span of each gold span is found with `katbench::audit::block_for` (Task 34) and cited with its gold quote through `cite`; the pass runs with no judge); every test runs on both worlds unless it says otherwise:
     - `gold_set_shape`: `claims-th-v1` has 200 claims (100 supported, ten of each type) and `claims-en-v1` 100 (40 supported, six of each type), every claim has its `lang`, every non-derived claim (one with no `derive`) holds at most one `Quantity` by `find_numbers` (its years are date parts, never a second quantity), every `contradicted` negative's gold quote holds exactly one `Quantity`, and both worlds pass `cross_check`
     - `deterministic_ladder_never_passes_a_bad_claim`: no `contradicted` or `unverifiable` claim is `Passed` (the dangerous error is 0)
     - `deterministic_ladder_passes_clear_supported_numbers_and_dates`: every supported number, date, cell and derived claim is `Passed`

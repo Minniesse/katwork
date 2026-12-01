@@ -66,7 +66,7 @@
         "conflicting_evidence": { "type": "boolean" },
         "origin": { "const": "synthetic" },
         "derive": {
-          "description": "Set exactly for a claim computed from its gold_spans: args index gold_spans in operand order (a, b); sum takes two or more, every other op exactly two; percent_change is (b - a) / a. The wires equal katwork's DeriveOp.",
+          "description": "Set exactly for a claim computed from its gold_spans: args index gold_spans in operand order (a, b). sum = a + b + ... (two or more); difference = a - b; ratio = a / b; share = a / b * 100; percent_change = (b - a) / a * 100. The wires equal katwork's DeriveOp.",
           "type": "object",
           "properties": {
             "op": { "enum": ["sum", "difference", "ratio", "share", "percent_change"] },
@@ -96,7 +96,7 @@
               "fact_id": { "$ref": "urn:katbench:schema:common:v1#/$defs/id" },
               "claim": { "type": "string", "minLength": 1 },
               "file": { "$ref": "urn:katbench:schema:common:v1#/$defs/relpath" },
-              "locator": { "$ref": "urn:katbench:schema:common:v1#/$defs/locator" }
+              "locator": { "$ref": "urn:katbench:schema:common:v1#/$defs/locator", "properties": { "kind": { "const": "xlsx_cell" } }, "required": ["kind"] }
             },
             "required": ["fact_id", "claim", "file", "locator"],
             "additionalProperties": false

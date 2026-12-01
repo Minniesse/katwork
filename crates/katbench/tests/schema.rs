@@ -257,7 +257,11 @@ fn gold_sample() -> Gold {
                 fact_id: "f1".into(),
                 claim: "รายได้ 1,250.75 ล้านบาท".into(),
                 file: "files/minutes.pdf".into(),
-                locator: pdf_locator(),
+                locator: GoldLocator::XlsxCell {
+                    sheet_id: 1,
+                    row: 7,
+                    col: 2,
+                },
             }],
             action_items: vec![ExpectedAction {
                 owner: "Somchai".into(),
@@ -1695,5 +1699,22 @@ fn source_url_refuses_credentials() {
             valid("pages", &set(&page, "/source_url", json!(good))),
             "{good}"
         );
+    }
+}
+
+#[test]
+fn expected_figure_locator_is_an_xlsx_cell() {
+    let gold = to_json(&gold_sample());
+    let at = |l: Value| set(&gold, "/expected/figures/0/locator", l);
+    assert!(valid(
+        "gold",
+        &at(json!({"kind": "xlsx_cell", "sheet_id": 0, "row": 1, "col": 1}))
+    ));
+    for bad in [
+        json!({"kind": "pdf_page", "page": 1}),
+        json!({"kind": "docx_paragraph", "part": "word/document.xml", "ordinal": 1}),
+        json!({"kind": "text_paragraph", "ordinal": 1}),
+    ] {
+        assert!(!valid("gold", &at(bad.clone())), "{bad}");
     }
 }
