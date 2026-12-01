@@ -2492,6 +2492,10 @@ fn reviewers_false_passes_never_pass() {
         ("loss 1,250", "profit vs loss 1,250"),
         ("revenue and cost 1,250", "revenue unchanged and cost 1,250"),
         ("revenue and cost 1,250", "revenue and cost and other 1,250"),
+        (
+            "Sales and marketing costs 1,250 baht",
+            "Sales and marketing costs were flat and payroll was 1,250 baht.",
+        ),
         ("revenue, cost 1,250", "revenue unchanged, cost 1,250"),
         (
             "selling and expenses 1,250",
@@ -2745,6 +2749,10 @@ fn a_label_crosses_a_separator_only_as_the_source_has_it() {
     for (text, source) in [
         ("revenue and cost 1,250", "revenue unchanged and cost 1,250"),
         ("revenue and cost 1,250", "revenue and cost and other 1,250"),
+        (
+            "Sales and marketing costs 1,250 baht",
+            "Sales and marketing costs were flat and payroll was 1,250 baht.",
+        ),
         ("revenue, cost 1,250", "revenue unchanged, cost 1,250"),
         (
             "selling and expenses 1,250",

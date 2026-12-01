@@ -531,15 +531,12 @@ pub(super) fn by_side(
     // A claim that holds a weak separator reads a label across it only as the source has the
     // words: its text before the figure ends the source's label before the figure.
     let crossed = claim.before_key.as_ref().is_some_and(|key| {
-        let at = sides.own.0.min(scan.text_len());
-        let head = label
-            .as_ref()
-            .and_then(|_| sides.label)
-            .map(|(from, _)| scan.text((from, at)))
-            .unwrap_or_default();
-        !trim_signs(&match_key(&head).text).ends_with(key.as_str())
+        sides.label.is_some_and(|(from, _)| {
+            let head = scan.text((from, sides.own.0.min(scan.text_len())));
+            !trim_signs(&match_key(&head).text).ends_with(key.as_str())
+        })
     });
-    let met = if unlabelled || (crossed && label.is_some()) {
+    let met = if unlabelled || crossed {
         Err(miss(
             "subject_not_in_source",
             json!({"reason": "claim_has_no_label_for_a_labelled_figure"}),
