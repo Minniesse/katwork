@@ -108,6 +108,13 @@ pub(super) fn check(
                 json!({"arg": arg, "quantities": found.len()}),
             );
         };
+        // A unit text whose scale no reading reads leaves the operand's size open.
+        if scan.scale_unread && qty.scale == 0 {
+            return open(
+                "scale_unstated",
+                json!({"arg": arg, "reason": "unit_text_unread"}),
+            );
+        }
         // A figure with another reading (`(10)` read as 10 or -10) is not an operand to compute.
         if qty.ambiguous {
             return open("number_ambiguous", json!({"arg": arg}));

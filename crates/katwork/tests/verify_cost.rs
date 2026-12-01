@@ -193,4 +193,5 @@ fn joined_figures_200k() {
     joined_figures("x 1 x 1 ...", "x 1 ", 200_000);
     joined_figures("1 to 1 to ...", "1 to ", 200_000);
     joined_figures("1 or 1 or ...", "1 or ", 200_000);
+    joined_figures("1 x 1, 1 x 1, ...", "1 x 1, ", 200_000);
 }

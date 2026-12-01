@@ -1951,6 +1951,12 @@ fn a_one_figure_clause_is_read_like_any_other() {
         ("cost 1,250", "revenue 1,250: cost flat"),
         ("cost 1,250", "revenue 1,250 - cost flat"),
         ("cost 1,250", "revenue 1,250 (cost flat)"),
+        ("cost 1,250", "revenue 1,250 [cost flat]"),
+        ("cost 1,250", "revenue 1,250 – cost flat"),
+        // A figure-first run keeps each label with the figure before it.
+        ("รายได้ 900", "1,250 รายได้ 900 ค่าใช้จ่าย"),
+        ("revenue 900", "1,250 - revenue 900 - cost"),
+        ("revenue 900", "1,250 (revenue) 900 (cost)"),
     ] {
         assert_figure(&number(text, q(source)), miss);
     }
@@ -1966,6 +1972,7 @@ fn a_one_figure_clause_is_read_like_any_other() {
         ("revenue 1,250 baht", "revenue 1,250 baht"),
         ("revenue 1,250", "revenue: 1,250"),
         ("ค่าใช้จ่าย 1,250 ล้านบาท", "ค่าใช้จ่าย 1,250 ล้านบาท"),
+        ("รายได้ 1,250", "1,250 รายได้"),
     ] {
         assert_figure(&number(text, q(source)), OK);
     }
@@ -1993,14 +2000,20 @@ fn more_joiners_hold_both_figures() {
         ("revenue 1,250", "revenue 1,250 and/or 1,300"),
         ("revenue 1,250", "revenue 1,250 vs 1,300"),
         ("revenue 1,250", "revenue 1,250 versus 1,300"),
+        ("revenue 1,250", "revenue 1,250 vs. 1,300"),
+        ("revenue 1,250", "revenue 1,250 / 2"),
         ("รายได้ 1,250", "รายได้ 1,250 คูณ 2"),
     ] {
         assert_eq!(status(&number(text, q(source))), held, "{text} / {source}");
     }
-    // A slash between two figures reads as one code: nothing to compare, never a pass.
-    assert_eq!(
-        status(&number("revenue 1,250", q("revenue 1,250 / 2"))).0,
-        ClaimStatus::Unverified
+    // The reviewer's probe with `and` in the label: `and` now ends a clause, so the label's
+    // first half is cut off and the subject is not met.
+    assert_figure(
+        &number(
+            "decrease in cash 1,250",
+            q("net increase (decrease) in cash and cash equivalents 1,250"),
+        ),
+        (Inconclusive, "subject_not_in_source"),
     );
 }
 
@@ -2126,6 +2139,24 @@ fn fix_round_3_edges() {
             vec![q("travel 10"), q("food 20")],
         ),
         held,
+    );
+    assert_figure(
+        &derived(
+            "sales ratio fell 2",
+            DeriveOp::Ratio,
+            vec![q("sales 20"), q("sales 10")],
+        ),
+        held,
+    );
+    // An unread unit text leaves an operand's size open.
+    let thousands = || with_unit_context(cell(row(number_cell("1250"), "travel")), "in thousands");
+    assert_figure(
+        &derived(
+            "travel total 2,500",
+            DeriveOp::Sum,
+            vec![thousands(), thousands()],
+        ),
+        (Inconclusive, "scale_unstated"),
     );
 }
 

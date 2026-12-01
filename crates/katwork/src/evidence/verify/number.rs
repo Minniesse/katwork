@@ -392,9 +392,6 @@ const LOSS_WORDS: &[&str] = &["ขาดทุน", "loss", "losses", "deficit"]
 /// The equal figures of one quote tried for a part that meets the claim's subject.
 const MAX_EQUAL_TRIED: usize = 64;
 
-/// The code points of one ref's figure parts read in all.
-const MAX_PART_CODE_POINTS: usize = 400_000;
-
 /// A label in which a gain word stands directly before a bracketed loss word ("กำไร
 /// (ขาดทุน)", "profit (loss)", "profit/(loss)", "income (loss)"): on its line a bracketed
 /// figure is a loss. The reverse label ("ขาดทุน (กำไร)", "loss (gain)") shows a gain that way.
@@ -790,6 +787,8 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
     let header_reversed = flips && loss_then_gain(&headers);
     let quote_label = flips && gain_then_loss(scan.exact);
     let mut looked = 0;
+    let mut label_of: std::collections::HashMap<Vec<(usize, usize)>, bool> =
+        std::collections::HashMap::new();
     let mut labelled = |s: &Qty| {
         if !flips || header_reversed || s.effective.abs() != mine.effective.abs() {
             return false;
@@ -807,10 +806,12 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
         let Some((spans, _)) = scan.part(i) else {
             return false;
         };
-        let texts: Vec<String> = spans.iter().map(|span| scan.text(*span)).collect();
-        let here = texts.iter().any(|t| gain_then_loss(t));
-        let reversed = texts.iter().any(|t| loss_then_gain(t));
-        (header_label || here) && !reversed
+        *label_of.entry(spans).or_insert_with_key(|spans| {
+            let texts: Vec<String> = spans.iter().map(|span| scan.text(*span)).collect();
+            let here = texts.iter().any(|t| gain_then_loss(t));
+            let reversed = texts.iter().any(|t| loss_then_gain(t));
+            (header_label || here) && !reversed
+        })
     };
     let sources: Vec<Qty> = sources
         .into_iter()
@@ -825,11 +826,10 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
         .collect();
     // The subject rule over a source figure's own part (a cell's value: the whole ref), and
     // whether a range, product or alternative joins it to another figure. Each distinct part is
-    // read once (a joined group's figures share theirs), and at most MAX_PART_CODE_POINTS of a
-    // ref are read in all.
+    // read once (a joined group's figures share theirs); distinct parts cover the quote at most
+    // twice, so a ref's parts are read in at most twice its quote's length.
     let mut read_parts: std::collections::HashMap<Vec<(usize, usize)>, Result<(), subject::Miss>> =
         std::collections::HashMap::new();
-    let mut budget = MAX_PART_CODE_POINTS;
     let mut part_met = |s: &Qty| -> (Result<(), subject::Miss>, bool, Vec<String>) {
         let miss = |code: &'static str, detail| subject::Miss {
             verdict: CheckVerdict::Inconclusive,
@@ -862,18 +862,6 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                 if let Some(met) = read_parts.get(&spans) {
                     return (met.clone(), joined, texts);
                 }
-                let size: usize = spans.iter().map(|(a, b)| b - a).sum();
-                if size > budget {
-                    return (
-                        Err(miss(
-                            "number_ambiguous",
-                            json!({"reason": "too_many_equal_figures"}),
-                        )),
-                        joined,
-                        texts,
-                    );
-                }
-                budget -= size;
                 texts = spans.iter().map(|span| scan.text(*span)).collect();
                 let met = texts.iter().try_for_each(|text| {
                     let mut own = Source::read(&[(text.as_str(), true)], ctx)

@@ -278,8 +278,24 @@ impl Layout {
         layout.joined_next = (0..layout.figures.len())
             .map(|k| k + 1 < layout.figures.len() && layout.joins(k))
             .collect();
-        // Right after a figure, the separators that end its clause there.
+        // Right after a figure, the separators that end its clause there: only in a clause that
+        // opens with words ("label figure"), so a figure-first run keeps each label with the
+        // figure before it.
+        let mut general = kept.clone();
+        general.sort_unstable();
+        let general_ends: Vec<usize> = general.iter().map(|(_, e)| *e).collect();
+        let starts: Vec<usize> = layout.figures.iter().map(|f| f.start).collect();
+        let opens_with_words = |pos: usize| {
+            let i = general.partition_point(|s| s.0 < pos);
+            let clause_start = i.checked_sub(1).map_or(0, |p| general_ends[p]);
+            let first = starts.partition_point(|s| *s < clause_start);
+            let first_start = starts.get(first).copied().unwrap_or(pos).min(pos);
+            layout.has_words(clause_start, first_start)
+        };
         for f in &layout.figures {
+            if !opens_with_words(f.start) {
+                continue;
+            }
             let mut at = f.reach;
             while layout.block.get(at).is_some_and(|c| *c == ' ') {
                 at += 1;
@@ -298,12 +314,15 @@ impl Layout {
             }
         }
         // A range or product between two figures is not a clause break (`ระหว่าง 1,250 และ
-        // 1,300`).
+        // 1,300`). The joined gaps are sorted and disjoint: each separator is looked up.
         let joined: Vec<(usize, usize)> = (0..layout.figures.len())
             .filter(|k| layout.joined_next[*k])
             .map(|k| (layout.figures[k].reach, layout.figures[k + 1].start))
             .collect();
-        kept.retain(|(s, _)| !joined.iter().any(|(a, b)| (*a..*b).contains(s)));
+        kept.retain(|(s, _)| {
+            let i = joined.partition_point(|(a, _)| a <= s);
+            i == 0 || !(joined[i - 1].0..joined[i - 1].1).contains(s)
+        });
         kept.sort_unstable();
         let mut separators: Vec<(usize, usize)> = Vec::with_capacity(kept.len());
         for s in kept {
