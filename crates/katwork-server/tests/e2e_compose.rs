@@ -39,7 +39,8 @@ struct Stack {
 }
 impl Stack {
     fn new(https: bool) -> Self {
-        let project = format!("smoke-{}", Uuid::now_v7());
+        let prefix = std::env::var("COMPOSE_PROJECT_NAME").unwrap_or_else(|_| "smoke".into());
+        let project = format!("{prefix}-{}", Uuid::now_v7());
         let dir = std::env::temp_dir().join(&project);
         fs::create_dir(&dir).unwrap();
         #[cfg(unix)]

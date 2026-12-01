@@ -8,89 +8,118 @@ on:
 permissions:
   contents: read
 
+env:
+  RUSTUP_TOOLCHAIN: 1.97.1
+  CARGO_INCREMENTAL: 0
+
 jobs:
   fmt:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","agentos"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: 1.97.1
-          components: rustfmt
+          clean: true
+      - run: bash scripts/ci-rust.sh --component rustfmt
       - run: cargo fmt --check
 
   clippy:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","agentos"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: 1.97.1
-          components: clippy
+          clean: true
+      - run: bash scripts/ci-rust.sh --component clippy
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","agentos"]') || 'ubuntu-latest' }}
     timeout-minutes: 60
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_USER: katwork
-          POSTGRES_DB: katwork
-          POSTGRES_HOST_AUTH_METHOD: trust
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U katwork -d katwork"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     env:
-      DATABASE_URL: postgres://katwork@localhost:5432/katwork
+      COMPOSE_PROJECT_NAME: katwork-ci-${{ github.run_id }}-${{ github.run_attempt }}-test
+      KATWORK_IMAGE: katwork:ci-${{ github.run_id }}-${{ github.run_attempt }}-test
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: 1.97.1
+          clean: true
+      - run: bash scripts/ci-rust.sh
+      # Service containers start before steps can generate credentials.
+      - name: Start the test database
+        id: postgres
+        run: |
+          name="$COMPOSE_PROJECT_NAME-postgres"
+          POSTGRES_PASSWORD=$(openssl rand -hex 24)
+          echo "::add-mask::$POSTGRES_PASSWORD"
+          export POSTGRES_PASSWORD
+          docker run --detach --name "$name" --publish 127.0.0.1::5432 \
+            --env POSTGRES_USER=katwork --env POSTGRES_DB=katwork --env POSTGRES_PASSWORD \
+            --health-cmd 'pg_isready -h 127.0.0.1 -U katwork -d katwork' \
+            --health-interval 1s --health-timeout 5s --health-retries 30 postgres:17
+          for attempt in {1..60}; do
+            health=$(docker inspect --format '{{.State.Health.Status}}' "$name")
+            if [[ "$health" == healthy ]]; then
+              address=$(docker port "$name" 5432/tcp)
+              [[ "$address" == 127.0.0.1:* ]]
+              echo "database_url=postgres://katwork:$POSTGRES_PASSWORD@127.0.0.1:${address##*:}/katwork" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo 'Test database did not become healthy.' >&2
+          docker logs "$name"
+          exit 1
       - run: cargo test --workspace --locked
+        env:
+          DATABASE_URL: ${{ steps.postgres.outputs.database_url }}
       - run: cargo test -p katwork --locked --features smoke-fixtures --test smoke_fixtures
-      - run: scripts/init-env.sh
-      - run: docker compose config -q
-      - run: docker compose build katwork
+        env:
+          DATABASE_URL: ${{ steps.postgres.outputs.database_url }}
+      - name: Check Compose configuration and build the release image
         env:
           CARGO_FEATURES: smoke-fixtures
+        run: |
+          dir="$RUNNER_TEMP/$COMPOSE_PROJECT_NAME"
+          mkdir -p "$dir"
+          KATWORK_ENV_FILE="$dir/.env" scripts/init-env.sh
+          docker compose --env-file "$dir/.env" config -q
+          docker compose --env-file "$dir/.env" build katwork
       - name: Release target rejects smoke features even when passed directly
         run: |
-          if docker build --target release --build-arg CARGO_FEATURES=smoke-fixtures .; then
+          if docker build -t "$KATWORK_IMAGE" --target release --build-arg CARGO_FEATURES=smoke-fixtures .; then
             echo 'ERROR: the release target accepted smoke fixtures.' >&2
             exit 1
           fi
+      - name: Clean up Docker test resources
+        if: always()
+        run: bash scripts/ci-cleanup.sh
 
   msrv:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","agentos"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: 1.97.1
-      - run: cargo +1.97.1 check --workspace --locked
+          clean: true
+      - run: bash scripts/ci-rust.sh
+      - run: cargo check --workspace --locked
 
   deny:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","agentos"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          clean: true
       - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2
         with:
           command: check
 
   web:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","agentos"]') || 'ubuntu-latest' }}
     defaults:
       run:
         working-directory: web
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          clean: true
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
@@ -102,11 +131,16 @@ jobs:
       - run: npm run build
 
   fuzz-smoke:
-    runs-on: ubuntu-latest
+    env:
+      # Keep in step with fuzz/rust-toolchain.toml.
+      RUSTUP_TOOLCHAIN: nightly-2026-10-01
+      CARGO_FUZZ_VERSION: 0.13.2
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","agentos"]') || 'ubuntu-latest' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          clean: true
           fetch-depth: 0
       # The fuzz crate has its own lock file: every package it shares with the product must be at
       # a version the product's lock holds, so the parsers fuzzed are the ones the server runs.
@@ -142,29 +176,34 @@ jobs:
         run: |
           if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             echo "run=true" >> "$GITHUB_OUTPUT"
-          elif git diff --quiet "$BASE" HEAD -- crates/katwork/src/docs fuzz Cargo.lock; then
-            echo 'SKIP fuzz-smoke: crates/katwork/src/docs, fuzz and Cargo.lock are unchanged.'
+          elif git diff --quiet "$BASE" HEAD -- crates/katwork/src/docs fuzz Cargo.lock .github/workflows/ci.yml scripts/ci-rust.sh; then
+            echo 'SKIP fuzz-smoke: readers, fuzz inputs and workflow are unchanged.'
             echo "run=false" >> "$GITHUB_OUTPUT"
           else
             echo "run=true" >> "$GITHUB_OUTPUT"
           fi
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - name: Set up the job's fuzz toolchain
         if: steps.changed.outputs.run == 'true'
-        with:
-          # Keep in step with fuzz/rust-toolchain.toml.
-          toolchain: nightly-2026-10-01
+        run: |
+          bash scripts/ci-rust.sh
+          echo "CARGO_HOME=$RUNNER_TEMP/fuzz-cargo" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/fuzz-cargo/bin" >> "$GITHUB_PATH"
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         if: steps.changed.outputs.run == 'true'
         with:
           path: |
-            ~/.cargo/bin/cargo-fuzz
-            ~/.cargo/registry
+            ${{ runner.temp }}/fuzz-cargo/bin/cargo-fuzz
+            ${{ runner.temp }}/fuzz-cargo/.crates.toml
+            ${{ runner.temp }}/fuzz-cargo/.crates2.json
+            ${{ runner.temp }}/fuzz-cargo/registry
             fuzz/target
-          key: fuzz-${{ runner.os }}-${{ hashFiles('fuzz/Cargo.lock', 'fuzz/rust-toolchain.toml') }}
+          key: fuzz-local-${{ runner.os }}-${{ runner.arch }}-${{ env.CARGO_FUZZ_VERSION }}-${{ hashFiles('fuzz/Cargo.lock', 'fuzz/rust-toolchain.toml') }}-smoke
       - name: Install cargo-fuzz
         if: steps.changed.outputs.run == 'true'
         working-directory: fuzz
-        run: command -v cargo-fuzz || cargo install cargo-fuzz --locked --version 0.13.2
+        run: |
+          cargo install cargo-fuzz --locked --version "=$CARGO_FUZZ_VERSION"
+          test "$(cargo fuzz --version)" = "cargo-fuzz $CARGO_FUZZ_VERSION"
       - name: Every target has committed seeds
         if: steps.changed.outputs.run == 'true'
         run: for target in package docx text pdf xlsx; do test -n "$(ls "fuzz/corpus/$target")"; done
@@ -190,21 +229,37 @@ jobs:
           path: fuzz/artifacts
 
   e2e:
-    runs-on: ubuntu-latest
+    env:
+      COMPOSE_PROJECT_NAME: katwork-ci-${{ github.run_id }}-${{ github.run_attempt }}-e2e
+      KATWORK_IMAGE: katwork-smoke:ci-${{ github.run_id }}-${{ github.run_attempt }}-e2e
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","agentos"]') || 'ubuntu-latest' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: 1.97.1
-      - run: scripts/smoke.sh
+          clean: true
+      - run: bash scripts/ci-rust.sh
+      - name: Run Compose smoke tests
+        run: |
+          export TMPDIR="$RUNNER_TEMP/$COMPOSE_PROJECT_NAME"
+          export KATWORK_ENV_FILE="$TMPDIR/.env"
+          mkdir -p "$TMPDIR"
+          scripts/smoke.sh
+      - name: Clean up Compose smoke resources
+        if: always()
+        run: bash scripts/ci-cleanup.sh
 
   upgrade_from_previous_release:
-    runs-on: ubuntu-latest
+    env:
+      COMPOSE_PROJECT_NAME: katwork-ci-${{ github.run_id }}-${{ github.run_attempt }}-upgrade_from_previous_release
+      KATWORK_IMAGE: katwork-smoke:ci-${{ github.run_id }}-${{ github.run_attempt }}-upgrade_from_previous_release
+      KATWORK_PREVIOUS_IMAGE: katwork-previous:ci-${{ github.run_id }}-${{ github.run_attempt }}-upgrade_from_previous_release
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","agentos"]') || 'ubuntu-latest' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          clean: true
           fetch-depth: 0
       - name: Find previous release tag
         id: previous
@@ -215,25 +270,28 @@ jobs:
           else
             echo "tag=$tag" >> "$GITHUB_OUTPUT"
           fi
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-        if: steps.previous.outputs.tag != ''
-        with:
-          toolchain: 1.97.1
+      - if: steps.previous.outputs.tag != ''
+        run: bash scripts/ci-rust.sh
       - name: Build previous release image
         if: steps.previous.outputs.tag != ''
         env:
           PREVIOUS_TAG: ${{ steps.previous.outputs.tag }}
         run: |
-          mkdir "$RUNNER_TEMP/katwork-previous"
-          git archive "$PREVIOUS_TAG" | tar -x -C "$RUNNER_TEMP/katwork-previous"
-          docker build -t katwork-previous:local "$RUNNER_TEMP/katwork-previous"
+          source="$RUNNER_TEMP/$COMPOSE_PROJECT_NAME/previous"
+          mkdir -p "$source"
+          git archive "$PREVIOUS_TAG" | tar -x -C "$source"
+          docker build -t "$KATWORK_PREVIOUS_IMAGE" "$source"
       - name: Build current smoke image
         if: steps.previous.outputs.tag != ''
         run: |
-          scripts/init-env.sh
-          docker compose -f docker-compose.yml -f docker-compose.smoke.yml build katwork
+          env_file="$RUNNER_TEMP/$COMPOSE_PROJECT_NAME/.env"
+          KATWORK_ENV_FILE="$env_file" scripts/init-env.sh
+          docker compose --env-file "$env_file" -f docker-compose.yml -f docker-compose.smoke.yml build katwork
       - name: Upgrade seeded previous release through backup and migrate
         if: steps.previous.outputs.tag != ''
-        env:
-          KATWORK_PREVIOUS_IMAGE: katwork-previous:local
-        run: cargo test -p katwork-server --locked --test e2e_compose upgrade_from_previous_release -- --ignored --exact
+        run: |
+          export TMPDIR="$RUNNER_TEMP/$COMPOSE_PROJECT_NAME"
+          cargo test -p katwork-server --locked --test e2e_compose upgrade_from_previous_release -- --ignored --exact
+      - name: Clean up upgrade resources
+        if: always()
+        run: bash scripts/ci-cleanup.sh
