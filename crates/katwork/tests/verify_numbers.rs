@@ -2476,6 +2476,9 @@ fn reviewers_false_passes_never_pass() {
         ("staff 5", "5 managers and staff"),
         ("revenue 1,250", "revenue unchanged, cost 1,250"),
         ("revenue 1,250", "revenue unchanged and cost 1,250"),
+        // `and` inside another word is no separator the claim holds.
+        ("brand revenue 1,250", "brand unchanged and revenue 1,250"),
+        ("andrew revenue 1,250", "andrew unchanged and revenue 1,250"),
         ("รายได้ 1,250", "รายได้คงที่ และค่าใช้จ่าย 1,250"),
         (
             "selling expenses 1,250",
@@ -2686,6 +2689,9 @@ fn label_side_stops_at_a_separator_the_claim_lacks() {
     for (text, source) in [
         ("revenue 1,250", "revenue unchanged, cost 1,250"),
         ("revenue 1,250", "revenue unchanged and cost 1,250"),
+        // `and` inside another word is no separator the claim holds.
+        ("brand revenue 1,250", "brand unchanged and revenue 1,250"),
+        ("andrew revenue 1,250", "andrew unchanged and revenue 1,250"),
         ("รายได้ 1,250", "รายได้คงที่ และค่าใช้จ่าย 1,250"),
         (
             "selling expenses 1,250",
