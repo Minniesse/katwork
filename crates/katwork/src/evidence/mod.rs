@@ -7,6 +7,7 @@ pub mod cite;
 pub mod claim;
 pub mod codes;
 pub mod instruction;
+pub mod report;
 pub mod source_ref;
 pub mod span;
 pub mod verify;

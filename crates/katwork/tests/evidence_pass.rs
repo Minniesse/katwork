@@ -10,5 +10,7 @@ mod support;
 
 #[path = "evidence_pass/harness.rs"]
 mod harness;
+#[path = "evidence_pass/report.rs"]
+mod report;
 #[path = "evidence_pass/schema.rs"]
 mod schema;
