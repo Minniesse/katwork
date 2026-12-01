@@ -56,6 +56,9 @@ pub const CODES: &[&str] = &[
     // Fix round 1: refs past the per-claim cap, operands that match only in the other order.
     "too_many_refs",
     "operand_order",
+    // Task 12: a claim past the comparison cap; a pass that could not run.
+    "claim_cap",
+    "verification_unavailable",
 ];
 
 /// The visible flag "AI found a possible mismatch" (R4, R18). It never changes a status.
