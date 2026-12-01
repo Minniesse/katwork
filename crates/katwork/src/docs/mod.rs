@@ -21,6 +21,8 @@ pub mod pdf_visibility;
 pub mod pool;
 mod text;
 pub mod tools;
+pub mod typst_report;
+pub mod typst_world;
 pub mod watchdog;
 pub mod write_docx;
 pub mod write_xlsx;
@@ -36,6 +38,9 @@ pub use pool::DocPool;
 pub struct Rendered {
     pub bytes: Vec<u8>,
     pub claims: Vec<content::PlacedClaim>,
+    /// Set only by `typst_report::render_pdf_report`, for the bytes it exported: read-back of
+    /// such a PDF accepts Typst's `/ActualText` Thai blocks (a founder decision of 2026-12-01).
+    pub own_pdf: Option<typst_report::OwnPdf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

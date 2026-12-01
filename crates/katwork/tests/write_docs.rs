@@ -420,6 +420,7 @@ async fn uncited_figures_come_from_the_content_not_the_renderer(pool: PgPool) {
         Ok(Rendered {
             bytes: render_docx(&shown, sources)?.bytes,
             claims: full.claims,
+            own_pdf: None,
         })
     });
     let tool = WriteDocx::with_renderer(env.deps(), render);
@@ -1409,6 +1410,7 @@ async fn check_back(
         media,
         bytes,
         claims,
+        None,
         deps,
         env.tenant.workspace_id(),
         &CancellationToken::new(),
@@ -1438,6 +1440,7 @@ async fn read_back_failure_writes_nothing(pool: PgPool) {
                 Ok(Rendered {
                     bytes: render_docx(&changed, sources)?.bytes,
                     claims: full.claims,
+                    own_pdf: None,
                 })
             }),
         );
@@ -1473,6 +1476,7 @@ async fn read_back_failure_writes_nothing(pool: PgPool) {
             Ok(Rendered {
                 bytes: render_xlsx(&changed, sources)?.bytes,
                 claims: full.claims,
+                own_pdf: None,
             })
         }),
     );

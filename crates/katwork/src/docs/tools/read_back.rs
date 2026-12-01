@@ -1,6 +1,6 @@
 //! Read-back: a rendered file re-read with KatWork's own readers, and each cited claim found
 //! at the place the renderer put it (SP2a Task 9). Trust core.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use katwork_thai::match_key;
 use tokio::time::Instant;
@@ -11,7 +11,8 @@ use crate::{
     agent::{ToolDeps, ToolError},
     artifacts::{MediaType, tools::from_doc},
     docs::{
-        Block, DocError, Extracted, Locator, content::PlacedClaim, deadline, package, xml_guard,
+        Block, DocError, Extracted, Locator, TextLayer, content::PlacedClaim, deadline, package,
+        pdf::SUSPECT_ACTUAL_TEXT, typst_report::OwnPdf, xml_guard,
     },
     evidence::claim::MAX_CLAIM_CHARS,
     ids::WorkspaceId,
@@ -157,19 +158,37 @@ fn visible(block: &Block) -> bool {
         && block.cell.as_ref().is_none_or(|cell| !cell.hidden)
 }
 
+/// Whether a PDF block may hold a claim. A block of a PDF KatWork just rendered (`own_render`)
+/// may also be one whose only suspicion is Typst's `/ActualText` Thai spans, on a page whose
+/// text layer is `Ok` (a founder decision of 2026-12-01); uploaded PDFs keep `visible`.
+fn pdf_readable(block: &Block, own_render: bool, page_ok: bool) -> bool {
+    visible(block)
+        || (own_render
+            && page_ok
+            && block.hidden.is_none()
+            && block.suspect == Some(SUSPECT_ACTUAL_TEXT)
+            && block.cell.as_ref().is_none_or(|cell| !cell.hidden))
+}
+
 /// The blocks of one extraction, indexed by where a claim may be.
 #[derive(Default)]
 struct Placed<'a> {
     /// A DOCX main-part paragraph's pieces joined, and whether every piece is visible.
     paragraphs: HashMap<u32, (String, bool)>,
     cells: HashMap<(&'a str, u32, u32), (String, bool)>,
-    /// Each PDF page's visible blocks, in order.
-    pages: HashMap<u32, Vec<&'a str>>,
+    /// Each PDF page's readable blocks, in order: (ordinal, the block's pieces joined).
+    pages: HashMap<u32, Vec<(u32, String)>>,
 }
 
 impl<'a> Placed<'a> {
-    fn new(extracted: &'a Extracted) -> Result<Self, DocError> {
+    fn new(extracted: &'a Extracted, own_render: bool) -> Result<Self, DocError> {
         let mut placed = Placed::default();
+        let ok_pages: HashSet<u32> = extracted
+            .pages
+            .iter()
+            .filter(|p| p.text_layer == TextLayer::Ok)
+            .map(|p| p.page)
+            .collect();
         for (index, block) in extracted.blocks.iter().enumerate() {
             if index % 1024 == 1023 {
                 deadline::check()?;
@@ -196,13 +215,52 @@ impl<'a> Placed<'a> {
                         .entry((sheet.as_str(), *row, *col))
                         .or_insert((String::new(), true)),
                 ),
-                Locator::PdfPage { page } if seen => {
-                    placed.pages.entry(*page).or_default().push(&block.text);
+                Locator::PdfPage { page }
+                    if pdf_readable(block, own_render, ok_pages.contains(page)) =>
+                {
+                    // A block's pieces are contiguous ranges of its text: joined, they are it.
+                    let blocks = placed.pages.entry(*page).or_default();
+                    match blocks.last_mut() {
+                        Some((ordinal, text)) if *ordinal == block.ordinal => {
+                            text.push_str(&block.text);
+                        }
+                        _ => blocks.push((block.ordinal, block.text.clone())),
+                    }
                 }
                 _ => {}
             }
         }
         Ok(placed)
+    }
+
+    /// Whether `want` (already a match key) is on `page`: in one of its blocks, or breaking
+    /// across the page, from a block of this page into the next page's first block.
+    fn page_holds(&self, page: u32, want: &str) -> bool {
+        let Some(blocks) = self.pages.get(&page) else {
+            return false;
+        };
+        let next = page
+            .checked_add(1)
+            .and_then(|n| self.pages.get(&n))
+            .and_then(|b| b.first())
+            .map(|(_, text)| text);
+        // A claim that breaks across the page starts in a block of this page and ends in the
+        // next page's first block, whatever blocks (footnotes) follow it on this page.
+        blocks.iter().any(|(_, block)| {
+            let own = match_key(block).text;
+            if own.contains(want) {
+                return true;
+            }
+            let Some(next) = next else {
+                return false;
+            };
+            let joined = match_key(&format!("{block} {next}")).text;
+            let own_len = own.chars().count();
+            joined.match_indices(want).any(|(at, _)| {
+                let start = joined[..at].chars().count();
+                start < own_len && start + want.chars().count() > own_len
+            })
+        })
     }
 
     /// Whether `claim`'s text, after `match_key`, is where its location says.
@@ -236,46 +294,52 @@ impl<'a> Placed<'a> {
                 .is_some_and(|(text, seen)| *seen && match_key(text).text == want);
         }
         if let Some(page) = claim.location.strip_prefix("page:") {
-            let Ok(page) = page.parse::<u32>() else {
-                return false;
-            };
-            let Some(blocks) = self.pages.get(&page) else {
-                return false;
-            };
-            let next = page
-                .checked_add(1)
-                .and_then(|n| self.pages.get(&n))
-                .and_then(|b| b.first());
-            // A claim that breaks across the page starts in a block of this page and ends in the
-            // next page's first block, whatever blocks (footnotes) follow it on this page.
-            return blocks.iter().any(|block| {
-                let own = match_key(block).text;
-                if own.contains(&want) {
-                    return true;
-                }
-                let Some(next) = next else {
-                    return false;
-                };
-                let joined = match_key(&format!("{block} {next}")).text;
-                let own_len = own.chars().count();
-                joined.match_indices(&want).any(|(at, _)| {
-                    let start = joined[..at].chars().count();
-                    start < own_len && start + want.chars().count() > own_len
-                })
-            });
+            return page
+                .parse::<u32>()
+                .is_ok_and(|page| self.page_holds(page, &want));
         }
         false
+    }
+}
+
+/// The PDF pages of one extraction as read-back sees them: `render_pdf_report` places each
+/// claim with them, and `read_back` checks a `page:` location with the same rule.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used by render_pdf_report in the next commit")
+)]
+pub(crate) struct PdfPages<'a>(Placed<'a>);
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used by render_pdf_report in the next commit")
+)]
+impl<'a> PdfPages<'a> {
+    pub(crate) fn new(extracted: &'a Extracted, own_render: bool) -> Result<Self, DocError> {
+        Placed::new(extracted, own_render).map(PdfPages)
+    }
+
+    /// Whether `text`, after `match_key`, reads back at `page:<page>`.
+    pub(crate) fn holds(&self, page: u32, text: &str) -> bool {
+        let want = match_key(text).text;
+        !want.is_empty() && self.0.page_holds(page, &want)
     }
 }
 
 /// Re-extracts `bytes` with KatWork's own reader, in the pool and never from the extraction
 /// cache (the bytes are not committed), and checks that each cited claim's text is at its
 /// location: in its `bookmark:` (DOCX), its `cell:` (XLSX) or on its `page:` (PDF). Any claim
-/// that is not is `read_back_failed`.
+/// that is not is `read_back_failed`. A PDF that `own_pdf` vouches for, byte for byte, may hold
+/// claims in blocks whose only suspicion is `actual_text` (see `pdf_readable`).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The plan's interface, plus the witness of a founder decision of 2026-12-01"
+)]
 pub async fn read_back(
     media: MediaType,
     bytes: &[u8],
     claims: &[PlacedClaim],
+    own_pdf: Option<&OwnPdf>,
     deps: &ToolDeps,
     workspace: WorkspaceId,
     cancel: &CancellationToken,
@@ -284,6 +348,7 @@ pub async fn read_back(
     if !matches!(media, MediaType::Docx | MediaType::Xlsx | MediaType::Pdf) {
         return Err(internal());
     }
+    let own_render = media == MediaType::Pdf && own_pdf.is_some_and(|own| own.vouches_for(bytes));
     let extract = deps.extract.clone();
     let bytes = bytes.to_vec();
     let claims = claims.to_vec();
@@ -313,7 +378,7 @@ pub async fn read_back(
                     .and_modify(|m| *m = None)
                     .or_insert(Some(mark));
             }
-            let placed = Placed::new(&extracted)?;
+            let placed = Placed::new(&extracted, own_render)?;
             for (index, claim) in claims.iter().enumerate() {
                 if index % 256 == 255 {
                     deadline::check()?;
@@ -396,5 +461,202 @@ mod tests {
             &"ก".repeat(MAX_CLAIM_CHARS),
         );
         assert_eq!(docx_claim_bookmarks(fits.as_bytes()).unwrap().len(), 1);
+    }
+
+    // ---- PDF pages ----
+
+    use crate::docs::{ExtractorId, HiddenWhy, PageInfo, TextLayer};
+    use crate::evidence::claim::ClaimKind;
+
+    /// A PDF block (or one piece of one) of `page`.
+    fn pdf(
+        ordinal: u32,
+        piece: u32,
+        page: u32,
+        text: &str,
+        suspect: Option<&'static str>,
+        hidden: Option<HiddenWhy>,
+    ) -> Block {
+        Block {
+            ordinal,
+            piece,
+            text: text.to_owned(),
+            locator: Locator::PdfPage { page },
+            lines: vec![],
+            cell: None,
+            unit_context: None,
+            hidden,
+            suspect,
+        }
+    }
+
+    fn pages(layers: &[(u32, TextLayer)]) -> Vec<PageInfo> {
+        layers
+            .iter()
+            .map(|&(page, text_layer)| PageInfo {
+                page,
+                media_box: [0.0, 0.0, 595.0, 842.0],
+                crop_box: [0.0, 0.0, 595.0, 842.0],
+                text_layer,
+            })
+            .collect()
+    }
+
+    fn extraction(blocks: Vec<Block>, layers: &[(u32, TextLayer)]) -> Extracted {
+        Extracted {
+            extractor: ExtractorId::PDF,
+            blocks,
+            pages: pages(layers),
+            warnings: vec![],
+            workbook: None,
+        }
+    }
+
+    fn page_claim(page: u32, text: &str) -> PlacedClaim {
+        PlacedClaim {
+            ordinal: 1,
+            kind: ClaimKind::Fact,
+            text: text.to_owned(),
+            location: format!("page:{page}"),
+            cite: vec![],
+            derive: None,
+            cited: true,
+        }
+    }
+
+    #[test]
+    fn pdf_pieces_of_one_block_join_before_matching() {
+        let piece0 = format!("{} รายได้ 1,250 ", "ก".repeat(1400));
+        let blocks = |second: u32| {
+            vec![
+                pdf(3, 0, 1, &piece0, None, None),
+                pdf(
+                    second,
+                    if second == 3 { 1 } else { 0 },
+                    1,
+                    "ล้านบาท ต่อปี",
+                    None,
+                    None,
+                ),
+            ]
+        };
+        let joined = extraction(blocks(3), &[(1, TextLayer::Ok)]);
+        let pages = PdfPages::new(&joined, false).unwrap();
+        assert!(pages.holds(1, "รายได้ 1,250 ล้านบาท"));
+        // Separate blocks of one page never join.
+        let apart = extraction(blocks(4), &[(1, TextLayer::Ok)]);
+        let pages = PdfPages::new(&apart, false).unwrap();
+        assert!(!pages.holds(1, "รายได้ 1,250 ล้านบาท"));
+    }
+
+    #[test]
+    fn pdf_claim_ending_in_the_next_pages_first_block_still_reads_back() {
+        let extracted = extraction(
+            vec![
+                pdf(1, 0, 1, "ย่อหน้า รายได้รวม", None, None),
+                pdf(2, 0, 1, "[1]แหล่ง", None, None),
+                pdf(3, 0, 2, "1,250 ล้าน", None, None),
+                pdf(3, 1, 2, "บาท ต่อ", None, None),
+            ],
+            &[(1, TextLayer::Ok), (2, TextLayer::Ok)],
+        );
+        let pages = PdfPages::new(&extracted, false).unwrap();
+        assert!(pages.holds(1, "รายได้รวม 1,250 ล้านบาท"));
+        assert!(!pages.holds(2, "รายได้รวม 1,250 ล้านบาท"));
+    }
+
+    #[test]
+    fn own_pdf_reads_actual_text_blocks_and_nothing_else() {
+        let text = "รายได้ 1,250 ล้านบาท";
+        let holds = |own: bool,
+                     suspect: Option<&'static str>,
+                     hidden: Option<HiddenWhy>,
+                     layers: &[(u32, TextLayer)]| {
+            let extracted = extraction(vec![pdf(1, 0, 1, text, suspect, hidden)], layers);
+            PdfPages::new(&extracted, own).unwrap().holds(1, text)
+        };
+        let ok = [(1, TextLayer::Ok)];
+        assert!(holds(true, Some("actual_text"), None, &ok));
+        assert!(!holds(true, Some("glyph_width"), None, &ok));
+        assert!(!holds(true, Some("unknown_background"), None, &ok));
+        assert!(!holds(true, None, Some(HiddenWhy::OutsideCropBox), &ok));
+        assert!(!holds(
+            true,
+            Some("actual_text"),
+            Some(HiddenWhy::OutsideCropBox),
+            &ok
+        ));
+        assert!(!holds(
+            true,
+            Some("actual_text"),
+            None,
+            &[(1, TextLayer::Suspect("fffd"))]
+        ));
+        assert!(!holds(
+            true,
+            Some("actual_text"),
+            None,
+            &[(1, TextLayer::Absent)]
+        ));
+        // A page missing from the extraction.
+        assert!(!holds(true, Some("actual_text"), None, &[]));
+        // Not our own render: the old rule.
+        assert!(!holds(false, Some("actual_text"), None, &ok));
+        assert!(holds(false, None, None, &ok));
+    }
+
+    #[test]
+    fn pdf_pages_and_read_back_share_one_rule() {
+        let long = format!("{} รายได้ 1,250 ", "ก".repeat(1400));
+        let cases = [
+            extraction(
+                vec![
+                    pdf(3, 0, 1, &long, None, None),
+                    pdf(3, 1, 1, "ล้านบาท ต่อปี", None, None),
+                ],
+                &[(1, TextLayer::Ok)],
+            ),
+            extraction(
+                vec![
+                    pdf(1, 0, 1, "ย่อหน้า รายได้รวม", None, None),
+                    pdf(2, 0, 1, "[1]แหล่ง", None, None),
+                    pdf(3, 0, 2, "1,250 ล้าน", None, None),
+                    pdf(3, 1, 2, "บาท ต่อ", None, None),
+                ],
+                &[(1, TextLayer::Ok), (2, TextLayer::Ok)],
+            ),
+            extraction(
+                vec![pdf(
+                    1,
+                    0,
+                    1,
+                    "รายได้ 1,250 ล้านบาท",
+                    Some("actual_text"),
+                    None,
+                )],
+                &[(1, TextLayer::Ok)],
+            ),
+        ];
+        let texts = [
+            "รายได้ 1,250 ล้านบาท",
+            "รายได้รวม 1,250 ล้านบาท",
+            "ล้านบาท",
+            "ไม่มี",
+        ];
+        for own in [false, true] {
+            for extracted in &cases {
+                let pdf_pages = PdfPages::new(extracted, own).unwrap();
+                let placed = Placed::new(extracted, own).unwrap();
+                for page in 1..=2 {
+                    for text in texts {
+                        assert_eq!(
+                            pdf_pages.holds(page, text),
+                            placed.holds(&page_claim(page, text), &HashMap::new()),
+                            "own {own}, page {page}, {text}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

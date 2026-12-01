@@ -39,6 +39,11 @@ mod read_back;
 mod writers;
 mod xlsx_notes;
 
+#[expect(
+    unused_imports,
+    reason = "used by render_pdf_report in the next commit"
+)]
+pub(crate) use read_back::PdfPages;
 pub use read_back::{ClaimBookmark, docx_claim_bookmarks, read_back};
 pub use writers::{RenderDocxFn, RenderXlsxFn, WriteDocx, WriteXlsx};
 pub use xlsx_notes::xlsx_note_markers;
@@ -337,6 +342,7 @@ pub async fn commit_document(
         req.media,
         &req.rendered.bytes,
         &req.rendered.claims,
+        req.rendered.own_pdf.as_ref(),
         deps,
         workspace,
         &ctx.cancel,
