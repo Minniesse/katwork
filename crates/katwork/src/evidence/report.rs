@@ -142,12 +142,8 @@ pub fn ref_view(r: &ResolvedRef) -> (Option<String>, bool, bool, Option<&'static
     }
 }
 
-/// Builds the report and its counts from the claims, in the writer's ordinal order.
-pub fn build(
-    report_id: EvidenceReportId,
-    artifact: ReportArtifact,
-    claims: &[ClaimResult],
-) -> (EvidenceReport, Counts) {
+/// The status counts of the claims and the ordinals of the unverified ones, in order.
+pub fn tally(claims: &[ClaimResult]) -> (Counts, Vec<u32>) {
     let mut counts = Counts {
         passed: 0,
         failed: 0,
@@ -164,6 +160,16 @@ pub fn build(
             }
         }
     }
+    (counts, missing)
+}
+
+/// Builds the report and its counts from the claims, in the writer's ordinal order.
+pub fn build(
+    report_id: EvidenceReportId,
+    artifact: ReportArtifact,
+    claims: &[ClaimResult],
+) -> (EvidenceReport, Counts) {
+    let (counts, missing) = tally(claims);
     let claims = claims
         .iter()
         .map(|c| ReportClaim {
