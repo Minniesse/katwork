@@ -10,9 +10,11 @@ permissions:
 
 jobs:
   fmt:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, agentos]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          clean: true
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: 1.97.1
@@ -20,9 +22,11 @@ jobs:
       - run: cargo fmt --check
 
   clippy:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, agentos]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          clean: true
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: 1.97.1
@@ -30,7 +34,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   test:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, agentos]
     timeout-minutes: 60
     services:
       postgres:
@@ -39,20 +43,23 @@ jobs:
           POSTGRES_USER: katwork
           POSTGRES_DB: katwork
           POSTGRES_HOST_AUTH_METHOD: trust
-        ports:
-          - 5432:5432
+        ports: ['5432']
         options: >-
           --health-cmd "pg_isready -U katwork -d katwork"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
-    env:
-      DATABASE_URL: postgres://katwork@localhost:5432/katwork
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          clean: true
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: 1.97.1
+      - name: Set the test database URL
+        env:
+          POSTGRES_PORT: ${{ job.services.postgres.ports['5432'] }}
+        run: echo "DATABASE_URL=postgres://katwork@localhost:$POSTGRES_PORT/katwork" >> "$GITHUB_ENV"
       - run: cargo test --workspace --locked
       - run: cargo test -p katwork --locked --features smoke-fixtures --test smoke_fixtures
       - run: scripts/init-env.sh
@@ -68,29 +75,35 @@ jobs:
           fi
 
   msrv:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, agentos]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          clean: true
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: 1.97.1
       - run: cargo +1.97.1 check --workspace --locked
 
   deny:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, agentos]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          clean: true
       - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2
         with:
           command: check
 
   web:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, agentos]
     defaults:
       run:
         working-directory: web
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          clean: true
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
@@ -102,11 +115,12 @@ jobs:
       - run: npm run build
 
   fuzz-smoke:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, agentos]
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          clean: true
           fetch-depth: 0
       # The fuzz crate has its own lock file: every package it shares with the product must be at
       # a version the product's lock holds, so the parsers fuzzed are the ones the server runs.
@@ -190,21 +204,24 @@ jobs:
           path: fuzz/artifacts
 
   e2e:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, agentos]
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          clean: true
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: 1.97.1
       - run: scripts/smoke.sh
 
   upgrade_from_previous_release:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, agentos]
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          clean: true
           fetch-depth: 0
       - name: Find previous release tag
         id: previous
