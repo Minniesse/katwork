@@ -636,10 +636,13 @@ fn a_pdf_actual_text_span_is_held_once() {
 /// `max_output_bytes` in all.
 #[test]
 fn many_pdf_actual_text_spans_stay_within_the_budget() {
-    let pdf = |spans: usize| {
+    let pdf = |spans: usize, bytes_per_span: usize| {
         let mut doc = pdf_build::Doc::new();
         doc.size = (50_000.0, 50.0);
-        let properties = doc.add(format!("<< /ActualText ({}) >>", "A".repeat(60 << 10)));
+        let properties = doc.add(format!(
+            "<< /ActualText ({}) >>",
+            "A".repeat(bytes_per_span)
+        ));
         doc.page(
             &format!(
                 "BT /F1 4 Tf 10 20 Td {} ET",
@@ -665,14 +668,19 @@ fn many_pdf_actual_text_spans_stay_within_the_budget() {
         max_read_bytes: 8 << 20,
         ..DocLimits::default()
     };
-    let (result, peak) = read(&pdf(16), &memory);
+    let (result, peak) = read(&pdf(16, 60 << 10), &memory);
     assert_eq!(result, Err(DocError::TooComplex("memory")));
     assert!(peak < 14 << 20, "peak {peak}");
-    // Restore the wide span count at the previous per-span size and default output cap.
     assert_eq!(DocLimits::default().max_output_bytes, 50 << 20);
-    let (result, peak) = read(&pdf(900), &DocLimits::default());
+    // 900 distinct spans total 225 KiB. An 8-bit span ID can account for only 64 KiB.
+    let output = DocLimits {
+        max_output_bytes: 224 << 10,
+        ..DocLimits::default()
+    };
+    let (result, peak) = read(&pdf(900, 256), &output);
     assert_eq!(result, Err(DocError::TooComplex("actual_text")));
-    assert!(peak < 256 << 20, "peak {peak}");
+    // The measured peak is just under 1 MiB. Leave margin for allocation changes.
+    assert!(peak < 1_280 << 10, "peak {peak}");
 }
 
 /// A read as the pool runs it, its peak live bytes and how long it took.
