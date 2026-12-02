@@ -798,6 +798,8 @@ async fn expired_claim_racing_paused_kat_claim_does_not_deadlock(pool: PgPool) {
                 },
                 async {
                     barrier.wait().await;
+                    // Reproduce claim scheduling delayed past the old join deadline.
+                    tokio::time::sleep(Duration::from_millis(5_100)).await;
                     claim(&core, "c").await
                 }
             )
