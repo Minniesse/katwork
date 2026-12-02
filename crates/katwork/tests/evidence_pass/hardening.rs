@@ -383,9 +383,9 @@ async fn a_report_and_its_fallback_share_one_attempt(pool: PgPool) {
     );
     assert_eq!(env.rows("evidence_reports").await, 1);
     // The other way round: the fallback first, then the late report is refused by the key.
-    let second = Some(EvidenceReportId::new());
+    let second_id = EvidenceReportId::new();
     let shared = pass::PassEnv {
-        attempt: second,
+        attempt: Some(second_id),
         ..env.env_bare(&ex)
     };
     let written = pass::record_unavailable(&shared, version).await.unwrap();
