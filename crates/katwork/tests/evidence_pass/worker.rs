@@ -73,6 +73,8 @@ pub fn doc(name: &str, inlines: Vec<Value>) -> Value {
 /// One scripted step of `Driven`.
 pub enum Step {
     Write(Box<dyn Fn(Option<String>) -> Value + Send + Sync>),
+    /// A `check_artifact` call on the file the last write returned.
+    Check,
     Answer,
 }
 
@@ -127,6 +129,14 @@ impl ModelProvider for Driven {
         });
         let turn = match step {
             Step::Write(args) => turn("", vec![write_call(&format!("call-{k}"), args(last_file))]),
+            Step::Check => turn(
+                "",
+                vec![ToolCall {
+                    id: format!("call-{k}"),
+                    name: "check_artifact".into(),
+                    args_json: json!({"file_id": last_file}).to_string(),
+                }],
+            ),
             Step::Answer => turn("Done", vec![]),
         };
         let FakeTurn::Chunks(chunks) = turn else {
@@ -174,7 +184,7 @@ pub async fn seed(pool: PgPool) -> Seed {
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE kats SET appearance='{\"avatar\":\"kat\",\"accent\":\"blue\"}', tool_allowlist = ARRAY['write_docx'] WHERE id=$1")
+    sqlx::query("UPDATE kats SET appearance='{\"avatar\":\"kat\",\"accent\":\"blue\"}', tool_allowlist = ARRAY['write_docx', 'check_artifact'] WHERE id=$1")
         .bind(f.kat)
         .execute(&pool)
         .await
@@ -486,4 +496,74 @@ async fn a_fault_loading_a_pass_is_unavailable(pool: PgPool) {
     let events = s.events("katwork.evidence").await;
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].1["value"]["outcome"], "unavailable");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_output_never_ends_without_an_outcome_when_recording_fails(pool: PgPool) {
+    let s = seed(pool).await;
+    // The first `unavailable` insert fails, once: the worker's record, not conclusion's.
+    sqlx::query("CREATE SEQUENCE boom_once")
+        .execute(&s.env.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE FUNCTION boom() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             IF NEW.outcome = 'unavailable' AND nextval('boom_once') = 1 THEN
+                 RAISE EXCEPTION 'injected';
+             END IF;
+             RETURN NEW;
+         END $$",
+    )
+    .execute(&s.env.pool)
+    .await
+    .unwrap();
+    sqlx::query("CREATE TRIGGER boom BEFORE INSERT ON evidence_reports FOR EACH ROW EXECUTE FUNCTION boom()")
+        .execute(&s.env.pool)
+        .await
+        .unwrap();
+    let broken: ExtractFn = Arc::new(|kind, bytes, limits| {
+        if kind == MediaKind::Text {
+            Err(DocError::Malformed("forced"))
+        } else {
+            katwork::docs::extract(kind, bytes, limits)
+        }
+    });
+    let (status, _) = s.run(broken, Driven::new(write_once(s.cite))).await;
+    assert_eq!(status, "ready");
+    let events = s.events("katwork.evidence").await;
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].1["value"]["outcome"], "unavailable");
+    let rows: Vec<(String,)> = sqlx::query_as("SELECT outcome FROM evidence_reports")
+        .fetch_all(&s.env.pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, [("unavailable".to_owned(),)]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn check_artifact_through_the_runner_is_untrusted_context(pool: PgPool) {
+    let s = seed(pool).await;
+    let cite = s.cite;
+    let steps = vec![
+        Step::Write(Box::new(move |_| {
+            doc("a.docx", vec![claim(THAI, "number", &[cite])])
+        })),
+        Step::Check,
+        Step::Answer,
+    ];
+    let (status, _) = s.run(fake_over_real(&[&s.src]), Driven::new(steps)).await;
+    assert_eq!(status, "ready");
+    let (trust, state): (String, String) = sqlx::query_as(
+        "SELECT output_trust, state FROM tool_calls WHERE tool_name = 'check_artifact'",
+    )
+    .fetch_one(&s.env.pool)
+    .await
+    .unwrap();
+    assert_eq!((trust.as_str(), state.as_str()), ("untrusted", "succeeded"));
+    let decision = s.events("katwork.decision").await;
+    assert_eq!(
+        decision.last().unwrap().1["value"]["inputs"]["contextUntrusted"],
+        true
+    );
 }

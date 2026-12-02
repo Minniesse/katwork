@@ -153,6 +153,8 @@ pub async fn list(
             .fetch_optional(&mut *conn)
             .await?
             .ok_or(KatError::NotFound)?;
+        #[cfg(feature = "test-support")]
+        test_hooks::after_cursor().await;
         let mut messages: Vec<Message> = QueryBuilder::<Postgres>::new(SELECT)
             .push(" AND ($3::uuid IS NULL OR m.id<$3) ORDER BY m.id DESC LIMIT $4")
             .build_query_as()
@@ -220,4 +222,35 @@ async fn attach_evidence(
         }
     }
     Ok(())
+}
+
+/// A pause between the cursor read and the cards read of `list`, for a test that publishes an
+/// event in between.
+#[cfg(feature = "test-support")]
+pub mod test_hooks {
+    use std::{future::Future, sync::Arc};
+
+    use tokio::sync::Notify;
+
+    #[derive(Clone)]
+    pub struct Gate {
+        pub reached: Arc<Notify>,
+        pub release: Arc<Notify>,
+    }
+
+    tokio::task_local! {
+        static AFTER_CURSOR: Gate;
+    }
+
+    pub async fn pause_after_cursor<F: Future>(gate: Gate, fut: F) -> F::Output {
+        AFTER_CURSOR.scope(gate, fut).await
+    }
+
+    pub(super) async fn after_cursor() {
+        let Ok(gate) = AFTER_CURSOR.try_with(Gate::clone) else {
+            return;
+        };
+        gate.reached.notify_one();
+        gate.release.notified().await;
+    }
 }

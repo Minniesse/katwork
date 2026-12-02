@@ -16,11 +16,11 @@ use crate::{
     evidence::{
         instruction::block_instruction_like,
         report::MAX_CHECKED_CLAIMS,
-        source_ref::{SourceRef, locator_at, suspect_reason},
+        source_ref::{SourceRef, suspect_reason},
         span::{self, BlockKey},
         verify::{RefQuality, ResolvedRef, relocate},
     },
-    ids::ArtifactVersionId,
+    ids::{ArtifactVersionId, SpaceId},
 };
 
 const STALE: ResolvedRef = ResolvedRef::Stale { code: "stale" };
@@ -42,6 +42,7 @@ fn deleted_ref() -> ResolvedRef {
 /// read; a ref that cannot be bound is stale.
 pub(super) async fn bind(
     env: &PassEnv<'_>,
+    expected: SpaceId,
     claims: &[LoadedClaim],
 ) -> Result<Vec<Vec<ResolvedRef>>, KatError> {
     let admitted = &claims[..claims.len().min(MAX_CHECKED_CLAIMS)];
@@ -76,14 +77,26 @@ pub(super) async fn bind(
             return Err(KatError::VerificationUnavailable);
         }
         // A source deleted since step 1 is never read; the locked recheck redacts its claims.
-        if deleted_now(env, first).await? {
+        if deleted_now(env, first, expected).await? {
             for (c, r) in at {
                 bound[c][r] = deleted_ref();
             }
             continue;
         }
-        let Some(extracted) = extract_source(env, first).await? else {
-            continue; // missing or corrupt bytes: every ref to it stays stale
+        let extracted = match extract_source(env, first).await {
+            Ok(Some(extracted)) => extracted,
+            Ok(None) => continue, // missing or corrupt bytes: every ref to it stays stale
+            Err(e) => {
+                // A source deleted while it was being read or parsed is a tombstone, not a
+                // failed pass: its claims are redacted under the lock.
+                if deleted_now(env, first, expected).await.unwrap_or(false) {
+                    for (c, r) in at {
+                        bound[c][r] = deleted_ref();
+                    }
+                    continue;
+                }
+                return Err(e);
+            }
         };
         let mut index: HashMap<BlockKey, usize> = HashMap::new();
         let mut duplicate = false;
@@ -115,19 +128,29 @@ pub(super) async fn bind(
     Ok(bound)
 }
 
-/// Whether the source's artifact has been deleted since step 1 (an unlocked read).
-async fn deleted_now(env: &PassEnv<'_>, lr: &LoadedRef) -> Result<bool, KatError> {
-    db::guarded(env.pool, async |conn| {
-        Ok(sqlx::query_scalar(
-            "SELECT deleted_at IS NOT NULL FROM artifacts WHERE workspace_id = $1 AND id = $2",
+/// Whether the source's artifact has been deleted since step 1 (an unlocked read). A source that
+/// has left the authorized Space is never opened: the pass fails closed.
+async fn deleted_now(
+    env: &PassEnv<'_>,
+    lr: &LoadedRef,
+    expected: SpaceId,
+) -> Result<bool, KatError> {
+    let row: Option<(bool, SpaceId)> = db::guarded(env.pool, async |conn| {
+        Ok(sqlx::query_as(
+            "SELECT deleted_at IS NOT NULL, space_id FROM artifacts WHERE workspace_id = $1 AND id = $2",
         )
         .bind(env.tenant.workspace_id())
         .bind(lr.source_artifact_id)
         .fetch_optional(conn)
-        .await?
-        .unwrap_or(true))
+        .await?)
     })
-    .await
+    .await?;
+    match row {
+        None => Ok(true),
+        Some((true, _)) => Ok(true),
+        Some((false, space)) if space == expected => Ok(false),
+        Some(_) => Err(KatError::VerificationUnavailable),
+    }
 }
 
 /// Reads and extracts one source version. `Ok(None)` for bytes that are missing or corrupt.
@@ -166,15 +189,6 @@ async fn extract_source(env: &PassEnv<'_>, lr: &LoadedRef) -> Result<Option<Extr
         .map_err(|_| KatError::VerificationUnavailable)
 }
 
-/// The locator text of `SourceRef::locator`, from a fresh block.
-fn block_locator(block: &crate::docs::Block) -> String {
-    match &block.locator {
-        Locator::PdfPage { page } => format!("p. {page}"),
-        Locator::Text { .. } => format!("¶ {}", block.ordinal),
-        other => locator_at(other),
-    }
-}
-
 /// One ref against the fresh extraction; `None` is stale.
 fn bind_ref(
     lr: &LoadedRef,
@@ -191,7 +205,7 @@ fn bind_ref(
     let block = &extracted.blocks[*index.get(&key)?];
     // After an extractor change the same block key can name another cell or page: the frozen
     // locator must still be the fresh block's own.
-    if frozen.locator() != block_locator(block) {
+    if !frozen.names_block(block) {
         return None;
     }
     let same_name = *extracted.extractor.name == *lr.extractor;

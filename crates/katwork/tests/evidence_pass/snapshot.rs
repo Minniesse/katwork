@@ -10,7 +10,7 @@ use sqlx::PgPool;
 
 use crate::{
     harness::*,
-    worker::{Driven, Step, doc, seed},
+    worker::{Driven, Step, doc, seed, write_once},
 };
 
 const THAI: &str = "รายได้รวม 1,250 ล้านบาท";
@@ -163,4 +163,57 @@ async fn report_of_an_abandoned_run_shows_no_card(pool: PgPool) {
         .find(|m| m.body == "abandoned")
         .unwrap();
     assert!(reply.evidence.is_empty());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_event_published_after_the_cursor_is_not_in_the_page(pool: PgPool) {
+    use katwork::chat::message::test_hooks::{Gate, pause_after_cursor};
+    let s = seed(pool.clone()).await;
+    let (status, _) = s
+        .run(fake_over_real(&[&s.src]), Driven::new(write_once(s.cite)))
+        .await;
+    assert_eq!(status, "ready");
+    let env = &s.env;
+    let stored: Vec<EvidenceEvent> = s
+        .events("katwork.evidence")
+        .await
+        .into_iter()
+        .map(|(_, e)| serde_json::from_value(e["value"].clone()).unwrap())
+        .collect();
+    let gate = Gate {
+        reached: std::sync::Arc::new(tokio::sync::Notify::new()),
+        release: std::sync::Arc::new(tokio::sync::Notify::new()),
+    };
+    let listing = pause_after_cursor(
+        gate.clone(),
+        message::list(&pool, &env.tenant, ThreadId(env.f.thread), None, 50),
+    );
+    let publish = async {
+        gate.reached.notified().await;
+        let mut newer = stored[0].clone();
+        newer.passed = Some(99);
+        let mut tx = pool.begin().await.unwrap();
+        log::append(
+            &mut tx,
+            WorkspaceId(env.f.workspace),
+            ThreadId(env.f.thread),
+            Some(newer.run_id),
+            &KatworkEvent::Evidence(newer).into(),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        gate.release.notify_one();
+    };
+    let (page, ()) = tokio::join!(listing, publish);
+    let page = page.unwrap();
+    let reply = page
+        .messages
+        .iter()
+        .find(|m| matches!(m.author, Author::Kat(_)))
+        .unwrap();
+    assert_eq!(
+        reply.evidence, stored,
+        "a card newer than the cursor was shown"
+    );
 }

@@ -1540,6 +1540,7 @@ dependencies = [
  "flate2",
  "futures",
  "jsonschema",
+ "katwork",
  "katwork-thai",
  "lettre",
  "lopdf",

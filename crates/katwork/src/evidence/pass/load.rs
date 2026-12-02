@@ -23,6 +23,7 @@ pub(super) struct Target {
     pub sha256: String,
     pub gridcraft_check: Option<GridcraftCheck>,
     pub name: String,
+    pub space_id: SpaceId,
 }
 
 pub(super) struct LoadedRef {
@@ -70,7 +71,7 @@ pub(super) async fn read_target(
     version: ArtifactVersionId,
 ) -> Result<Target, KatError> {
     let row = sqlx::query(
-        "SELECT v.artifact_id, v.version, v.sha256, v.gridcraft_check, a.name,
+        "SELECT v.artifact_id, v.version, v.sha256, v.gridcraft_check, a.name, a.space_id,
                 a.deleted_at IS NOT NULL AS deleted
          FROM artifact_versions v
          JOIN artifacts a ON a.id = v.artifact_id AND a.workspace_id = v.workspace_id
@@ -91,6 +92,7 @@ pub(super) async fn read_target(
         sha256: row.get("sha256"),
         gridcraft_check: row.get("gridcraft_check"),
         name: row.get("name"),
+        space_id: row.get("space_id"),
     })
 }
 
@@ -103,6 +105,7 @@ pub(super) async fn load(
     pool: &PgPool,
     tenant: &Tenant,
     space: Option<SpaceId>,
+    bound: u64,
     version: ArtifactVersionId,
 ) -> Result<Loaded, KatError> {
     super::test_hooks::fault(tenant, super::test_hooks::Fault::Load)?;
@@ -149,6 +152,21 @@ pub(super) async fn load(
         let cutoff: i64 = claims
             .get(super::MAX_CHECKED_CLAIMS - 1)
             .map_or(i64::MAX, |c| i64::from(c.ordinal));
+        // The frozen JSON of the compared refs is counted before any of it is read: a pass whose
+        // refs would hold more than its byte bound is refused here, not after decoding them.
+        let frozen_bytes: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(sum(octet_length(r.source_ref::text)), 0)::bigint
+             FROM claim_refs r JOIN claims cl ON cl.id = r.claim_id AND cl.workspace_id = r.workspace_id
+             WHERE r.workspace_id = $1 AND cl.artifact_version_id = $2 AND cl.ordinal <= $3",
+        )
+        .bind(workspace)
+        .bind(version)
+        .bind(cutoff)
+        .fetch_one(&mut *tx)
+        .await?;
+        if u64::try_from(frozen_bytes).unwrap_or(u64::MAX) > bound {
+            return Err(KatError::VerificationUnavailable);
+        }
         let refs = sqlx::query(
             "SELECT r.claim_id, r.ordinal, r.citation_id,
                     CASE WHEN cl.ordinal <= $3 THEN r.source_ref END AS source_ref, c.display,

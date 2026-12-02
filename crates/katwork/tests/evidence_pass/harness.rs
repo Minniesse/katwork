@@ -99,6 +99,7 @@ impl Env {
             deadline: None,
             space_id: Some(SpaceId(self.f.space)),
             bound_bytes: katwork::evidence::pass::DEFAULT_BOUND_BYTES,
+            attempt: None,
         }
     }
 

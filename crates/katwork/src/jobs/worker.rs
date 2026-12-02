@@ -345,12 +345,10 @@ async fn execute(
             deadline: Some(deadline),
             space_id: Some(thread.space_id),
             bound_bytes: pass::DEFAULT_BOUND_BYTES,
+            attempt: None,
         };
         match pass::verify_run_checked(&env, run_id).await {
-            Ok(done) => {
-                facts.evidence = done.outcomes;
-                facts.evidence_unreadable = done.discovery_failed;
-            }
+            Ok(outcomes) => facts.evidence = outcomes,
             Err(KatError::LeaseLost) => return Err(RunAbort::LeaseLost),
             Err(e) => {
                 return Err(RunAbort::Infrastructure {

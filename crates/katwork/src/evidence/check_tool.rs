@@ -122,6 +122,7 @@ impl Tool for CheckArtifact {
             deadline: Some(ctx.deadline),
             space_id: Some(ctx.space_id),
             bound_bytes: pass::DEFAULT_BOUND_BYTES,
+            attempt: None,
         };
         let checked = match pass::check_only(&env, version.id).await {
             Ok(checked) => checked,

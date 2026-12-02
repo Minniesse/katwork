@@ -69,5 +69,7 @@ unicode-bidi = { version = "0.3.18", default-features = false, features = ["hard
 nix = { version = "0.31", default-features = false, features = ["fs"] }
 
 [dev-dependencies]
+# This crate's own tests use its test seams; no release build does.
+katwork = { path = ".", features = ["test-support"] }
 tracing-subscriber.workspace = true
 tokio = { workspace = true, features = ["test-util", "io-util"] }

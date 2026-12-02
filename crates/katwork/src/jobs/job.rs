@@ -1,4 +1,4 @@
-use sqlx::{Acquire, PgConnection, Postgres, Transaction, types::Json};
+use sqlx::{Acquire, PgConnection, Postgres, Row, Transaction, types::Json};
 
 pub use super::{HarnessEnd, JobSummary};
 use crate::{
@@ -9,7 +9,7 @@ use crate::{
         AgUiEvent, DecisionEvent, JobStatusEvent, KatState, KatStateEvent, KatworkEvent,
         MessageStoredEvent, RunClosedEvent, RunEnd, log,
     },
-    evidence::pass::EvidenceOutcome,
+    evidence::pass::{EvidenceOutcome, EvidenceSummary},
     ids::*,
     policy::{self, NextStep, PolicyInputs, PolicyStatus, Thresholds, Verdict},
     team::kat,
@@ -446,43 +446,79 @@ pub async fn conclude(
         .await?;
         if !facts.run_closed {
             // The cards a completed job shows: before the run closes.
+            // Every live output of the run ends with an outcome, whatever happened to its pass:
+            // one the worker could not account for is read here, in the fenced transaction, and
+            // its committed row published, or an `unavailable` row recorded and published.
             let mut outcomes = facts.evidence.clone();
-            if facts.evidence_unreadable {
-                // The outputs could not be listed after the run: list them here, in this
-                // transaction, and record each as unavailable rather than as no output.
-                let rows: Vec<(ArtifactVersionId, ArtifactId, i32, String)> = sqlx::query_as(
-                    "SELECT DISTINCT ON (v.artifact_id) v.id, v.artifact_id, v.version, a.name
-                     FROM artifact_versions v
-                     JOIN artifacts a ON a.id = v.artifact_id AND a.workspace_id = v.workspace_id
-                     WHERE v.workspace_id=$1 AND v.run_id=$2 AND a.deleted_at IS NULL
-                     ORDER BY v.artifact_id, v.version DESC",
-                )
-                .bind(job.workspace_id)
-                .bind(run_id)
-                .fetch_all(&mut **tx)
-                .await?;
-                for (version_id, artifact_id, version, name) in rows {
-                    sqlx::query(
-                        "INSERT INTO evidence_reports (id, workspace_id, artifact_version_id, job_id,
-                             run_id, outcome, code, verifier_version)
-                         VALUES ($1, $2, $3, $4, $5, 'unavailable', 'verification_unavailable', $6)",
-                    )
-                    .bind(EvidenceReportId::new())
-                    .bind(job.workspace_id)
-                    .bind(version_id)
-                    .bind(job_id)
-                    .bind(run_id)
-                    .bind(i32::try_from(crate::evidence::verify::VERIFIER_VERSION).unwrap_or(i32::MAX))
-                    .execute(&mut **tx)
-                    .await?;
-                    outcomes.push(EvidenceOutcome::Unavailable {
+            let rows = sqlx::query(
+                "SELECT DISTINCT ON (v.artifact_id) v.id, v.artifact_id, v.version, a.name,
+                        e.outcome, e.passed, e.failed, e.unverified, e.id AS report_id
+                 FROM artifact_versions v
+                 JOIN artifacts a ON a.id = v.artifact_id AND a.workspace_id = v.workspace_id
+                 LEFT JOIN LATERAL (
+                     SELECT id, outcome, passed, failed, unverified FROM evidence_reports
+                     WHERE workspace_id = v.workspace_id AND run_id = v.run_id
+                       AND artifact_version_id = v.id
+                     ORDER BY created_at DESC, id DESC LIMIT 1) e ON true
+                 WHERE v.workspace_id=$1 AND v.run_id=$2 AND a.deleted_at IS NULL
+                 ORDER BY v.artifact_id, v.version DESC",
+            )
+            .bind(job.workspace_id)
+            .bind(run_id)
+            .fetch_all(&mut **tx)
+            .await?;
+            for row in rows {
+                let version_id: ArtifactVersionId = row.get("id");
+                if outcomes.iter().any(|o| o.version_id() == version_id) {
+                    continue;
+                }
+                let artifact_id: ArtifactId = row.get("artifact_id");
+                let version: i32 = row.get("version");
+                let name: String = row.get("name");
+                let existing: Option<String> = row.get("outcome");
+                let n =
+                    |c: &str| u32::try_from(row.get::<Option<i32>, _>(c).unwrap_or(0)).unwrap_or(0);
+                outcomes.push(match existing.as_deref() {
+                    Some("report") => EvidenceOutcome::Report(EvidenceSummary {
+                        report_id: row.get("report_id"),
+                        artifact_id,
+                        artifact_version_id: version_id,
+                        version,
+                        name,
+                        passed: n("passed"),
+                        failed: n("failed"),
+                        unverified: n("unverified"),
+                    }),
+                    Some(_) => EvidenceOutcome::Unavailable {
                         artifact_id,
                         artifact_version_id: version_id,
                         version,
                         name,
                         code: "verification_unavailable",
-                    });
-                }
+                    },
+                    None => {
+                        sqlx::query(
+                            "INSERT INTO evidence_reports (id, workspace_id, artifact_version_id,
+                                 job_id, run_id, outcome, code, verifier_version)
+                             VALUES ($1, $2, $3, $4, $5, 'unavailable', 'verification_unavailable', $6)",
+                        )
+                        .bind(EvidenceReportId::new())
+                        .bind(job.workspace_id)
+                        .bind(version_id)
+                        .bind(job_id)
+                        .bind(run_id)
+                        .bind(i32::try_from(crate::evidence::verify::VERIFIER_VERSION).unwrap_or(i32::MAX))
+                        .execute(&mut **tx)
+                        .await?;
+                        EvidenceOutcome::Unavailable {
+                            artifact_id,
+                            artifact_version_id: version_id,
+                            version,
+                            name,
+                            code: "verification_unavailable",
+                        }
+                    }
+                });
             }
             for outcome in &outcomes {
                 log::append(
