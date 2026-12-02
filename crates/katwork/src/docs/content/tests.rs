@@ -962,3 +962,10 @@ fn format_characters_and_normalization_do_not_hide_amounts() {
         assert_eq!(raw, written_number, "{text:?}");
     }
 }
+
+#[test]
+fn formatted_thai_nouns_still_name_positions() {
+    for text in ["ตามข้\u{200b}อ ๓", "ดูวา\u{200b}ระที่ ๓"] {
+        assert_eq!(ordinal_figures(text), 0, "{text:?}");
+    }
+}
