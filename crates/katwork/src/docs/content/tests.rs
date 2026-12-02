@@ -923,3 +923,19 @@ fn price_cues_survive_abbreviation_periods() {
         assert_eq!(ordinal_figures(text), 1, "{text}");
     }
 }
+
+#[test]
+fn all_ordinal_nouns_can_introduce_a_price() {
+    for text in [
+        "Price per item 12",
+        "Fee per item 12",
+        "Price per section 12",
+        "Price: agenda 12",
+        "Price: # 12",
+        "ราคา วาระที่ 12",
+        "ราคา ครั้งที่ 12",
+        "ราคา ลำดับที่ 12",
+    ] {
+        assert_eq!(ordinal_figures(text), 1, "{text}");
+    }
+}
