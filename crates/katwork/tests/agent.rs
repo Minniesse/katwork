@@ -1566,7 +1566,15 @@ async fn tool_timeout_60s_returns_error_result(pool: PgPool) {
         until(|| n.load(Ordering::SeqCst) == 2).await;
         tokio::time::advance(Duration::from_millis(60_001)).await;
     };
-    let (result, ()) = tokio::join!(h.run(), progress);
+    let run = async {
+        // Delay database progress past the fixture's wall-clock poll deadline.
+        sqlx::query("SELECT pg_sleep(10.1)")
+            .execute(&h.pool)
+            .await
+            .unwrap();
+        h.run().await
+    };
+    let (result, ()) = tokio::join!(run, progress);
     assert_eq!(result.unwrap().final_text.as_deref(), Some("ok"));
     assert!(tool_results(&h.fake)[0].3);
     assert_eq!(n.load(Ordering::SeqCst), 2);
