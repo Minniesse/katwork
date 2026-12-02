@@ -3,46 +3,64 @@
 #
 #   scripts/check-craft-lock.sh [lock]                  check the lock (default docker/craft-binaries.lock)
 #   scripts/check-craft-lock.sh --allow-missing [lock]  the same, but list the apps without a row instead of failing
+#   scripts/check-craft-lock.sh --check-profiles [lock]  also check feature lists against pinned fork profiles
 #   scripts/check-craft-lock.sh --self-test             run the check on built-in bad and good rows
 #
 # A row is nine whitespace-separated columns:
 #   app repo commit cli_package cli_bin features web_dir web_features thai_gate
-# `#` starts a comment line. The check refuses a row with another column count, an unknown app, a repo other
-# than https://github.com/Minniesse/<app>, a commit that is not 40 lower-case hex characters, a duplicate app,
-# a `-` thai_gate for an app on REQUIRE_THAI_GATE, and in `features` or `web_features` (each comma-separated
-# item compared whole) a KatWork gate, `default`, `<dependency>/<gate>` or `<dependency>/default` (`?/` too),
-# which would turn a gate back on through a dependency. It also refuses a lock without a row for each of the 13 apps
-# (katwork-bridge's row is optional until Task 17 adds it); --allow-missing only lists those apps, for the
-# lock's PR while the fork PRs merge, and fails once every app has a row, so CI must then drop it.
+# Rows use LF, canonical build inputs and comma-separated Cargo feature tokens.
+# Each fork has exactly one row and a pinned commit. The check rejects KatWork gates and
+# defaults in either feature column, including through dependencies. Build profiles also
+# constrain otherwise valid feature names to the lists the pinned forks test.
+# --allow-missing reports absent app rows during a staged lock update and refuses a complete lock.
 set -u
 
 APPS="wordcraft gridcraft pdfcraft deckcraft designcraft vectorcraft figcraft photocraft lightcraft cadcraft filmcraft effectcraft soundcraft katwork-bridge"
 # The features each fork's KatWork build must leave off: the plan's six gates (plugin-hosts to model-download),
-# then the extra gates the fork PRs add (founder decisions), then heif and rawnind-model, which the plan keeps off.
-GATES="plugin-hosts js collab plugins network model-download font-download self-update scripting heic ssip heif rawnind-model"
+# the fork gates and excluded codecs, and FilmCraft features that enable network model downloads.
+GATES="plugin-hosts js collab plugins network model-download font-download self-update scripting heic ssip heif rawnind-model whisper speech-download neural-voices download"
 # Apps whose Thai gate test must be pinned (Tasks 18-22 each add theirs).
 REQUIRE_THAI_GATE=""
+# The Task 13 forks with a checked scripts/katwork-profile.tsv. The others use no explicit features.
+PROFILE_APPS="wordcraft pdfcraft vectorcraft figcraft photocraft lightcraft effectcraft soundcraft"
 
 check() {
-  awk -v apps="$APPS" -v gates="$GATES" -v thai="$REQUIRE_THAI_GATE" -v allow_missing="${2:-}" -v lock="$1" '
+  LC_ALL=C awk -v apps="$APPS" -v gates="$GATES" -v thai="$REQUIRE_THAI_GATE" \
+    -v allow_missing="${2:-}" -v lock="$1" -v profiles="${3:-}" -v profile_apps="$PROFILE_APPS" '
     BEGIN {
       n = split(apps, a, " "); for (i = 1; i <= n; i++) known[a[i]] = 1
       n = split(gates, g, " "); for (i = 1; i <= n; i++) gate[g[i]] = 1
       n = split(thai, t, " "); for (i = 1; i <= n; i++) needthai[t[i]] = 1
+      n = split(profile_apps, p, " "); for (i = 1; i <= n; i++) profiled[p[i]] = 1
       bad = 0
     }
     function fail(msg) { printf "%s:%d: %s\n", FILENAME, FNR, msg; bad = 1 }
-    function gated(list, col,   k, m, it, last) {
+    function check_features(list, col,   k, m, it, last) {
       if (list == "-") return
       m = split(list, it, ",")
       for (k = 1; k <= m; k++) {
-        last = it[k]; sub(/^.*\//, "", last)
-        if (it[k] == "") fail(col " has an empty item")
-        else if (last == "default") fail(col " names " it[k] ", which turns gates back on")
+        if (it[k] == "") { fail(col " has an empty item"); continue }
+        if (it[k] !~ /^([a-z0-9_-]+[?]?\/|dep:)?[a-z0-9_-]+$/) {
+          fail(col " has a noncanonical feature token"); continue
+        }
+        last = it[k]; sub(/^(dep:|.*\/)/, "", last)
+        if (last == "default") fail(col " names " it[k] ", which turns gates back on")
         else if (it[k] in gate) fail(col " names the KatWork gate " it[k])
         else if (last in gate) fail(col " turns the KatWork gate " last " on through " it[k])
       }
     }
+    function profile_matches(file, package, target, features,   status, line, fields, matched) {
+      while ((status = (getline line < file)) > 0) {
+        if (line ~ /^[ \t]*(#|$)/) continue
+        if (split(line, fields) == 5 && fields[1] == package && fields[2] == target) {
+          if (fields[3] != features) { close(file); return 0 }
+          matched = 1
+        }
+      }
+      close(file)
+      return status == 0 && matched
+    }
+    /\r/ { fail("CR in line"); next }
     /^[ \t]*(#|$)/ { next }
     {
       if (NF != 9) { fail("expected 9 columns, found " NF); next }
@@ -52,8 +70,24 @@ check() {
       if ($3 !~ /^[0-9a-f]+$/ || length($3) != 40) fail("commit must be 40 lower-case hex characters")
       if (app in seen) fail("duplicate row for " app)
       seen[app] = 1
-      gated($6, "features"); gated($8, "web_features")
-      if ((app in needthai) && $9 == "-") fail(app " needs its thai_gate")
+      if (app == "katwork-bridge") {
+        if ($4 != "-" || $5 != "-" || $6 != "-" || $7 != "-" || $8 != "-" || $9 != "-")
+          fail("the bridge must use - for its build inputs")
+      } else {
+        if ($4 == "-" || $4 !~ /^[a-z0-9_-]+$/) fail("invalid cli_package")
+        if ($5 == "-" || $5 !~ /^[a-z0-9_-]+$/) fail("invalid cli_bin")
+        if ($7 !~ /^apps\/[a-z0-9_-]+$/) fail("invalid web_dir")
+        if ($9 != "-" && $9 !~ /^[a-z0-9_-]+::[A-Za-z0-9_]+$/) fail("invalid thai_gate")
+        if ((app in needthai) && $9 == "-") fail(app " needs its thai_gate")
+        check_features($6, "features"); check_features($8, "web_features")
+        if (profiles != "") {
+          if (app in profiled) {
+            file = profiles "/" app ".tsv"
+            if (!profile_matches(file, $4, "native", $6)) fail(app " features differ from its pinned CLI profile")
+            if (!profile_matches(file, substr($7, 6), "wasm32", $8)) fail(app " web_features differ from its pinned web profile")
+          } else if ($6 != "-" || $8 != "-") fail(app " has explicit features without a pinned profile")
+        }
+      }
       rows++
     }
     END {
@@ -69,6 +103,21 @@ check() {
     }
     function n_apps(   c, k) { c = 0; for (k in a) c++; return c }
   ' "$1"
+}
+
+check_profiles() {
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/craft-lock.XXXXXX") || return 1
+  trap 'rm -rf "$dir"' EXIT
+  check "$1" > "$dir/preflight" || { cat "$dir/preflight"; return 1; }
+  while read -r app _repo commit _rest || [ -n "$app" ]; do
+    case " $PROFILE_APPS " in
+      *" $app "*)
+        curl --fail --silent --show-error --retry 2 --max-time 20 --proto '=https' \
+          --output "$dir/$app.tsv" "https://raw.githubusercontent.com/Minniesse/$app/$commit/scripts/katwork-profile.tsv" ||
+          return 1 ;;
+    esac
+  done < "$1"
+  check "$1" "" "$dir"
 }
 
 self_test() {
@@ -203,7 +252,8 @@ self_test() {
 
 case "${1:-}" in
   --self-test) self_test ;;
+  --check-profiles) check_profiles "${2:-$(dirname "$0")/../docker/craft-binaries.lock}" ;;
   --allow-missing) check "${2:-$(dirname "$0")/../docker/craft-binaries.lock}" --allow-missing ;;
-  -*) echo "usage: $0 [--self-test | [--allow-missing] lock]" >&2; exit 2 ;;
+  -*) echo "usage: $0 [--self-test | [--allow-missing | --check-profiles] lock]" >&2; exit 2 ;;
   *) check "${1:-$(dirname "$0")/../docker/craft-binaries.lock}" ;;
 esac
