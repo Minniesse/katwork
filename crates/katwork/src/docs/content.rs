@@ -4,9 +4,11 @@
 //! its text, its kind and the citation ids `cite` returned, and the code that renders the file
 //! decides where each claim goes. `uncited_claims` reads every figure and date a Kat wrote
 //! outside a claim straight from this content, so no renderer decides what is recorded.
-use std::collections::HashSet;
+use std::{collections::HashSet, ops::Range};
 
-use katwork_thai::{NumberRole, TooLong, find_dates, find_numbers, match_key};
+use katwork_thai::{
+    Normalized, NumberRole, TooLong, find_dates, find_numbers, match_key, normalize_th,
+};
 use serde::{Deserialize, Serialize};
 use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
 use unicode_segmentation::UnicodeSegmentation;
@@ -619,10 +621,11 @@ const THAI_POSITION_MARKERS: &[&str] = &["วาระที่", "ครั้�
 const ASCII_POSITION_MARKERS: &[&str] = &["no.", "#", "item", "agenda", "section", "page"];
 
 fn marker_format(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00AD}' | '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}'
-    )
+    c.general_category() == GeneralCategory::Format
+}
+
+fn marker_separator(c: char) -> bool {
+    c.is_whitespace() || marker_format(c)
 }
 
 fn word_character(c: char) -> bool {
@@ -641,46 +644,166 @@ fn before_ascii_marker<'a>(text: &'a str, marker: &str) -> Option<&'a str> {
     .then_some(left)
 }
 
-/// Thai markers can touch other words or digits. The Thai per-unit prefix and
-/// pricing or currency context keep ambiguous ordinals in the uncited figures.
-fn after_position_marker(before: &str, priced: bool) -> bool {
-    let separator = |c: char| c.is_whitespace() || marker_format(c);
-    let end = before.trim_end_matches(separator);
+fn currency_symbol(c: char) -> bool {
+    c.general_category() == GeneralCategory::CurrencySymbol
+}
 
-    for &marker in THAI_POSITION_MARKERS {
-        if let Some(left) = end.strip_suffix(marker) {
-            return !left.trim_end_matches(separator).ends_with("ต่อ")
-                && !(marker == "ข้อ" && priced);
+fn currency_word(word: &str) -> bool {
+    matches!(
+        word,
+        "usd"
+            | "thb"
+            | "eur"
+            | "gbp"
+            | "jpy"
+            | "cny"
+            | "cad"
+            | "aud"
+            | "sgd"
+            | "hkd"
+            | "chf"
+            | "dollar"
+            | "dollars"
+            | "baht"
+            | "euro"
+            | "euros"
+            | "pound"
+            | "pounds"
+            | "yen"
+            | "yuan"
+            | "rupee"
+            | "rupees"
+            | "ringgit"
+    )
+}
+
+fn currency_after(after: &str) -> bool {
+    let after = after.trim_start_matches(|c| marker_separator(c) || c == '(');
+    let after = ["u.s.", "u.k.", "e.u."]
+        .iter()
+        .find_map(|prefix| after.strip_prefix(prefix))
+        .map_or(after, |tail| tail.trim_start_matches(marker_separator));
+    let word = after
+        .split(|c| !word_character(c))
+        .next()
+        .unwrap_or_default();
+    after.starts_with(currency_symbol)
+        || ["บาท", "ดอลลาร์", "ยูโร"]
+            .iter()
+            .any(|word| after.starts_with(word))
+        || currency_word(word)
+}
+
+/// Match each clause on the scanner's normalization, keeping its source offsets.
+struct OrdinalClause {
+    source_start: u32,
+    normalized: Normalized,
+    offsets: Vec<usize>,
+    price_lead: Option<usize>,
+}
+
+impl OrdinalClause {
+    fn new(raw: &str, source_start: u32) -> Self {
+        let normalized = normalize_th(raw);
+        let text = &normalized.text;
+        let offsets = text
+            .char_indices()
+            .map(|(at, _)| at)
+            .chain([text.len()])
+            .collect();
+        let price_lead = text.split_word_bound_indices().find_map(|(at, word)| {
+            (matches!(word, "price" | "rate" | "fee" | "ราคา")
+                || currency_word(word)
+                || word.starts_with(currency_symbol))
+            .then_some(at)
+        });
+        Self {
+            source_start,
+            normalized,
+            offsets,
+            price_lead,
         }
     }
 
-    let spaced = before[end.len()..].chars().any(char::is_whitespace);
-    ASCII_POSITION_MARKERS.iter().any(|marker| {
-        (spaced || *marker == "no.")
-            && !(priced && matches!(*marker, "no." | "page"))
-            && before_ascii_marker(end, marker).is_some()
-    })
+    fn names_position(&self, number: Range<u32>) -> bool {
+        let text = &self.normalized.text;
+        let byte_at =
+            |source| self.offsets[self.normalized.normalized_cut(source - self.source_start)];
+        let before = &text[..byte_at(number.start)];
+        let after = &text[byte_at(number.end)..];
+        let end = before.trim_end_matches(marker_separator);
+
+        for &marker in THAI_POSITION_MARKERS {
+            if let Some(left) = end.strip_suffix(marker) {
+                let left = left.trim_end_matches(marker_separator);
+                if ["ตาม", "ดู", "อ้างอิง", "อ่านต่อ"]
+                    .iter()
+                    .any(|cue| left.ends_with(cue))
+                {
+                    return true;
+                }
+                let amount_lead = ["ต่อ", "แต่ละ", "ราย", "จำนวน", "ราคา", "ราคาที่"]
+                    .iter()
+                    .any(|cue| left.ends_with(cue))
+                    || left.ends_with(currency_symbol);
+                return !amount_lead && !currency_after(after);
+            }
+        }
+
+        let separated = before[end.len()..].chars().any(char::is_whitespace);
+        ASCII_POSITION_MARKERS.iter().any(|marker| {
+            if !separated && *marker != "no." {
+                return false;
+            }
+            let Some(left) = before_ascii_marker(end, marker) else {
+                return false;
+            };
+            let left = left.trim_end_matches(marker_separator);
+            if [
+                "see",
+                "refer to",
+                "as per",
+                "according to",
+                "on",
+                "in",
+                "under",
+            ]
+            .iter()
+            .any(|cue| before_ascii_marker(left, cue).is_some())
+            {
+                return true;
+            }
+            let amount_lead = self.price_lead.is_some_and(|at| at < left.len())
+                || before_ascii_marker(left, "per").is_some()
+                || left.ends_with(currency_symbol);
+            !amount_lead && !currency_after(after)
+        })
+    }
 }
 
-fn has_price_context(clause: &str) -> bool {
-    const WORDS: &[&str] = &[
-        "per", "price", "usd", "thb", "eur", "gbp", "jpy", "cny", "cad", "aud", "sgd", "hkd",
-        "chf", "dollar", "dollars", "baht", "euro", "euros", "pound", "pounds", "yen", "yuan",
-        "rupee", "rupees", "ringgit",
-    ];
-    clause.contains("ราคา")
-        || clause.contains("บาท")
-        || clause.contains("ดอลลาร์")
-        || clause.contains("ยูโร")
-        || clause
-            .chars()
-            .any(|c| c.general_category() == GeneralCategory::CurrencySymbol)
-        || clause
-            .split(|c| !word_character(c))
-            .any(|word| word == "ต่อ" || WORDS.iter().any(|cue| word.eq_ignore_ascii_case(cue)))
+/// A dot inside a whole pricing or currency abbreviation.
+fn abbreviation_dot(text: &str, at: usize) -> bool {
+    ["incl.", "excl.", "u.s.", "u.k.", "e.u."]
+        .iter()
+        .any(|abbrev| {
+            abbrev.match_indices('.').any(|(dot, _)| {
+                let Some(start) = at.checked_sub(dot) else {
+                    return false;
+                };
+                let end = start + abbrev.len();
+                text.get(start..end)
+                    .is_some_and(|word| word.eq_ignore_ascii_case(abbrev))
+                    && !text[..start]
+                        .trim_end_matches(marker_format)
+                        .ends_with(word_character)
+                    && !text[end..]
+                        .trim_start_matches(marker_format)
+                        .starts_with(word_character)
+            })
+        })
 }
 
-/// Byte ends of clauses, leaving a decimal point or the dot in `No. 12` inside the clause.
+/// Byte ends of clauses. Decimal points and recognized abbreviations stay inside the clause.
 fn clause_ends(run: &str) -> impl Iterator<Item = usize> + '_ {
     run.match_indices(['.', ';', '!', '?', '\n', '\r', '。', '！', '？'])
         .filter_map(move |(at, stop)| {
@@ -695,7 +818,7 @@ fn clause_ends(run: &str) -> impl Iterator<Item = usize> + '_ {
                             marker_format(c) || (c.is_whitespace() && !matches!(c, '\r' | '\n'))
                         })
                         .starts_with(digit);
-                if decimal || number_label {
+                if decimal || number_label || abbreviation_dot(run, at) {
                     return None;
                 }
             }
@@ -708,18 +831,15 @@ fn clause_ends(run: &str) -> impl Iterator<Item = usize> + '_ {
 /// their start, each as its code-point range and kind.
 fn spans(
     run: &str,
-    mut keep: impl FnMut(NumberRole, &str) -> bool,
+    mut keep: impl FnMut(NumberRole, Range<u32>) -> bool,
 ) -> Result<Vec<(u32, u32, ClaimKind)>, TooLong> {
     if run.is_empty() {
         return Ok(Vec::new());
     }
     let ctx = scan_ctx();
-    // The byte offset of each code point, so `keep` sees the text before a number.
-    let offsets: Vec<usize> = run.char_indices().map(|(at, _)| at).collect();
-    let before = |start: u32| &run[..offsets.get(start as usize).copied().unwrap_or(run.len())];
     let mut found: Vec<(u32, u32, ClaimKind)> = find_numbers(run, &ctx)?
         .into_iter()
-        .filter(|f| keep(f.value.role, before(f.start)))
+        .filter(|f| keep(f.value.role, f.start..f.end))
         .map(|f| (f.start, f.end, ClaimKind::Number))
         .chain(
             find_dates(run, &ctx)?
@@ -785,24 +905,35 @@ fn unfolded_numerals(run: &str, found: &[(u32, u32, ClaimKind)]) -> Vec<(u32, u3
 /// `spans`, each with its text: up to `UNCITED_CONTEXT` code points of the run on each side.
 fn figures(run: &str) -> Result<Vec<(u32, u32, ClaimKind, String)>, TooLong> {
     let mut ends = clause_ends(run);
-    let (mut start, mut end, mut priced) = (0, 0, false);
-    let found = spans(run, |role, before| match role {
+    let (mut start, mut end, mut clause) = (0, 0, None);
+    let mut offsets = None;
+    let found = spans(run, |role, number| match role {
         NumberRole::Quantity | NumberRole::Code | NumberRole::Time => true,
         NumberRole::DatePart => false,
         NumberRole::Ordinal => {
-            // Numbers arrive in source order. Inspect each clause at most once.
-            if before.len() >= end {
+            let offsets = offsets.get_or_insert_with(|| {
+                run.char_indices()
+                    .map(|(at, _)| at)
+                    .chain([run.len()])
+                    .collect::<Vec<_>>()
+            });
+            let position = offsets[number.start as usize];
+            // Numbers arrive in source order. Normalize each clause at most once.
+            if position >= end {
                 start = end;
                 for next in ends.by_ref() {
                     end = next;
-                    if before.len() < end {
+                    if position < end {
                         break;
                     }
                     start = end;
                 }
-                priced = has_price_context(&run[start..end]);
+                let source_start = offsets.partition_point(|&at| at < start) as u32;
+                clause = Some(OrdinalClause::new(&run[start..end], source_start));
             }
-            !after_position_marker(&before[start..], priced)
+            !clause
+                .as_ref()
+                .is_some_and(|clause| clause.names_position(number))
         }
     })?;
     if found.is_empty() {
