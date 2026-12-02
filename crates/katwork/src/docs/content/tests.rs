@@ -969,3 +969,22 @@ fn formatted_thai_nouns_still_name_positions() {
         assert_eq!(ordinal_figures(text), 0, "{text:?}");
     }
 }
+
+#[test]
+fn reference_words_keep_ordinals_positional_near_prices() {
+    for (text, expected) in [
+        ("See page 12 for the price", 0),
+        ("See No. 12 for the price", 0),
+        ("See item 12 for the price", 0),
+        ("See page 12 for the price list", 0),
+        ("as per page 12", 0),
+        ("See page 12 per the agenda", 0),
+        ("Price: see page 12", 0),
+        ("ตรวจราคาตามข้อ ๑๒", 0),
+        ("ตามข้อ 3 ให้ชำระ 500 บาท", 1),
+        ("ข้อ 3 ให้ชำระ 500 บาท", 1),
+        ("อ่านต่อข้อ 5", 0),
+    ] {
+        assert_eq!(ordinal_figures(text), expected, "{text:?}");
+    }
+}
