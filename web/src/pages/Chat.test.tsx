@@ -301,6 +301,8 @@ describe('posting and streaming', () => {
 
 describe('the event stream', () => {
   test('fresh_load_connects_with_after_param', async () => {
+    // The snapshot should open the stream without advancing the clock.
+    vi.useFakeTimers();
     api({
       [MESSAGES]: page([apiMessage(ASK, 'Earlier', { author: { kind: 'user', id: ME } })], 41),
     });
