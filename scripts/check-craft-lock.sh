@@ -179,7 +179,8 @@ self_test() {
   case_ 1 "features naming rawnind-model" "$(feat rawnind-model)"
   case_ 1 "features naming ssip" "$(feat ssip)"
   case_ 0 "a feature that only starts like patent-codecs" "$(feat patent-codecs-extra)"
-  for feature in patent-codecs soundcraft-engine/patent-codecs soundcraft-engine?/patent-codecs; do
+  for feature in patent-codecs soundcraft-engine/patent-codecs soundcraft-engine?/patent-codecs \
+    whisper speech-download neural-voices download; do
     case_ 1 "features naming $feature among other features" "$(feat "denoise,$feature,mcp")"
     case_ 1 "web_features naming $feature among other features" "$(web_feat "denoise,$feature,mcp")"
   done
