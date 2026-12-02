@@ -788,6 +788,10 @@ async fn first_watchdog_window_includes_claim_latency(pool: PgPool) {
     // Start the hang guard before releasing the gate so neither a late watchdog window nor
     // the database lease itself can expire before the assertion.
     timeout(TTL - Duration::from_secs(5), async {
+        // Fill the bounded hint buffer before reading so the first receive reports Lagged.
+        for seq in 1..=65 {
+            core.events.notify(ThreadId(f.thread), EventSeq(seq));
+        }
         release.send(()).unwrap();
         loop {
             events.recv().await.unwrap();
