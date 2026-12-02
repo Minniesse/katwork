@@ -3224,3 +3224,27 @@ fn the_docx_rs_guard_skips_symlinked_build_output() {
     rust_files(&dir.0, &fuzz, &mut sources);
     assert!(sources.is_empty());
 }
+
+#[test]
+fn the_docx_rs_guard_checks_applied_waivers() {
+    for (code, caught) in [
+        (
+            r#"const DESCRIPTION: &str = "allow(warnings) and #[allow(clippy::all)]";"#,
+            false,
+        ),
+        (
+            "#[allow(renamed_and_removed_lints, clippy::disallowed_method)] fn probe() {}",
+            true,
+        ),
+        (
+            "#[cfg_attr(all(), expect(clippy::style))] fn probe() {}",
+            true,
+        ),
+        (
+            r#"macro_rules! w { ($l:path) => { #[allow($l)] mod probe {} } } w!(clippy::style);"#,
+            true,
+        ),
+    ] {
+        assert_eq!(fixture_source_violation(code).is_some(), caught, "{code}");
+    }
+}
