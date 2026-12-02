@@ -988,3 +988,11 @@ fn reference_words_keep_ordinals_positional_near_prices() {
         assert_eq!(ordinal_figures(text), expected, "{text:?}");
     }
 }
+
+#[test]
+fn thai_per_unit_and_count_prefixes_keep_amounts() {
+    for text in ["คะแนนแต่ละข้อ 12", "ค่าตรวจรายข้อ 12", "จำนวนข้อ 12"]
+    {
+        assert_eq!(ordinal_figures(text), 1, "{text}");
+    }
+}
