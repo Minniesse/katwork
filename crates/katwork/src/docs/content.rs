@@ -8,6 +8,7 @@ use std::collections::HashSet;
 
 use katwork_thai::{NumberRole, TooLong, find_dates, find_numbers, match_key};
 use serde::{Deserialize, Serialize};
+use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
@@ -520,7 +521,7 @@ impl Walk {
     /// Every `Quantity` number and every date in `run`, in order of their start, each with up
     /// to `UNCITED_CONTEXT` code points of the run on each side.
     fn scan(&mut self, run: &str, location: &str) -> Result<(), TooLong> {
-        for (_, _, kind, text) in figures(run, recorded_role)? {
+        for (_, _, kind, text) in figures(run)? {
             self.push(kind, text, location);
         }
         Ok(())
@@ -575,7 +576,7 @@ impl Walk {
         runs.push((run, run_start));
         let mut found: Vec<(u32, u32, ClaimKind, String)> = Vec::new();
         for (run, offset) in &runs {
-            for (start, end, kind, text) in figures(run, recorded_role)? {
+            for (start, end, kind, text) in figures(run)? {
                 found.push((start + offset, end + offset, kind, text));
             }
         }
@@ -614,66 +615,100 @@ impl Walk {
     }
 }
 
-/// Whether a number the scanner read in plain text, after the text `before`, is recorded as a
-/// figure. A quantity is, and so is a reading the scanner tags `Code` or `Time` (`1/2 ล้าน`,
-/// `1٬000`, `5OO`, `12:30`), since a reader sees a figure in each; accepted noise: `COVID-19`,
-/// `5G` and phone numbers are recorded too. An `Ordinal` is recorded unless a noun marker
-/// names a position just before it (`วาระที่`, `ครั้งที่`, `ลำดับที่`, `ข้อ`, `No.`, `#`,
-/// `item`, `agenda`, `section`, `page`): after a bare `ที่` or `หน้า` it is an amount
-/// ("ปิดที่ 1,250 จุด"); accepted noise: `วันที่ 5`, `รุ่นที่ 3`, `ฉบับที่ 3` are recorded.
-/// The parts of a date are not figures (a date is recorded whole). Founder decisions,
-/// 2026-11-27.
-fn recorded_role(role: NumberRole, before: &str) -> bool {
-    match role {
-        NumberRole::Quantity | NumberRole::Code | NumberRole::Time => true,
-        NumberRole::Ordinal => !after_position_marker(before),
-        NumberRole::DatePart => false,
-    }
+const THAI_POSITION_MARKERS: &[&str] = &["วาระที่", "ครั้งที่", "ลำดับที่", "ข้อ"];
+const ASCII_POSITION_MARKERS: &[&str] = &["no.", "#", "item", "agenda", "section", "page"];
+
+fn marker_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}' | '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}'
+    )
 }
 
-/// The noun markers after which a number is a position, not an amount.
-const POSITION_MARKERS: &[&str] = &[
-    "วาระที่",
-    "ครั้งที่",
-    "ลำดับที่",
-    "ข้อ",
-    "no.",
-    "#",
-    "item",
-    "agenda",
-    "section",
-    "page",
-];
+fn word_character(c: char) -> bool {
+    c.is_alphanumeric()
+        || c.general_category_group() == GeneralCategoryGroup::Mark
+        || c.general_category() == GeneralCategory::ConnectorPunctuation
+}
 
-/// Whether a standalone position marker ends `before` (ignoring trailing spaces and case).
-fn after_position_marker(before: &str) -> bool {
-    use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
+/// The text before a case-insensitive ASCII marker at a word edge.
+fn before_ascii_marker<'a>(text: &'a str, marker: &str) -> Option<&'a str> {
+    let (left, tail) = text.split_at_checked(text.len().checked_sub(marker.len())?)?;
+    (tail.eq_ignore_ascii_case(marker)
+        && !left
+            .trim_end_matches(marker_format)
+            .ends_with(word_character))
+    .then_some(left)
+}
 
-    let end = before.trim_end();
-    let separated = end.len() < before.len();
-    POSITION_MARKERS.iter().any(|marker| {
-        // The dot in `No.5` marks the word edge. A glued `#12` can be an amount.
-        if !separated && *marker != "no." {
-            return false;
+/// Thai markers can touch other words or digits. The Thai per-unit prefix and
+/// pricing or currency context keep ambiguous ordinals in the uncited figures.
+fn after_position_marker(before: &str, priced: bool) -> bool {
+    let separator = |c: char| c.is_whitespace() || marker_format(c);
+    let end = before.trim_end_matches(separator);
+
+    for &marker in THAI_POSITION_MARKERS {
+        if let Some(left) = end.strip_suffix(marker) {
+            return !left.trim_end_matches(separator).ends_with("ต่อ")
+                && !(marker == "ข้อ" && priced);
         }
-        let Some((left, tail)) = end.split_at_checked(end.len().saturating_sub(marker.len()))
-        else {
-            return false;
-        };
-        tail.eq_ignore_ascii_case(marker)
-            && !left.chars().next_back().is_some_and(|c| {
-                c.is_alphanumeric()
-                    || c.general_category_group() == GeneralCategoryGroup::Mark
-                    || c.general_category() == GeneralCategory::ConnectorPunctuation
-            })
+    }
+
+    let spaced = before[end.len()..].chars().any(char::is_whitespace);
+    ASCII_POSITION_MARKERS.iter().any(|marker| {
+        (spaced || *marker == "no.")
+            && !(priced && matches!(*marker, "no." | "page"))
+            && before_ascii_marker(end, marker).is_some()
     })
+}
+
+fn has_price_context(clause: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "per", "price", "usd", "thb", "eur", "gbp", "jpy", "cny", "cad", "aud", "sgd", "hkd",
+        "chf", "dollar", "dollars", "baht", "euro", "euros", "pound", "pounds", "yen", "yuan",
+        "rupee", "rupees", "ringgit",
+    ];
+    clause.contains("ราคา")
+        || clause.contains("บาท")
+        || clause.contains("ดอลลาร์")
+        || clause.contains("ยูโร")
+        || clause
+            .chars()
+            .any(|c| c.general_category() == GeneralCategory::CurrencySymbol)
+        || clause
+            .split(|c| !word_character(c))
+            .any(|word| word == "ต่อ" || WORDS.iter().any(|cue| word.eq_ignore_ascii_case(cue)))
+}
+
+/// Byte ends of clauses, leaving a decimal point or the dot in `No. 12` inside the clause.
+fn clause_ends(run: &str) -> impl Iterator<Item = usize> + '_ {
+    run.match_indices(['.', ';', '!', '?', '\n', '\r', '。', '！', '？'])
+        .filter_map(move |(at, stop)| {
+            let end = at + stop.len();
+            if stop == "." {
+                let (left, right) = (&run[..at], &run[end..]);
+                let digit = |c| katwork_thai::fold_digit(c).is_some();
+                let decimal = left.ends_with(digit) && right.starts_with(digit);
+                let number_label = before_ascii_marker(left, "no").is_some()
+                    && right
+                        .trim_start_matches(|c: char| {
+                            marker_format(c) || (c.is_whitespace() && !matches!(c, '\r' | '\n'))
+                        })
+                        .starts_with(digit);
+                if decimal || number_label {
+                    return None;
+                }
+            }
+            Some(end)
+        })
+        .chain(std::iter::once(run.len()))
 }
 
 /// The figures of `run`: every number whose role `keep` accepts and every date, in order of
 /// their start, each as its code-point range and kind.
 fn spans(
     run: &str,
-    keep: impl Fn(NumberRole, &str) -> bool,
+    mut keep: impl FnMut(NumberRole, &str) -> bool,
 ) -> Result<Vec<(u32, u32, ClaimKind)>, TooLong> {
     if run.is_empty() {
         return Ok(Vec::new());
@@ -748,11 +783,28 @@ fn unfolded_numerals(run: &str, found: &[(u32, u32, ClaimKind)]) -> Vec<(u32, u3
 }
 
 /// `spans`, each with its text: up to `UNCITED_CONTEXT` code points of the run on each side.
-fn figures(
-    run: &str,
-    keep: impl Fn(NumberRole, &str) -> bool,
-) -> Result<Vec<(u32, u32, ClaimKind, String)>, TooLong> {
-    let found = spans(run, keep)?;
+fn figures(run: &str) -> Result<Vec<(u32, u32, ClaimKind, String)>, TooLong> {
+    let mut ends = clause_ends(run);
+    let (mut start, mut end, mut priced) = (0, 0, false);
+    let found = spans(run, |role, before| match role {
+        NumberRole::Quantity | NumberRole::Code | NumberRole::Time => true,
+        NumberRole::DatePart => false,
+        NumberRole::Ordinal => {
+            // Numbers arrive in source order. Inspect each clause at most once.
+            if before.len() >= end {
+                start = end;
+                for next in ends.by_ref() {
+                    end = next;
+                    if before.len() < end {
+                        break;
+                    }
+                    start = end;
+                }
+                priced = has_price_context(&run[start..end]);
+            }
+            !after_position_marker(&before[start..], priced)
+        }
+    })?;
     if found.is_empty() {
         return Ok(Vec::new());
     }

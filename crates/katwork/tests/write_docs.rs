@@ -2234,6 +2234,14 @@ fn rust_files(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<std::
     for entry in std::fs::read_dir(dir).unwrap().flatten() {
         let path = entry.path();
         let relative = path.strip_prefix(root).unwrap_or(&path);
+        if entry.file_type().unwrap().is_symlink() {
+            assert!(
+                !path.is_dir() && !path.extension().is_some_and(|ext| ext == "rs"),
+                "{} is a symlink in the Rust source scan",
+                path.display()
+            );
+            continue;
+        }
         if path.is_dir() {
             if !skipped(relative) {
                 rust_files(root, &path, out);
@@ -2717,7 +2725,7 @@ fn the_docx_rs_guard_refuses_lint_waivers_and_non_rust_includes() {
             "#[path = \"../tests/support/cancel.rs\"] mod cancel;",
             false,
         ),
-        ("include!(\"gen.rs\");", false),
+        ("include!(\"docs/write_docx.rs\");", false),
         ("#[allow(clippy::disallowed_types)]", false),
     ] {
         assert_eq!(fixture_source_violation(code).is_some(), caught, "{code}");
@@ -2808,10 +2816,16 @@ fn lint_waiver(code: &str) -> Option<String> {
         for (at, _) in compact.match_indices(lint) {
             let args = &compact[at + lint.len()..];
             let args = &args[..args.find(')').unwrap_or(args.len())];
-            if args.split(',').any(|a| a == "clippy::disallowed_methods") {
-                return Some(format!(
-                    "a `{lint}..)` waiving clippy::disallowed_methods outside the reviewed exceptions"
-                ));
+            for arg in args.split(',') {
+                let group = arg.replace("r#", "");
+                if matches!(
+                    group.as_str(),
+                    "clippy::disallowed_methods" | "clippy::style" | "clippy::all" | "warnings"
+                ) {
+                    return Some(format!(
+                        "a `{lint}{group})` waiving the DOCX reader ban outside the reviewed exceptions"
+                    ));
+                }
             }
         }
     }
@@ -2864,7 +2878,10 @@ fn the_docx_rs_guard_resolves_every_include() {
         assert!(fixture_source_violation(code).is_some(), "{code}");
     }
     // A `.rs` target must land inside a scanned folder.
-    let root = Path::new("/repo");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
     let lib = root.join("crates/katwork/src/lib.rs");
     for (target, inside) in [
         ("../../../docs/zzr.rs", false),
@@ -2873,7 +2890,7 @@ fn the_docx_rs_guard_resolves_every_include() {
         ("../../../fuzz/corpus/x.rs", false),
         ("../../../target/x.rs", false),
     ] {
-        assert_eq!(lands_in_scan(root, &lib, target), inside, "{target}");
+        assert_eq!(lands_in_scan(&root, &lib, target), inside, "{target}");
     }
 }
 
@@ -2883,11 +2900,15 @@ fn include_targets(code: &str) -> Result<Vec<String>, String> {
         .parse::<TokenStream>()
         .map_err(|err| format!("cannot tokenize source: {err}"))?;
     let mut targets = Vec::new();
-    collect_include_targets(tokens, &mut targets)?;
+    collect_include_targets(tokens, &mut targets, false)?;
     Ok(targets)
 }
 
-fn collect_include_targets(tokens: TokenStream, targets: &mut Vec<String>) -> Result<(), String> {
+fn collect_include_targets(
+    tokens: TokenStream,
+    targets: &mut Vec<String>,
+    nested: bool,
+) -> Result<(), String> {
     let tokens: Vec<_> = tokens.into_iter().collect();
     for (at, token) in tokens.iter().enumerate() {
         let rest = &tokens[at + 1..];
@@ -2899,6 +2920,10 @@ fn collect_include_targets(tokens: TokenStream, targets: &mut Vec<String>) -> Re
             let meta = syn::parse2(attr.stream()).map_err(|err| err.to_string())?;
             collect_path_attributes(meta, targets)?;
             if targets.len() != before {
+                // A nested group can be an inline module or expand into one.
+                if nested {
+                    return Err("a nested `path` attribute".into());
+                }
                 while let Some((false, _, rest)) = source_attribute(after) {
                     after = rest;
                 }
@@ -2932,10 +2957,13 @@ fn collect_include_targets(tokens: TokenStream, targets: &mut Vec<String>) -> Re
         {
             return Err("an import of `include`".into());
         }
-        if matches!(token, TokenTree::Ident(ident) if ident == "include" || ident == "r#include")
-            && let [TokenTree::Punct(bang), TokenTree::Group(args), ..] = rest
-            && bang.as_char() == '!'
-        {
+        if matches!(token, TokenTree::Ident(ident) if ident == "include" || ident == "r#include") {
+            let [TokenTree::Punct(bang), TokenTree::Group(args), ..] = rest else {
+                return Err("a bare `include` identifier".into());
+            };
+            if bang.as_char() != '!' {
+                return Err("a bare `include` identifier".into());
+            }
             let parse_literal = |input: syn::parse::ParseStream| {
                 let literal: LitStr = input.parse()?;
                 input.parse::<Option<Token![,]>>()?;
@@ -2947,7 +2975,7 @@ fn collect_include_targets(tokens: TokenStream, targets: &mut Vec<String>) -> Re
             targets.push(target);
         }
         if let TokenTree::Group(group) = token {
-            collect_include_targets(group.stream(), targets)?;
+            collect_include_targets(group.stream(), targets, true)?;
         }
     }
     Ok(())
@@ -3015,32 +3043,34 @@ fn contains_include_name(token: &TokenTree) -> bool {
 /// Whether `target`, named by `#[path]` or `include!` in `file`, resolves (relative to that
 /// file's folder) to a `.rs` file inside a scanned, non-skipped folder of `root`.
 fn lands_in_scan(root: &std::path::Path, file: &std::path::Path, target: &str) -> bool {
-    use std::path::{Component, PathBuf};
-    let joined = file.parent().unwrap_or(root).join(target);
-    let mut resolved = PathBuf::new();
-    for part in joined.components() {
-        match part {
-            Component::ParentDir => {
-                resolved.pop();
-            }
-            Component::CurDir => {}
-            other => resolved.push(other),
-        }
+    let target = std::path::Path::new(target);
+    if target.extension().is_none_or(|ext| ext != "rs") {
+        return false;
     }
+    let Ok(resolved) = file.parent().unwrap_or(root).join(target).canonicalize() else {
+        return false;
+    };
     let Ok(relative) = resolved.strip_prefix(root) else {
         return false;
     };
     let scanned = matches!(
         relative.components().next(),
-        Some(Component::Normal(first)) if first == "crates" || first == "fuzz"
+        Some(std::path::Component::Normal(first)) if first == "crates" || first == "fuzz"
     );
-    scanned && relative.extension().is_some_and(|e| e == "rs") && !relative.ancestors().any(skipped)
+    scanned
+        && resolved.is_file()
+        && relative.extension().is_some_and(|e| e == "rs")
+        && !is_self(relative)
+        && !relative.ancestors().any(skipped)
 }
 
 #[test]
 fn the_docx_rs_guard_checks_decoded_paths() {
     use std::path::Path;
-    let root = Path::new("/repo");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
     let lib = root.join("crates/katwork/src/lib.rs");
     for code in [
         r#"#[path = "..\x2f..\x2f..\x2fdocs/zzr.rs"] mod zzr;"#,
@@ -3049,7 +3079,7 @@ fn the_docx_rs_guard_checks_decoded_paths() {
     ] {
         let targets = include_targets(code).unwrap();
         assert_eq!(targets, ["../../../docs/zzr.rs"], "{code}");
-        assert!(!lands_in_scan(root, &lib, &targets[0]), "{code}");
+        assert!(!lands_in_scan(&root, &lib, &targets[0]), "{code}");
     }
 }
 
@@ -3067,10 +3097,13 @@ fn the_docx_rs_guard_refuses_include_imports() {
 #[test]
 fn the_docx_rs_guard_refuses_raw_path() {
     for code in [
-        r#"#[r#path = "zzg/b.txt"] pub mod zzb;"#,
-        r#"#[r#cfg_attr(all(), r#path = "zzg/b.txt")] pub mod zzb;"#,
+        r#"#[r#path = "docs/write_docx.rs"] pub mod zzb;"#,
+        r#"#[r#cfg_attr(all(), r#path = "docs/write_docx.rs")] pub mod zzb;"#,
     ] {
-        assert!(fixture_source_violation(code).is_some(), "{code}");
+        assert!(
+            include_targets(code).is_err_and(|why| why.contains("raw")),
+            "{code}"
+        );
     }
 }
 
@@ -3085,7 +3118,77 @@ fn the_docx_rs_guard_refuses_path_on_inline_modules() {
     }
 }
 
+#[test]
+fn the_docx_rs_guard_refuses_paths_inside_inline_modules() {
+    for code in [
+        r#"mod corpus { #[path = "canary.rs"] pub mod m; }"#,
+        r#"mod nested { pub mod corpus { #[cfg_attr(all(), path = "canary.rs")] pub mod m; } }"#,
+    ] {
+        let root = std::path::Path::new("/repo");
+        let build = root.join("fuzz/build.rs");
+        assert!(
+            source_guard_violation(root, &build, code).is_some_and(|why| why.contains("nested")),
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn the_docx_rs_guard_refuses_include_macro_fragments() {
+    for (fragment, name) in [
+        ("ident", "include"),
+        ("ident", "r#include"),
+        ("path", "std::include"),
+    ] {
+        let code = format!(
+            "macro_rules! call {{ ($m:{fragment}, $p:literal) => {{ $m!($p) }} }}
+             call!({name}, \"outside.txt\");"
+        );
+        assert!(include_targets(&code).is_err(), "{code}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_docx_rs_guard_resolves_symlinks_before_parent_components() {
+    let dir = TestDir::new();
+    let root = dir.0.canonicalize().unwrap();
+    let src = root.join("crates/a/src");
+    let outside = root.join("docs");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::create_dir_all(outside.join("nested")).unwrap();
+    std::fs::write(src.join("canary.rs"), "").unwrap();
+    std::fs::write(outside.join("canary.rs"), "").unwrap();
+    std::os::unix::fs::symlink(outside.join("nested"), src.join("shared")).unwrap();
+    assert!(
+        source_guard_violation(
+            &root,
+            &src.join("lib.rs"),
+            r#"include!("shared/../canary.rs");"#,
+        )
+        .is_some_and(|why| why.contains("outside the scanned folders"))
+    );
+}
+
+#[test]
+fn the_docx_rs_guard_refuses_lint_groups_that_waive_the_reader_ban() {
+    for (attribute, group) in [
+        ("allow", "clippy::style"),
+        ("allow", "clippy::all"),
+        ("expect", "warnings"),
+    ] {
+        let code = format!("#![{attribute}({group})]");
+        assert!(
+            fixture_source_violation(&code).is_some_and(|why| why.contains(group)),
+            "{code}"
+        );
+    }
+}
+
 fn fixture_source_violation(code: &str) -> Option<String> {
-    let root = std::path::Path::new("/repo");
-    source_guard_violation(root, &root.join("crates/katwork/src/lib.rs"), code)
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    source_guard_violation(&root, &root.join("crates/katwork/src/lib.rs"), code)
 }
