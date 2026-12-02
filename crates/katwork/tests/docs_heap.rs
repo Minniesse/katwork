@@ -668,13 +668,9 @@ fn many_pdf_actual_text_spans_stay_within_the_budget() {
     let (result, peak) = read(&pdf(16), &memory);
     assert_eq!(result, Err(DocError::TooComplex("memory")));
     assert!(peak < 14 << 20, "peak {peak}");
-    // Keep the default cap pinned and exercise the same cumulative cap on a small read.
+    // Restore the wide span count at the previous per-span size and default output cap.
     assert_eq!(DocLimits::default().max_output_bytes, 50 << 20);
-    let output = DocLimits {
-        max_output_bytes: 180 << 10,
-        ..DocLimits::default()
-    };
-    let (result, peak) = read(&pdf(4), &output);
+    let (result, peak) = read(&pdf(900), &DocLimits::default());
     assert_eq!(result, Err(DocError::TooComplex("actual_text")));
     assert!(peak < 256 << 20, "peak {peak}");
 }
