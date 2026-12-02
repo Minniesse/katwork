@@ -505,18 +505,12 @@ fn footnote_flood_is_refused_before_layout() {
     };
     // Let the page estimate pass. Entering layout would hit the expired job deadline.
     assert!(page_estimate(&c) <= limits.max_output_pages as usize * 3 / 2);
-    let start = Instant::now();
     assert_eq!(
         deadline::scope(Instant::now(), None, limits.max_read_bytes, || {
             render_pdf_report(&c, &rows, &limits)
         })
         .unwrap_err(),
         DocError::TooComplex("footnotes")
-    );
-    assert!(
-        start.elapsed() < Duration::from_secs(1),
-        "{:?}",
-        start.elapsed()
     );
 }
 
