@@ -3209,3 +3209,18 @@ fn the_docx_rs_guard_refuses_attribute_macro_fragments() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn the_docx_rs_guard_skips_symlinked_build_output() {
+    let dir = TestDir::new();
+    let fuzz = dir.0.join("fuzz");
+    let build = dir.0.join("build");
+    std::fs::create_dir(&fuzz).unwrap();
+    std::fs::create_dir(&build).unwrap();
+    std::fs::write(build.join("probe.rs"), "").unwrap();
+    std::os::unix::fs::symlink(&build, fuzz.join("target")).unwrap();
+    let mut sources = Vec::new();
+    rust_files(&dir.0, &fuzz, &mut sources);
+    assert!(sources.is_empty());
+}
