@@ -771,7 +771,10 @@ async fn first_watchdog_window_includes_claim_latency(pool: PgPool) {
         .await
         .unwrap();
     let fake = FakeProvider::scripted(vec![answer()]);
-    let core = Arc::new(core(&worker_pool).with_registry(registry(Arc::new(fake.clone()))));
+    let mut core = core(&worker_pool).with_registry(registry(Arc::new(fake.clone())));
+    // Renewal and abandonment can briefly contend for the same database rows.
+    Arc::get_mut(&mut core.config).unwrap().lock_timeout = Duration::from_secs(30);
+    let core = Arc::new(core);
     let mut events = core.events.subscribe(ThreadId(f.thread));
     let mut workers = worker::spawn_pool(core.clone(), 1, TTL);
     timeout(Duration::from_secs(30), entered)
