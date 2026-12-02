@@ -9,6 +9,13 @@ mod routes;
 pub mod static_files;
 pub mod transport;
 
+#[cfg(test)]
+extern crate self as katwork_server;
+#[cfg(test)]
+#[allow(dead_code, reason = "Support is shared with integration tests")]
+#[path = "../tests/support/mod.rs"]
+mod test_support;
+
 use std::{sync::Arc, thread::JoinHandle, time::Duration};
 
 use katwork::{
