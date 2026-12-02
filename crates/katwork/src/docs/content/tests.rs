@@ -939,3 +939,26 @@ fn all_ordinal_nouns_can_introduce_a_price() {
         assert_eq!(ordinal_figures(text), 1, "{text}");
     }
 }
+
+#[test]
+fn format_characters_and_normalization_do_not_hide_amounts() {
+    for (text, written_number) in [
+        ("ที่\u{200e}page 12", "12"),
+        ("ที่\u{2061}item 12", "12"),
+        ("ที่\u{2066}page 12", "12"),
+        ("ที่\u{0600}page 12", "12"),
+        ("ค่าต่\u{200b}อข้อ ๑๒", "๑๒"),
+        ("ค่าต่อ\u{2062}ข้อ ๑๒", "๑๒"),
+        ("ต่อ\u{200e}วาระที่ ๓", "๓"),
+    ] {
+        let spans = figures(text).unwrap();
+        assert_eq!(spans.len(), 1, "{text:?}");
+        let (start, end, ..) = &spans[0];
+        let raw = text
+            .chars()
+            .skip(*start as usize)
+            .take((end - start) as usize)
+            .collect::<String>();
+        assert_eq!(raw, written_number, "{text:?}");
+    }
+}
