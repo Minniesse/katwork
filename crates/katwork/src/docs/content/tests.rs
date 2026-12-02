@@ -912,3 +912,14 @@ fn time_short_ordinals() {
     eprintln!("{MAX_CHARS} code points in {:?}", start.elapsed());
     assert!(figures.is_empty());
 }
+
+#[test]
+fn price_cues_survive_abbreviation_periods() {
+    for text in [
+        "Printing: page 12 U.S. dollars",
+        "Rate per impression (incl. tax): page 12",
+        "Price (excl. tax): No. 12",
+    ] {
+        assert_eq!(ordinal_figures(text), 1, "{text}");
+    }
+}
