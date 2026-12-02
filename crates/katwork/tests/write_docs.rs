@@ -3192,3 +3192,20 @@ fn fixture_source_violation(code: &str) -> Option<String> {
         .unwrap();
     source_guard_violation(&root, &root.join("crates/katwork/src/lib.rs"), code)
 }
+
+#[test]
+fn the_docx_rs_guard_refuses_attribute_macro_fragments() {
+    for code in [
+        r#"macro_rules! module { ($a:meta) => { #[$a] mod probe; } }
+           module!(path = "../../../docs/canary.rs");"#,
+        r#"macro_rules! module { ($n:ident) => { #[$n = "../../../docs/canary.rs"] mod probe; } }
+           module!(path);"#,
+        r#"macro_rules! module { ($a:meta) => { #![$a] } }
+           module!(r#path = "../../../docs/canary.rs");"#,
+    ] {
+        assert!(
+            fixture_source_violation(code).is_some_and(|why| why.contains("attribute fragment")),
+            "{code}"
+        );
+    }
+}
