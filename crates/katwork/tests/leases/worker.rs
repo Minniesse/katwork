@@ -794,7 +794,10 @@ async fn first_watchdog_window_includes_claim_latency(pool: PgPool) {
         }
         release.send(()).unwrap();
         loop {
-            events.recv().await.unwrap();
+            match events.recv().await {
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(error) => panic!("event stream closed: {error}"),
+            }
             if outcome(&pool, JobId(f.job)).await.0.is_some() {
                 break;
             }
