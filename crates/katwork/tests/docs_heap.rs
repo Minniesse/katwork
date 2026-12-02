@@ -649,20 +649,32 @@ fn many_pdf_actual_text_spans_stay_within_the_budget() {
         );
         doc.build()
     };
-    let read = |bytes: &[u8], budget: u64| {
+    let read = |bytes: &[u8], limits: &DocLimits| {
         let started = Instant::now();
         heap::measure(|| {
-            deadline::scope(started + Duration::from_secs(120), None, budget, || {
-                docs::extract(MediaKind::Pdf, bytes, &DocLimits::default()).map(drop)
-            })
+            deadline::scope(
+                started + Duration::from_secs(120),
+                None,
+                limits.max_read_bytes,
+                || docs::extract(MediaKind::Pdf, bytes, limits).map(drop),
+            )
         })
     };
-    // 12 MiB of span text, under the output cap: the budget stops it.
-    let (result, peak) = read(&pdf(200), 64 << 20);
+    // Scale the heap budget so the test still catches checks that skip large span items.
+    let memory = DocLimits {
+        max_read_bytes: 8 << 20,
+        ..DocLimits::default()
+    };
+    let (result, peak) = read(&pdf(16), &memory);
     assert_eq!(result, Err(DocError::TooComplex("memory")));
-    assert!(peak < 96 << 20, "peak {peak}");
-    // 53 MiB of span text, past the output cap, under the default budget.
-    let (result, peak) = read(&pdf(900), 1 << 30);
+    assert!(peak < 14 << 20, "peak {peak}");
+    // Keep the default cap pinned and exercise the same cumulative cap on a small read.
+    assert_eq!(DocLimits::default().max_output_bytes, 50 << 20);
+    let output = DocLimits {
+        max_output_bytes: 180 << 10,
+        ..DocLimits::default()
+    };
+    let (result, peak) = read(&pdf(4), &output);
     assert_eq!(result, Err(DocError::TooComplex("actual_text")));
     assert!(peak < 256 << 20, "peak {peak}");
 }
