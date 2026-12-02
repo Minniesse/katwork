@@ -578,7 +578,7 @@ async fn many_refs_to_one_large_block_stay_bounded(pool: PgPool) {
     let env = Env::new(pool).await;
     let big = format!("{THAI} {}", "ก".repeat(50_000));
     let src = env.src("big.txt", vec![text_block(1, &big)]).await;
-    let cite = env.cite_span(src.spans[0]).await;
+    let cite = env.cite_quote(src.spans[0], THAI).await;
     let (version, artifact) = env.write_plain("out").await;
     let claims = (0..20).map(|i| new_claim(i, THAI, &[cite])).collect();
     env.insert_claims(version, artifact, claims).await;
