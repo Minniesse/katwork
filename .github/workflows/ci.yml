@@ -107,6 +107,7 @@ jobs:
     timeout-minutes: 60
     env:
       COMPOSE_PROJECT_NAME: katwork-ci-${{ github.run_id }}-${{ github.run_attempt }}-load
+      KATWORK_IMAGE: katwork:ci-${{ github.run_id }}-${{ github.run_attempt }}-load
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -168,7 +169,7 @@ jobs:
         run: |
           args=()
           for p in $PACKAGES; do args+=(-p "$p"); done
-          taskset -c 0,1 cargo test --locked "${args[@]}"
+          taskset -c 0,1 cargo test --locked --no-fail-fast "${args[@]}"
       - name: Clean up Docker test resources
         if: always()
         run: bash scripts/ci-cleanup.sh

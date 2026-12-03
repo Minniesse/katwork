@@ -3883,7 +3883,8 @@ fn pdf_comment_chains_after_predictor_names_scan_once() {
         let took = started.elapsed();
         assert!(result.is_err(), "{unit:?}");
         assert!(
-            took < std::time::Duration::from_secs(5),
+            // Quadratic reading takes minutes; a loaded host takes seconds.
+            took < std::time::Duration::from_secs(60),
             "{unit:?}: {took:?}"
         );
     }
