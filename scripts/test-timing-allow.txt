@@ -1,0 +1,132 @@
+# Known timing-sensitive test code; see scripts/check-test-timing.sh. Format: <path>:<trimmed line><TAB><reason>.
+# KNOWN DEBT entries should be made load-independent and removed; nothing may be added without a reason.
+crates/katwork/src/artifacts/tools/cache.rs:cache.get(&key(1), t0 + FAILED_TTL - Duration::from_secs(1)),	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork/src/models/rig_adapter.rs:read: Duration::from_secs(2),	short timeout configured on purpose, then provoked deterministically or on a paused clock; review if it flakes
+crates/katwork/src/models/rig_adapter.rs:connect: Duration::from_secs(2),	short timeout configured on purpose, then provoked deterministically or on a paused clock; review if it flakes
+crates/katwork/src/models/rig_adapter.rs:assert!(start.elapsed() > Duration::from_secs(30));	lower bound on elapsed time; a busy host only lengthens it
+crates/katwork/tests/agent/read_tools.rs:h.limits.tool_timeout = Duration::from_millis(300);	short timeout configured on purpose, then provoked deterministically or on a paused clock; review if it flakes
+crates/katwork/tests/agent/read_tools.rs:h.input.deadline = tokio::time::Instant::now() + Duration::from_millis(200);	short timeout configured on purpose, then provoked deterministically or on a paused clock; review if it flakes
+crates/katwork/tests/agent/read_tools.rs:h.limits.tool_timeout = Duration::from_millis(300);	short timeout configured on purpose, then provoked deterministically or on a paused clock; review if it flakes
+crates/katwork/tests/agent/review.rs:h.lock_timeout = Duration::from_millis(37);	short timeout configured on purpose, then provoked deterministically or on a paused clock; review if it flakes
+crates/katwork/tests/agent/review.rs:h.lock_timeout = Duration::from_millis(37);	short timeout configured on purpose, then provoked deterministically or on a paused clock; review if it flakes
+crates/katwork/tests/agent.rs:Duration::from_secs(2),	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork/tests/artifacts.rs:let mut rate = RateCheck::new(1_000, Duration::from_secs(1));	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork/tests/artifacts.rs:let mut rate = RateCheck::new(1_000, Duration::from_secs(1));	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork/tests/artifacts.rs:let mut rate = RateCheck::new(1_000, Duration::from_secs(1));	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork/tests/artifacts.rs:let mut off = RateCheck::new(0, Duration::from_secs(1));	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork/tests/artifacts.rs:let mut rate = RateCheck::new(1_000, Duration::from_secs(1));	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork/tests/artifacts.rs:let mut rate = RateCheck::new(1_048_576, Duration::from_millis(200));	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork/tests/artifacts.rs:assert_eq!(start.elapsed(), Duration::from_millis(200));	elapsed time on a paused tokio clock, exact by construction
+crates/katwork/tests/cite.rs:tokio::time::sleep(std::time::Duration::from_millis(20)).await;	short pause between polls or to yield, not a deadline an assertion depends on
+crates/katwork/tests/config.rs:std::time::Duration::from_millis(100)	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork/tests/docs_read.rs:tokio::time::sleep(Duration::from_millis(1)).await;	short pause between polls or to yield, not a deadline an assertion depends on
+crates/katwork/tests/docs_read.rs:let deadline = tokio::time::Instant::now() + Duration::from_millis(1);	short timeout configured on purpose, then provoked deterministically or on a paused clock; review if it flakes
+crates/katwork/tests/docs_read.rs:let pool = pool(1, Duration::from_millis(50));	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork/tests/docs_read.rs:tokio::time::sleep(Duration::from_millis(200)).await;	short pause between polls or to yield, not a deadline an assertion depends on
+crates/katwork/tests/docs_read.rs:let pool = pool(1, Duration::from_millis(50));	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork/tests/docs_read.rs:let deadline = tokio::time::Instant::now() + Duration::from_millis(50);	short timeout configured on purpose, then provoked deterministically or on a paused clock; review if it flakes
+crates/katwork/tests/docs_read.rs:const CALL: Duration = Duration::from_millis(10);	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork/tests/docs_read.rs:while done.elapsed() <= CALL * 3 {	KNOWN DEBT: upper bound or loop bound on elapsed time; fails on a busy host
+crates/katwork/tests/docs_read.rs:std::thread::sleep(Duration::from_millis(1));	blocking pause inside a deliberately slow test double
+crates/katwork/tests/docs_read.rs:() = tokio::time::sleep(Duration::from_millis(1)) => {}	short pause between polls or to yield, not a deadline an assertion depends on
+crates/katwork/tests/docs_read.rs:tokio::time::sleep(Duration::from_millis(20)).await;	short pause between polls or to yield, not a deadline an assertion depends on
+crates/katwork/tests/docs_read.rs:let pool = pool(1, Duration::from_millis(50));	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork/tests/docs_read.rs:tokio::time::sleep(Duration::from_millis(20)).await;	short pause between polls or to yield, not a deadline an assertion depends on
+crates/katwork/tests/docs_read.rs:let pool = pool(2, Duration::from_millis(10));	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork/tests/docs_read.rs:tokio::time::sleep(Duration::from_millis(50)).await;	short pause between polls or to yield, not a deadline an assertion depends on
+crates/katwork/tests/docs_read.rs:tokio::time::sleep(Duration::from_millis(1)).await;	short pause between polls or to yield, not a deadline an assertion depends on
+crates/katwork/tests/docs_read.rs:let three = Duration::from_millis(30);	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork/tests/docs_read.rs:tokio::time::sleep(Duration::from_millis(1)).await;	short pause between polls or to yield, not a deadline an assertion depends on
+crates/katwork/tests/docs_read.rs:watchdog::spawn(watchdog, Duration::from_millis(10))	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork/tests/docs_xlsx.rs:assert!(started.elapsed() < Duration::from_secs(5));	KNOWN DEBT: upper bound or loop bound on elapsed time; fails on a busy host
+crates/katwork/tests/events.rs:sink_with_lock_timeout(pool, f, Duration::from_millis(200))	KNOWN DEBT: 1 to 2 s bound on an awaited event; short for a busy host
+crates/katwork/tests/events.rs:c.push("", now + Duration::from_millis(100)),	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork/tests/models.rs:first_chunk: Duration::from_secs(2),	short timeout configured on purpose, then provoked deterministically or on a paused clock; review if it flakes
+crates/katwork/tests/models.rs:assert!(start.elapsed() >= Duration::from_secs(80));	lower bound on elapsed time; a busy host only lengthens it
+crates/katwork/tests/rig_fixtures.rs:Self::start(chunks, status, hold, "", Duration::from_millis(5), false).await	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork/tests/rig_fixtures.rs:tokio::time::timeout(Duration::from_millis(100), task)	KNOWN DEBT: 1 to 2 s bound on an awaited event; short for a busy host
+crates/katwork/tests/rig_fixtures.rs:tokio::time::timeout(Duration::from_secs(1), server.closed.notified())	KNOWN DEBT: 1 to 2 s bound on an awaited event; short for a busy host
+crates/katwork/tests/rig_fixtures.rs:Duration::from_secs(1),	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork/tests/rig_fixtures.rs:tokio::time::timeout(Duration::from_millis(100), target.accept())	KNOWN DEBT: 1 to 2 s bound on an awaited event; short for a busy host
+crates/katwork/tests/rig_fixtures.rs:read: Duration::from_secs(2),	short timeout configured on purpose, then provoked deterministically or on a paused clock; review if it flakes
+crates/katwork/tests/rig_fixtures.rs:read: Duration::from_secs(2),	short timeout configured on purpose, then provoked deterministically or on a paused clock; review if it flakes
+crates/katwork/tests/rig_fixtures.rs:tokio::time::timeout(Duration::from_millis(50), target.accept())	KNOWN DEBT: 1 to 2 s bound on an awaited event; short for a busy host
+crates/katwork/tests/rig_fixtures.rs:std::thread::sleep(Duration::from_millis(2));	blocking pause inside a deliberately slow test double
+crates/katwork/tests/rig_fixtures.rs:start.elapsed() < Duration::from_secs(5),	KNOWN DEBT: upper bound or loop bound on elapsed time; fails on a busy host
+crates/katwork/tests/schema.rs:tokio::time::timeout(Duration::from_millis(100), check.as_mut())	KNOWN DEBT: 1 to 2 s bound on an awaited event; short for a busy host
+crates/katwork/tests/schema.rs:tokio::time::sleep(Duration::from_millis(10)).await;	short pause between polls or to yield, not a deadline an assertion depends on
+crates/katwork/tests/schema.rs:tokio::time::sleep(Duration::from_millis(10)).await;	short pause between polls or to yield, not a deadline an assertion depends on
+crates/katwork/tests/smoke_fixtures.rs:call_timeout: Duration::from_millis(10),	short timeout configured on purpose, then provoked deterministically or on a paused clock; review if it flakes
+crates/katwork/tests/smoke_fixtures.rs:tokio::time::sleep(Duration::from_millis(5)).await;	short pause between polls or to yield, not a deadline an assertion depends on
+crates/katwork/tests/smoke_fixtures.rs:Duration::from_millis(200)	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork/tests/support/cancel_sql.rs:const POLL: Duration = Duration::from_millis(20);	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork/tests/support/connect.rs:connect_with(pool_options().acquire_timeout(Duration::from_secs(1)), &url),	KNOWN DEBT: 1 to 2 s bound on an awaited event; short for a busy host
+crates/katwork/tests/support/connect.rs:connect_with(pool_options().acquire_timeout(Duration::from_secs(1)), &url),	KNOWN DEBT: 1 to 2 s bound on an awaited event; short for a busy host
+crates/katwork/tests/support/locks.rs:const POLL: Duration = Duration::from_millis(20);	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork/tests/write_docs.rs:tokio::time::sleep(std::time::Duration::from_millis(20)).await;	short pause between polls or to yield, not a deadline an assertion depends on
+crates/katwork/tests/write_docs.rs:std::thread::sleep(std::time::Duration::from_millis(5));	blocking pause inside a deliberately slow test double
+crates/katwork-server/src/log_throttle.rs:assert!(!throttle.should_log("first", start + Duration::from_secs(1)));	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork-server/src/log_throttle.rs:assert!(throttle.should_log("second", start + Duration::from_secs(1)));	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork-server/src/routes/auth.rs:tokio::time::timeout(Duration::from_secs(2), work.drained())	KNOWN DEBT: 1 to 2 s bound on an awaited event; short for a busy host
+crates/katwork-server/src/transport.rs:Duration::from_millis(500),	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork-server/src/transport.rs:tokio::time::sleep(Duration::from_millis(100)),	short pause between polls or to yield, not a deadline an assertion depends on
+crates/katwork-server/tests/cancellation.rs:let (single, app, cookie, workspace, pid) = fixture(&pool, Duration::from_millis(100)).await;	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork-server/tests/cancellation.rs:let (single, app, cookie, workspace, pid) = fixture(&pool, Duration::from_millis(100)).await;	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork-server/tests/cancellation.rs:let (single, app, cookie, workspace, pid) = fixture(&pool, Duration::from_millis(100)).await;	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork-server/tests/cancellation.rs:Duration::from_millis(100)	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork-server/tests/cancellation.rs:Duration::from_millis(100)	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork-server/tests/cli.rs:if start.elapsed() > Duration::from_secs(2) {	lower bound on elapsed time; a busy host only lengthens it
+crates/katwork-server/tests/cli.rs:std::thread::sleep(Duration::from_millis(10));	blocking pause inside a deliberately slow test double
+crates/katwork-server/tests/cli.rs:tokio::time::sleep(Duration::from_millis(50)).await;	short pause between polls or to yield, not a deadline an assertion depends on
+crates/katwork-server/tests/e2e_compose.rs:tokio::time::sleep(Duration::from_millis(250)).await;	short pause between polls or to yield, not a deadline an assertion depends on
+crates/katwork-server/tests/e2e_compose.rs:tokio::time::sleep(Duration::from_millis(200)).await;	short pause between polls or to yield, not a deadline an assertion depends on
+crates/katwork-server/tests/e2e_compose.rs:tokio::time::sleep(Duration::from_millis(250)).await;	short pause between polls or to yield, not a deadline an assertion depends on
+crates/katwork-server/tests/e2e_compose.rs:tokio::time::sleep(Duration::from_millis(250)).await;	short pause between polls or to yield, not a deadline an assertion depends on
+crates/katwork-server/tests/e2e_compose.rs:let first = tokio::time::timeout(Duration::from_secs(1), async {	KNOWN DEBT: 1 to 2 s bound on an awaited event; short for a busy host
+crates/katwork-server/tests/files.rs:tokio::time::sleep(Duration::from_millis(10)).await;	short pause between polls or to yield, not a deadline an assertion depends on
+crates/katwork-server/tests/files.rs:config.upload_rate_window = Duration::from_millis(200);	short timeout configured on purpose, then provoked deterministically or on a paused clock; review if it flakes
+crates/katwork-server/tests/files.rs:config.upload_rate_window = Duration::from_millis(100);	short timeout configured on purpose, then provoked deterministically or on a paused clock; review if it flakes
+crates/katwork-server/tests/files.rs:config.lock_timeout = Duration::from_millis(100)	short timeout configured on purpose, then provoked deterministically or on a paused clock; review if it flakes
+crates/katwork-server/tests/files.rs:tokio::time::sleep(Duration::from_millis(10)).await;	short pause between polls or to yield, not a deadline an assertion depends on
+crates/katwork-server/tests/files.rs:!env.core.finish_commits(Duration::from_millis(100)).await,	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork-server/tests/files.rs:config.lock_timeout = Duration::from_millis(200);	short timeout configured on purpose, then provoked deterministically or on a paused clock; review if it flakes
+crates/katwork-server/tests/health.rs:call_timeout: Duration::from_millis(50),	short timeout configured on purpose, then provoked deterministically or on a paused clock; review if it flakes
+crates/katwork-server/tests/health.rs:tokio::time::sleep(Duration::from_millis(10)).await;	short pause between polls or to yield, not a deadline an assertion depends on
+crates/katwork-server/tests/mailer.rs:tokio::time::timeout(std::time::Duration::from_secs(2), async {	KNOWN DEBT: 1 to 2 s bound on an awaited event; short for a busy host
+crates/katwork-server/tests/mailer.rs:tokio::time::timeout(std::time::Duration::from_secs(2), async {	KNOWN DEBT: 1 to 2 s bound on an awaited event; short for a busy host
+crates/katwork-server/tests/mailer.rs:tokio::time::timeout(std::time::Duration::from_secs(2), async {	KNOWN DEBT: 1 to 2 s bound on an awaited event; short for a busy host
+crates/katwork-server/tests/pipeline/cancel.rs:Duration::from_secs(2),	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork-server/tests/pipeline/cancel.rs:timeout(Duration::from_secs(2), cancel).await.unwrap(),	KNOWN DEBT: 1 to 2 s bound on an awaited event; short for a busy host
+crates/katwork-server/tests/pipeline/safety.rs:Duration::from_secs(2),	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork-server/tests/pipeline/safety.rs:Duration::from_millis(200),	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork-server/tests/pipeline/transactions.rs:Duration::from_secs(2),	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork-server/tests/pipeline.rs:timeout(Duration::from_secs(2), subscriber.recv())	KNOWN DEBT: 1 to 2 s bound on an awaited event; short for a busy host
+crates/katwork-server/tests/security.rs:Duration::from_millis(100),	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork-server/tests/security.rs:Duration::from_millis(100),	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork-server/tests/security.rs:let (mut stream, _) = timeout(Duration::from_secs(2), listener.accept())	KNOWN DEBT: 1 to 2 s bound on an awaited event; short for a busy host
+crates/katwork-server/tests/security.rs:assert!(started.elapsed() >= Duration::from_secs(9));	lower bound on elapsed time; a busy host only lengthens it
+crates/katwork-server/tests/security.rs:tokio::time::sleep(Duration::from_millis(5)).await;	short pause between polls or to yield, not a deadline an assertion depends on
+crates/katwork-server/tests/security.rs:.acquire_timeout(Duration::from_millis(100))	KNOWN DEBT: 1 to 2 s bound on an awaited event; short for a busy host
+crates/katwork-server/tests/support/cancel_sql.rs:const POLL: Duration = Duration::from_millis(20);	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork-server/tests/support/locks.rs:const POLL: Duration = Duration::from_millis(20);	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork-server/tests/team/concurrency.rs:tokio::time::sleep(Duration::from_millis(10)).await;	short pause between polls or to yield, not a deadline an assertion depends on
+crates/katwork-server/tests/tenancy.rs:std::time::Duration::from_secs(2),	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork-server/tests/transport/events.rs:timeout(Duration::from_secs(1), stream.read_to_end(&mut tail))	KNOWN DEBT: 1 to 2 s bound on an awaited event; short for a busy host
+crates/katwork-server/tests/transport/events.rs:timeout(Duration::from_secs(1), task)	KNOWN DEBT: 1 to 2 s bound on an awaited event; short for a busy host
+crates/katwork-server/tests/transport/events.rs:timeout(Duration::from_secs(1), task)	KNOWN DEBT: 1 to 2 s bound on an awaited event; short for a busy host
+crates/katwork-server/tests/transport/events.rs:timeout(Duration::from_secs(1), task)	KNOWN DEBT: 1 to 2 s bound on an awaited event; short for a busy host
+crates/katwork-server/tests/transport/events.rs:timeout(Duration::from_secs(1), task)	KNOWN DEBT: 1 to 2 s bound on an awaited event; short for a busy host
+crates/katwork-server/tests/transport/events.rs:timeout(Duration::from_secs(1), task)	KNOWN DEBT: 1 to 2 s bound on an awaited event; short for a busy host
+crates/katwork-server/tests/transport.rs:assert!(start.elapsed() >= Duration::from_secs(9));	lower bound on elapsed time; a busy host only lengthens it
+crates/katwork-server/tests/transport.rs:start.elapsed() >= Duration::from_secs(9),	lower bound on elapsed time; a busy host only lengthens it
+crates/katwork-server/tests/transport.rs:tokio::time::sleep(Duration::from_millis(20)).await;	short pause between polls or to yield, not a deadline an assertion depends on
+crates/katwork-server/tests/transport.rs:let result = timeout(Duration::from_secs(1), closed(&mut excess)).await;	KNOWN DEBT: 1 to 2 s bound on an awaited event; short for a busy host
+crates/katwork-server/tests/transport.rs:header_timeout: Duration::from_secs(2),	short timeout configured on purpose, then provoked deterministically or on a paused clock; review if it flakes
+crates/katwork-server/tests/transport.rs:idle_timeout: Duration::from_millis(200),	short timeout configured on purpose, then provoked deterministically or on a paused clock; review if it flakes
+crates/katwork-server/tests/transport.rs:let result = timeout(Duration::from_secs(1), closed(&mut client)).await;	KNOWN DEBT: 1 to 2 s bound on an awaited event; short for a busy host
+crates/katwork-server/tests/transport.rs:assert!(start.elapsed() >= Duration::from_millis(150));	lower bound on elapsed time; a busy host only lengthens it
+crates/katwork-server/tests/transport.rs:timeout(Duration::from_secs(1), entered.notified())	KNOWN DEBT: 1 to 2 s bound on an awaited event; short for a busy host
+crates/katwork-server/tests/transport.rs:timeout(Duration::from_secs(1), closed(&mut idle))	KNOWN DEBT: 1 to 2 s bound on an awaited event; short for a busy host
+crates/katwork-server/tests/transport.rs:timeout(Duration::from_secs(1), client.read_to_string(&mut response))	KNOWN DEBT: 1 to 2 s bound on an awaited event; short for a busy host
+crates/katwork-server/tests/transport.rs:timeout(Duration::from_secs(1), task)	KNOWN DEBT: 1 to 2 s bound on an awaited event; short for a busy host
+crates/katwork-server/tests/transport.rs:timeout(Duration::from_millis(200), waiting.read(&mut byte))	KNOWN DEBT: 1 to 2 s bound on an awaited event; short for a busy host

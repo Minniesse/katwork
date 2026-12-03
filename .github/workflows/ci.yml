@@ -21,6 +21,10 @@ jobs:
           clean: true
       - run: bash scripts/ci-rust.sh --component rustfmt
       - run: cargo fmt --check
+      - name: No new timing-sensitive tests
+        run: |
+          bash scripts/check-test-timing.sh --self-test
+          bash scripts/check-test-timing.sh
 
   clippy:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","agentos"]') || 'ubuntu-latest' }}
@@ -88,6 +92,78 @@ jobs:
             echo 'ERROR: the release target accepted smoke fixtures.' >&2
             exit 1
           fi
+      - name: Clean up Docker test resources
+        if: always()
+        run: bash scripts/ci-cleanup.sh
+
+  test-under-load:
+    if: github.event_name == 'pull_request'
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","agentos"]') || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    env:
+      COMPOSE_PROJECT_NAME: katwork-ci-${{ github.run_id }}-${{ github.run_attempt }}-load
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          clean: true
+          fetch-depth: 0
+      # The crates the pull request changes, found from its diff against the base branch.
+      - name: Find the changed crates
+        id: crates
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          packages=$(git diff --name-only "$BASE"...HEAD | sed -n 's#^crates/\([^/]*\)/.*#\1#p' | sort -u | tr '\n' ' ')
+          echo "Changed crates: ${packages:-none}"
+          echo "packages=$packages" >> "$GITHUB_OUTPUT"
+      - if: steps.crates.outputs.packages != ''
+        run: bash scripts/ci-rust.sh
+      - if: steps.crates.outputs.packages != ''
+        name: Start the test database
+        id: postgres
+        run: |
+          name="$COMPOSE_PROJECT_NAME-postgres"
+          POSTGRES_PASSWORD=$(openssl rand -hex 24)
+          echo "::add-mask::$POSTGRES_PASSWORD"
+          export POSTGRES_PASSWORD
+          docker run --detach --name "$name" --publish 127.0.0.1::5432 \
+            --env POSTGRES_USER=katwork --env POSTGRES_DB=katwork --env POSTGRES_PASSWORD \
+            --health-cmd 'pg_isready -h 127.0.0.1 -U katwork -d katwork' \
+            --health-interval 1s --health-timeout 5s --health-retries 30 postgres:17
+          for attempt in {1..60}; do
+            health=$(docker inspect --format '{{.State.Health.Status}}' "$name")
+            if [[ "$health" == healthy ]]; then
+              address=$(docker port "$name" 5432/tcp)
+              [[ "$address" == 127.0.0.1:* ]]
+              echo "database_url=postgres://katwork:$POSTGRES_PASSWORD@127.0.0.1:${address##*:}/katwork" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo 'Test database did not become healthy.' >&2
+          docker logs "$name"
+          exit 1
+      # Build first, unpinned, so compiling does not eat the pinned CPUs. Then run the tests on
+      # 2 CPUs with 16 test threads: they contend for CPU and a test that waits on a clock goes
+      # red, while the other runners on this host are left alone.
+      - if: steps.crates.outputs.packages != ''
+        name: Build the changed crates' tests
+        env:
+          PACKAGES: ${{ steps.crates.outputs.packages }}
+        run: |
+          args=()
+          for p in $PACKAGES; do args+=(-p "$p"); done
+          cargo test --locked --no-run "${args[@]}"
+      - if: steps.crates.outputs.packages != ''
+        name: Run them on 2 CPUs
+        env:
+          DATABASE_URL: ${{ steps.postgres.outputs.database_url }}
+          RUST_TEST_THREADS: 16
+          PACKAGES: ${{ steps.crates.outputs.packages }}
+        run: |
+          args=()
+          for p in $PACKAGES; do args+=(-p "$p"); done
+          taskset -c 0,1 cargo test --locked "${args[@]}"
       - name: Clean up Docker test resources
         if: always()
         run: bash scripts/ci-cleanup.sh
