@@ -30,7 +30,20 @@ GitHub shares one number space across issues and PRs, so a bare `#42` may be eit
 
 ## When a skill says "publish to the issue tracker"
 
-Create a GitHub issue.
+Create a GitHub issue, then add it to the GitHub Project in the same step (see **GitHub Project** below). This repo is public: keep personal names, private hosts, paths and internal ids out of every title, body and comment.
+
+## Pull requests
+
+- A PR's body ends `Closes #<issue>` when it finishes the issue, or `Refs #<issue>` for partial work.
+- Read and edit a PR with REST where GraphQL fails: `gh api repos/{owner}/{repo}/pulls/<number>` and `gh api -X PATCH repos/{owner}/{repo}/pulls/<number> -f body=...`.
+- The repo allows merge commits only, and nobody pushes `main`. A PR merges on the merge gate in `AGENTS.md`: all reviews ran on its exact head, nothing blocking is open and CI is green.
+
+## GitHub Project
+
+Every open issue is an item of the GitHub Project "KatWork" (owner Minniesse) with four fields: Status (Todo, In Progress, Done), Sub-project (SP1 to SP8, Alpha), Start and Target (dates).
+
+- Add an issue: `gh project item-add <number> --owner Minniesse --url <issue url>`; set fields with `gh project item-edit` (ids from `gh project field-list <number> --owner Minniesse`).
+- Status moves: In Progress when the issue's plan, review or PR starts; Done when its PR merges and the issue closes. A step deferred to later becomes its own issue at once.
 
 ## When a skill says "fetch the relevant ticket"
 
