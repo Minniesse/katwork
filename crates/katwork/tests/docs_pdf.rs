@@ -3858,12 +3858,9 @@ fn pdf_saved_state_depth_is_capped() {
     );
 }
 
-/// The scan for predictor parameters reads each comment once: a 4 MiB chain of `/Columns`
-/// names, each opening a comment that runs to the end of the file, to one end of line, or to a
-/// run of comment lines, is refused or read in linear time (it took minutes when each name
-/// followed its comment again).
-#[test]
-fn pdf_comment_chains_after_predictor_names_scan_once() {
+/// A 4 MiB chain of `/Columns` names, each opening a comment that runs to the end of the file,
+/// to one end of line, or to a run of comment lines, is refused within `bound`.
+fn comment_chain_scan(bound: std::time::Duration) {
     let size = 4 << 20;
     let flood = |unit: &str, end: &str| {
         let mut bytes = b"%PDF-1.7\n".to_vec();
@@ -3882,10 +3879,21 @@ fn pdf_comment_chains_after_predictor_names_scan_once() {
         let result = read_with(&bytes, &DocLimits::default());
         let took = started.elapsed();
         assert!(result.is_err(), "{unit:?}");
-        assert!(
-            // Quadratic reading takes minutes; a loaded host takes seconds.
-            took < std::time::Duration::from_secs(60),
-            "{unit:?}: {took:?}"
-        );
+        assert!(took < bound, "{unit:?}: {took:?}");
     }
+}
+
+/// The scan for predictor parameters reads each comment once (it took minutes when each name
+/// followed its comment again). A hang guard: 60 s fails on quadratic reading and passes on a
+/// loaded host. The 5 s performance bound is `pdf_comment_chains_scan_within_5s_on_an_idle_host`.
+#[test]
+fn pdf_comment_chains_after_predictor_names_scan_once() {
+    comment_chain_scan(std::time::Duration::from_secs(60));
+}
+
+/// The original 5 s bound, kept for an idle host: `cargo test -- --ignored pdf_comment_chains`.
+#[test]
+#[ignore = "wall-clock bound; run on an idle host"]
+fn pdf_comment_chains_scan_within_5s_on_an_idle_host() {
+    comment_chain_scan(std::time::Duration::from_secs(5));
 }
