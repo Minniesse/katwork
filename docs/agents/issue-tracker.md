@@ -30,20 +30,36 @@ GitHub shares one number space across issues and PRs, so a bare `#42` may be eit
 
 ## When a skill says "publish to the issue tracker"
 
-Create a GitHub issue, then add it to the GitHub Project in the same step (see **GitHub Project** below). This repo is public: keep personal names, private hosts, paths and internal ids out of every title, body and comment.
+Create a GitHub issue, then add it to the GitHub Project with all four fields set, in the same step (see **GitHub Project** below). This repo is public: keep personal names, private hosts, paths and internal ids out of every title, body and comment.
 
-## Pull requests
+## Our own pull requests
 
-- A PR's body ends `Closes #<issue>` when it finishes the issue, or `Refs #<issue>` for partial work.
-- Read and edit a PR with REST where GraphQL fails: `gh api repos/{owner}/{repo}/pulls/<number>` and `gh api -X PATCH repos/{owner}/{repo}/pulls/<number> -f body=...`.
-- The repo allows merge commits only, and nobody pushes `main`. A PR merges on the merge gate in `AGENTS.md`: all reviews ran on its exact head, nothing blocking is open and CI is green.
+- A PR into `main` ends its body with `Closes #<issue>` when it finishes the issue, or `Refs #<issue>` for partial work. `Closes` acts only on a merge into `main`: a PR stacked on another branch uses `Refs`, and the issue is closed by hand when its work reaches `main`.
+- Read and edit a PR with REST where GraphQL fails: `gh api repos/{owner}/{repo}/pulls/<number>` and `gh api -X PATCH repos/{owner}/{repo}/pulls/<number> -F body=@<file>`.
+- Merges are merge commits (the ruleset on `main` and `guard.py`), and nobody pushes `main`. A PR merges on the merge gate in `AGENTS.md`: the deep and checklist reviews (plus the verifier on any P0 or P1) ran on its exact head, nothing blocking is open and CI is green.
 
 ## GitHub Project
 
-Every open issue is an item of the GitHub Project "KatWork" (owner Minniesse) with four fields: Status (Todo, In Progress, Done), Sub-project (SP1 to SP8, Alpha), Start and Target (dates).
+Every open issue is an item of the GitHub Project "KatWork" (owner Minniesse, project number **7**) with four fields:
 
-- Add an issue: `gh project item-add <number> --owner Minniesse --url <issue url>`; set fields with `gh project item-edit` (ids from `gh project field-list <number> --owner Minniesse`).
-- Status moves: In Progress when the issue's plan, review or PR starts; Done when its PR merges and the issue closes. A step deferred to later becomes its own issue at once.
+- Status: `Todo`, `In Progress`, `Done`. A new issue starts `Todo`.
+- Sub-project: `SP1`, `SP2a`, `SP2b`, `SP2c`, `SP3`, `SP4`, `SP5`, `SP6`, `SP7`, `SP8`, `Alpha`. Use the plan the issue belongs to; a follow-up takes its parent's sub-project.
+- Start and Target: dates. A plan task takes its schedule week (Target = that week's Friday); a follow-up takes Start = today and Target = its sub-project's last Target.
+
+Steps (project number is the literal `7`, never an issue number):
+
+```bash
+ITEM=$(gh project item-add 7 --owner Minniesse --url <issue url> --format json --jq .id)
+PROJ=$(gh project view 7 --owner Minniesse --format json --jq .id)
+gh project field-list 7 --owner Minniesse --format json   # field ids, and option ids for Status and Sub-project
+gh project item-edit --project-id "$PROJ" --id "$ITEM" --field-id <Status id> --single-select-option-id <Todo id>
+gh project item-edit --project-id "$PROJ" --id "$ITEM" --field-id <Sub-project id> --single-select-option-id <option id>
+gh project item-edit --project-id "$PROJ" --id "$ITEM" --field-id <Start id> --date YYYY-MM-DD
+gh project item-edit --project-id "$PROJ" --id "$ITEM" --field-id <Target id> --date YYYY-MM-DD
+```
+
+- Status moves: `In Progress` when the issue's plan, review or PR starts; `Done` when its PR merges and the issue closes. A step deferred to later becomes its own issue at once.
+- `gh project` uses GraphQL only and needs the `project` token scope. If it fails (no GraphQL, or a 403), do not skip it silently: end your report with the issue URL and the four intended field values, so the coordinator adds the item.
 
 ## When a skill says "fetch the relevant ticket"
 
