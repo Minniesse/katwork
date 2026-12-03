@@ -843,7 +843,11 @@ fn a_parts_name_is_held_once() {
 /// little whatever its length.
 #[test]
 fn quiet_table_paragraphs_are_not_queued() {
-    let limits = DocLimits::default();
+    // A slow host: the read's deadline passes before it finishes.
+    let limits = DocLimits {
+        call_timeout: Duration::from_millis(50),
+        ..DocLimits::default()
+    };
     for unit in [
         "<w:p></w:p>",
         r#"<w:p><w:r><w:t xml:space="preserve"> </w:t></w:r></w:p>"#,
