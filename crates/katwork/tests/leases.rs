@@ -163,6 +163,19 @@ async fn unlocked(pool: &PgPool, task: TaskId) {
     .expect("the task row stayed locked")
     .unwrap();
 }
+/// Returns once a statement of this database waits on a lock (the caller's bound stops a hang).
+async fn lock_waiting(pool: &PgPool) {
+    loop {
+        let waiting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock')")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        if waiting {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+}
 async fn start_run(core: &Core, c: &ClaimedTask) -> RunId {
     let id = RunId::new();
     sqlx::query("INSERT INTO runs(id,workspace_id,job_id,task_id,kat_id,kind,lease_epoch,kat_config_hash,state) VALUES($1,$2,$3,$4,$5,$6,$7,'test','running')")
@@ -811,7 +824,8 @@ async fn expired_claim_racing_paused_kat_claim_does_not_deadlock(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn simultaneous_claims_for_one_kat_dispatch_once(pool: PgPool) {
     let f = setup(&pool).await;
-    let core = core(&pool);
+    let mut core = core(&pool);
+    Arc::get_mut(&mut core.config).unwrap().lock_timeout = Duration::from_secs(90);
     enqueue(&pool, &f, KatId(f.kat)).await;
     // A slow host: a transaction holds the thread row while both claims run.
     let mut gate = pool.begin().await.unwrap();
@@ -821,20 +835,25 @@ async fn simultaneous_claims_for_one_kat_dispatch_once(pool: PgPool) {
         .await
         .unwrap();
     let barrier = Barrier::new(2);
-    let (a, b, ()) = tokio::join!(
-        async {
-            barrier.wait().await;
-            claim(&core, "a").await
-        },
-        async {
-            barrier.wait().await;
-            claim(&core, "b").await
-        },
-        async {
-            tokio::time::sleep(Duration::from_millis(900)).await;
-            gate.rollback().await.unwrap();
-        }
-    );
+    let (a, b, ()) = timeout(Duration::from_secs(60), async {
+        tokio::join!(
+            async {
+                barrier.wait().await;
+                claim(&core, "a").await
+            },
+            async {
+                barrier.wait().await;
+                claim(&core, "b").await
+            },
+            async {
+                // Release once a claim waits on the lock, however long the host took to get there.
+                lock_waiting(&pool).await;
+                gate.rollback().await.unwrap();
+            }
+        )
+    })
+    .await
+    .expect("both claims must finish once the thread row is free");
     assert_eq!(usize::from(a.is_some()) + usize::from(b.is_some()), 1);
     let holds: i64 = sqlx::query_scalar("SELECT count(*) FROM tasks WHERE hold_reason='kat_busy'")
         .fetch_one(&pool)

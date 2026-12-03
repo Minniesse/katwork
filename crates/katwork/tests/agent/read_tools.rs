@@ -529,6 +529,20 @@ async fn reread_case(pool: PgPool, after: usize) -> RunFacts {
         .collect();
     turns.push(turn("ok", vec![]));
     script(&mut h, turns);
+    // Locks may wait as long as a busy host needs; the gate below is released by a waiter.
+    h.lock_timeout = Duration::from_secs(90);
+    h.sink.pg = PgEventSink::new(
+        h.pool.clone(),
+        EventHub::default(),
+        h.lock_timeout,
+        WorkspaceId(h.f.workspace),
+        ThreadId(h.f.thread),
+        Some(h.input.run_id),
+        Some(Fence {
+            task_id: h.input.task_id,
+            epoch: h.input.lease_epoch,
+        }),
+    );
     // A slow host: a transaction holds the thread row while the run writes its events.
     let mut gate = h.pool.begin().await.unwrap();
     sqlx::query("SELECT id FROM threads WHERE id=$1 FOR NO KEY UPDATE")
@@ -550,13 +564,27 @@ async fn reread_case(pool: PgPool, after: usize) -> RunFacts {
         tools: &h.tools,
         sink: &sink,
     };
-    let (facts, ()) = tokio::join!(
-        run::execute(&env, &h.kat, h.input.clone(), &h.limits),
-        async {
-            tokio::time::sleep(Duration::from_millis(2500)).await;
-            gate.rollback().await.unwrap();
-        }
-    );
+    let (facts, ()) = tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::join!(
+            run::execute(&env, &h.kat, h.input.clone(), &h.limits),
+            async {
+                // Release once a statement waits on the lock, however long the host took to get there.
+                loop {
+                    let waiting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock')")
+                        .fetch_one(&h.pool)
+                        .await
+                        .unwrap();
+                    if waiting {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+                gate.rollback().await.unwrap();
+            }
+        )
+    })
+    .await
+    .expect("the run must finish once the thread row is free");
     facts.unwrap()
 }
 
