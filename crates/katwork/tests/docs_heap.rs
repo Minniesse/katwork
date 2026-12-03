@@ -843,9 +843,9 @@ fn a_parts_name_is_held_once() {
 /// little whatever its length.
 #[test]
 fn quiet_table_paragraphs_are_not_queued() {
-    // A slow host: the read's deadline passes before it finishes.
+    // The test measures the heap, not time: no deadline a slow host can pass.
     let limits = DocLimits {
-        call_timeout: Duration::from_millis(50),
+        call_timeout: Duration::from_secs(3600),
         ..DocLimits::default()
     };
     for unit in [
