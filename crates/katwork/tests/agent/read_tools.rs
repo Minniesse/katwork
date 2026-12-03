@@ -529,26 +529,35 @@ async fn reread_case(pool: PgPool, after: usize) -> RunFacts {
         .collect();
     turns.push(turn("ok", vec![]));
     script(&mut h, turns);
-    run::execute(
-        &RunEnv {
-            lock_timeout: h.lock_timeout,
-            pool: &h.pool,
-            models: &h.models,
-            tools: &h.tools,
-            sink: &VersionSink {
-                h: &h,
-                files: &files,
-                artifact: file,
-                after,
-                results: AtomicUsize::new(0),
-            },
-        },
-        &h.kat,
-        h.input.clone(),
-        &h.limits,
-    )
-    .await
-    .unwrap()
+    // A slow host: a transaction holds the thread row while the run writes its events.
+    let mut gate = h.pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM threads WHERE id=$1 FOR NO KEY UPDATE")
+        .bind(h.f.thread)
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    let sink = VersionSink {
+        h: &h,
+        files: &files,
+        artifact: file,
+        after,
+        results: AtomicUsize::new(0),
+    };
+    let env = RunEnv {
+        lock_timeout: h.lock_timeout,
+        pool: &h.pool,
+        models: &h.models,
+        tools: &h.tools,
+        sink: &sink,
+    };
+    let (facts, ()) = tokio::join!(
+        run::execute(&env, &h.kat, h.input.clone(), &h.limits),
+        async {
+            tokio::time::sleep(Duration::from_millis(2500)).await;
+            gate.rollback().await.unwrap();
+        }
+    );
+    facts.unwrap()
 }
 
 #[sqlx::test]

@@ -813,8 +813,15 @@ async fn simultaneous_claims_for_one_kat_dispatch_once(pool: PgPool) {
     let f = setup(&pool).await;
     let core = core(&pool);
     enqueue(&pool, &f, KatId(f.kat)).await;
+    // A slow host: a transaction holds the thread row while both claims run.
+    let mut gate = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM threads WHERE id=$1 FOR NO KEY UPDATE")
+        .bind(f.thread)
+        .execute(&mut *gate)
+        .await
+        .unwrap();
     let barrier = Barrier::new(2);
-    let (a, b) = tokio::join!(
+    let (a, b, ()) = tokio::join!(
         async {
             barrier.wait().await;
             claim(&core, "a").await
@@ -822,6 +829,10 @@ async fn simultaneous_claims_for_one_kat_dispatch_once(pool: PgPool) {
         async {
             barrier.wait().await;
             claim(&core, "b").await
+        },
+        async {
+            tokio::time::sleep(Duration::from_millis(900)).await;
+            gate.rollback().await.unwrap();
         }
     );
     assert_eq!(usize::from(a.is_some()) + usize::from(b.is_some()), 1);
