@@ -44,7 +44,8 @@ Every open issue is an item of the GitHub Project "KatWork" (owner Minniesse, pr
 
 - Status: `Todo`, `In Progress`, `Done`. A new issue starts `Todo`.
 - Sub-project: `SP1`, `SP2a`, `SP2b`, `SP2c`, `SP3`, `SP4`, `SP5`, `SP6`, `SP7`, `SP8`, `Alpha`. Use the plan the issue belongs to; a follow-up takes its parent's sub-project.
-- Start and Target: dates. A plan task takes its schedule week (Target = that week's Friday); a follow-up takes Start = today and Target = its sub-project's last Target.
+- Start: a date. A plan task takes its schedule week's Monday; a follow-up takes today.
+- Target: a date. A plan task takes its schedule week's Friday; a follow-up takes its sub-project's last Target.
 
 Steps (project number is the literal `7`, never an issue number):
 
