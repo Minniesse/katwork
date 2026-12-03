@@ -53,18 +53,19 @@ fn reads_count_their_own_bytes() {
     assert_eq!(peak, 0);
 }
 
+/// The deadline of every read here. These tests measure heap and budgets, never time: a budget
+/// check must win over the clock however slow the host is.
+const NO_DEADLINE: Duration = Duration::from_secs(3600);
+
 /// A job past its `max_read_bytes` stops at its next `deadline::check`.
 #[test]
 fn a_read_past_its_budget_is_refused() {
     let paragraph = para("", &run("", &"x".repeat(4 << 20)));
     let bytes = stored(&Docx::new(&paragraph));
     let within = |max_read_bytes: u64| {
-        deadline::scope(
-            Instant::now() + Duration::from_secs(60),
-            None,
-            max_read_bytes,
-            || docs::extract(MediaKind::Docx, &bytes, &DocLimits::default()).map(drop),
-        )
+        deadline::scope(Instant::now() + NO_DEADLINE, None, max_read_bytes, || {
+            docs::extract(MediaKind::Docx, &bytes, &DocLimits::default()).map(drop)
+        })
     };
     assert_eq!(within(8 << 20), Err(DocError::TooComplex("memory")));
     assert_eq!(within(64 << 20), Ok(()));
@@ -622,7 +623,7 @@ fn a_pdf_actual_text_span_is_held_once() {
     let bytes = doc.build();
     let started = Instant::now();
     let (result, peak) = heap::measure(|| {
-        deadline::scope(started + Duration::from_secs(60), None, 256 << 20, || {
+        deadline::scope(started + NO_DEADLINE, None, 256 << 20, || {
             docs::extract(MediaKind::Pdf, &bytes, &DocLimits::default()).map(drop)
         })
     });
@@ -652,7 +653,7 @@ fn many_pdf_actual_text_spans_stay_within_the_budget() {
     let read = |bytes: &[u8], budget: u64| {
         let started = Instant::now();
         heap::measure(|| {
-            deadline::scope(started + Duration::from_secs(120), None, budget, || {
+            deadline::scope(started + NO_DEADLINE, None, budget, || {
                 docs::extract(MediaKind::Pdf, bytes, &DocLimits::default()).map(drop)
             })
         })
@@ -671,12 +672,9 @@ fn many_pdf_actual_text_spans_stay_within_the_budget() {
 fn counted(bytes: &[u8], limits: &DocLimits) -> (Result<Extracted, DocError>, u64, Duration) {
     let started = Instant::now();
     let (result, peak) = heap::measure(|| {
-        deadline::scope(
-            started + limits.call_timeout,
-            None,
-            limits.max_read_bytes,
-            || docs::extract(MediaKind::Docx, bytes, limits),
-        )
+        deadline::scope(started + NO_DEADLINE, None, limits.max_read_bytes, || {
+            docs::extract(MediaKind::Docx, bytes, limits)
+        })
     });
     (result, peak, started.elapsed())
 }
@@ -843,11 +841,7 @@ fn a_parts_name_is_held_once() {
 /// little whatever its length.
 #[test]
 fn quiet_table_paragraphs_are_not_queued() {
-    // The test measures the heap, not time: no deadline a slow host can pass.
-    let limits = DocLimits {
-        call_timeout: Duration::from_secs(3600),
-        ..DocLimits::default()
-    };
+    let limits = DocLimits::default();
     for unit in [
         "<w:p></w:p>",
         r#"<w:p><w:r><w:t xml:space="preserve"> </w:t></w:r></w:p>"#,
