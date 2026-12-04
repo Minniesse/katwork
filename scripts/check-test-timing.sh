@@ -410,6 +410,10 @@ def self_test(cases):
         allow.write_text(entry)
         if check(root, allow) != ([], []):
             failures.append('an allow-listed hit was flagged or the entry reported unused')
+        allow.write_text(entry + 'crates/x/tests/t.rs::other:load-only\tKNOWN DEBT (load only): fails under load\n')
+        if check(root, allow) != ([], []):
+            failures.append('a load-only entry matches no hit by design and must not be reported unused')
+        allow.write_text(entry)
         put(f'fn t() {{\n    {line}\n    {line}\n}}\n')
         if len(check(root, allow)[0]) != 1:
             failures.append('a copied allow-listed hit was not flagged')
