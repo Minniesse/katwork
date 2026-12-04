@@ -284,6 +284,14 @@ EOF
   FILL=0 MODE=--check-profiles case_ 1 "profile mode rejects PhotoCraft auxiliary web directory" \
     "$(echo "$profiled_lock" | sed 's| apps/photocraft-web | apps/photocraft-web-boot |')"
 
+  printf '%s\n' 'pdfcraft-cli native 01 pdfcraft-js present' 'pdfcraft-web wasm32 01 pdfcraft-js present' > "$dir/downloads/pdfcraft/$c/scripts/katwork-profile.tsv"
+  numeric_lock=$(echo "$profiled_lock" | sed 's| mcp apps/pdfcraft-web - | 01 apps/pdfcraft-web 01 |')
+  FILL=0 MODE=--check-profiles case_ 0 "profile mode accepts the literal feature 01" "$numeric_lock"
+  FILL=0 MODE=--check-profiles case_ 1 "profile mode distinguishes CLI feature 1 from 01" \
+    "$(echo "$numeric_lock" | sed 's| 01 apps/pdfcraft-web | 1 apps/pdfcraft-web |')"
+  FILL=0 MODE=--check-profiles case_ 1 "profile mode distinguishes web feature 1 from 01" \
+    "$(echo "$numeric_lock" | sed 's| apps/pdfcraft-web 01 | apps/pdfcraft-web 1 |')"
+
   FILL=0 case_ 1 "a lock missing twelve apps" "$ok"
   FILL=0 case_ 1 "the empty lock" ""
   FILL=0 MODE=--allow-missing case_ 0 "the empty lock, missing rows allowed" ""
