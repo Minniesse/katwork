@@ -157,4 +157,3 @@ crates/katwork/tests/support/locks.rs::-:Duration::from_millis(20)	short Duratio
 crates/katwork/tests/write_docs.rs::waiting:Duration::from_millis(20)	short pause between polls or to yield, not a deadline an assertion depends on
 crates/katwork/tests/write_docs.rs::cancel_during_render_writes_no_version:Duration::from_millis(5)	short pause between polls or to yield, not a deadline an assertion depends on
 crates/katwork-server/tests/auth.rs::login_with_correct_password_sets_cookie:+ interval '1 second'	stored-vs-computed tolerance on a database timestamp, not a wait or deadline
-crates/katwork/tests/docs_pdf.rs::pdf_flood_of_areas_fails_bounded:load-only	KNOWN DEBT (load only): CallTimeout from a wall-clock call limit on 2 busy CPUs (CI run 47277092185)
