@@ -134,23 +134,32 @@ async fn heartbeat_rechecks_expiry_after_waiting_for_lease_row(pool: PgPool) {
 async fn complete_rechecks_expiry_after_thread_lock_wait(pool: PgPool) {
     setup(&pool).await;
     let mut core = core(&pool);
-    Arc::get_mut(&mut core.config).unwrap().lock_timeout = Duration::from_secs(3);
+    // Above the lease margin below, so only the lease can end the wait.
+    Arc::get_mut(&mut core.config).unwrap().lock_timeout = Duration::from_secs(120);
     let core = Arc::new(core);
     let c = claim(&core, "a").await.unwrap();
     let run = start_run(&core, &c).await;
-    sqlx::query(
-        "UPDATE task_leases SET expires_at=clock_timestamp()+interval '1 second' WHERE task_id=$1",
-    )
-    .bind(c.task_id)
-    .execute(&pool)
-    .await
-    .unwrap();
-    // TEMPORARY stall: a busy host delaying the test past the 1 s lease.
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    let mut tx = pool.begin().await.unwrap();
+    // The job row is complete's first lock and the thread row its last. Holding the job
+    // row stops complete before its first lease check, so the lease can be set to expire
+    // 5 s from now and complete checks it within moments of the release, whatever the load.
+    let mut job_gate = pool.begin().await.unwrap();
+    let job_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *job_gate)
+        .await
+        .unwrap();
+    sqlx::query("SELECT id FROM jobs WHERE id=$1 FOR NO KEY UPDATE")
+        .bind(c.job_id)
+        .execute(&mut *job_gate)
+        .await
+        .unwrap();
+    let mut thread_gate = pool.begin().await.unwrap();
+    let thread_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *thread_gate)
+        .await
+        .unwrap();
     sqlx::query("SELECT id FROM threads WHERE id=$1 FOR NO KEY UPDATE")
         .bind(c.thread_id)
-        .execute(&mut *tx)
+        .execute(&mut *thread_gate)
         .await
         .unwrap();
     let other = core.clone();
@@ -158,8 +167,18 @@ async fn complete_rechecks_expiry_after_thread_lock_wait(pool: PgPool) {
     let epoch = c.lease_epoch;
     let completion =
         tokio::spawn(async move { lease::complete(&other, task, "a", epoch, answered(run)).await });
-    waiting(&pool, "SELECT id FROM threads WHERE workspace_id").await;
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    support::locks::wait_until_blocked_on(&pool, job_pid, "jobs").await;
+    sqlx::query(
+        "UPDATE task_leases SET expires_at=clock_timestamp()+interval '5 seconds' WHERE task_id=$1",
+    )
+    .bind(task)
+    .execute(&pool)
+    .await
+    .unwrap();
+    job_gate.commit().await.unwrap();
+    // complete now holds the lease and waits for the thread row with a valid lease.
+    support::locks::wait_until_blocked_on(&pool, thread_pid, "threads").await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     loop {
         let expired: bool = sqlx::query_scalar(
             "SELECT expires_at<=clock_timestamp() FROM task_leases WHERE task_id=$1",
@@ -174,7 +193,7 @@ async fn complete_rechecks_expiry_after_thread_lock_wait(pool: PgPool) {
         assert!(std::time::Instant::now() < deadline);
         tokio::task::yield_now().await;
     }
-    tx.commit().await.unwrap();
+    thread_gate.commit().await.unwrap();
     assert!(matches!(
         completion.await.unwrap(),
         Err(KatError::LeaseLost)
