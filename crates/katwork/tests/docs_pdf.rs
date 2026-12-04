@@ -3858,42 +3858,68 @@ fn pdf_saved_state_depth_is_capped() {
     );
 }
 
+/// The CPU time this thread has used (Linux `schedstat`, in nanoseconds), which a loaded host does
+/// not stretch the way it stretches wall time. `None` where the file is missing.
+fn thread_cpu() -> Option<std::time::Duration> {
+    let text = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
+    let nanos: u64 = text.split_whitespace().next()?.parse().ok()?;
+    (nanos > 0).then(|| std::time::Duration::from_nanos(nanos))
+}
+
+/// How long a scan may run before it counts as hung. A real clock, far above any loaded host.
+const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(300);
+
 /// A 4 MiB chain of `/Columns` names, each opening a comment that runs to the end of the file,
-/// to one end of line, or to a run of comment lines, is refused within `bound`.
-fn comment_chain_scan(bound: std::time::Duration) {
-    let size = 4 << 20;
-    let flood = |unit: &str, end: &str| {
-        let mut bytes = b"%PDF-1.7\n".to_vec();
-        bytes.extend_from_slice(unit.repeat(size / unit.len()).as_bytes());
-        bytes.extend_from_slice(end.as_bytes());
-        bytes
-    };
-    for (unit, end) in [
-        ("/Columns%", ""),
-        ("/Columns%", "\n1"),
-        ("%/Colors%\n", "1"),
-        ("/BitsPerComponent %", "\n%\n".repeat(1 << 16).as_str()),
-    ] {
-        let bytes = flood(unit, end);
-        let started = std::time::Instant::now();
-        let result = read_with(&bytes, &DocLimits::default());
-        let took = started.elapsed();
-        assert!(result.is_err(), "{unit:?}");
+/// to one end of line, or to a run of comment lines, is refused within `bound`: CPU time where
+/// the host reports it, else wall time. A scan that never returns fails after `HANG_GUARD`.
+fn comment_chain_scan(bound: std::time::Duration, wall: bool) {
+    let (done, results) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let size = 4 << 20;
+        let flood = |unit: &str, end: &str| {
+            let mut bytes = b"%PDF-1.7\n".to_vec();
+            bytes.extend_from_slice(unit.repeat(size / unit.len()).as_bytes());
+            bytes.extend_from_slice(end.as_bytes());
+            bytes
+        };
+        let mut rows = Vec::new();
+        for (unit, end) in [
+            ("/Columns%", ""),
+            ("/Columns%", "\n1"),
+            ("%/Colors%\n", "1"),
+            ("/BitsPerComponent %", "\n%\n".repeat(1 << 16).as_str()),
+        ] {
+            let bytes = flood(unit, end);
+            let (cpu_before, started) = (thread_cpu(), std::time::Instant::now());
+            let refused = read_with(&bytes, &DocLimits::default()).is_err();
+            let took = match (wall, cpu_before, thread_cpu()) {
+                (false, Some(before), Some(after)) => after - before,
+                _ => started.elapsed(),
+            };
+            rows.push((unit.to_string(), refused, took));
+        }
+        let _ = done.send(rows);
+    });
+    let rows = results
+        .recv_timeout(HANG_GUARD)
+        .unwrap_or_else(|_| panic!("the scan did not return within {HANG_GUARD:?}"));
+    for (unit, refused, took) in rows {
+        assert!(refused, "{unit:?}");
         assert!(took < bound, "{unit:?}: {took:?}");
     }
 }
 
 /// The scan for predictor parameters reads each comment once (it took minutes when each name
-/// followed its comment again). A hang guard: 60 s fails on quadratic reading and passes on a
-/// loaded host. The 5 s performance bound is `pdf_comment_chains_scan_within_5s_on_an_idle_host`.
+/// followed its comment again). Bound by CPU time, so a loaded host does not fail it and a
+/// quadratic scan does.
 #[test]
 fn pdf_comment_chains_after_predictor_names_scan_once() {
-    comment_chain_scan(std::time::Duration::from_secs(60));
+    comment_chain_scan(std::time::Duration::from_millis(1), false);
 }
 
-/// The original 5 s bound, kept for an idle host: `cargo test -- --ignored pdf_comment_chains`.
+/// The same scan bound by wall time on an idle host: `cargo test -- --ignored pdf_comment_chains`.
 #[test]
 #[ignore = "wall-clock bound; run on an idle host"]
 fn pdf_comment_chains_scan_within_5s_on_an_idle_host() {
-    comment_chain_scan(std::time::Duration::from_secs(5));
+    comment_chain_scan(std::time::Duration::from_secs(5), true);
 }
