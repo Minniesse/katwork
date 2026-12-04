@@ -255,7 +255,7 @@ pub fn xlsx_extractor() -> ExtractorId {
 pub fn pdf_extractor() -> ExtractorId {
     ExtractorId {
         name: "pdf-text".into(),
-        version: 1,
+        version: 2,
     }
 }
 
