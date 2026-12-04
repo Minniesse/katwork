@@ -145,6 +145,8 @@ async fn complete_rechecks_expiry_after_thread_lock_wait(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
+    // TEMPORARY stall: a busy host delaying the test past the 1 s lease.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("SELECT id FROM threads WHERE id=$1 FOR NO KEY UPDATE")
         .bind(c.thread_id)
