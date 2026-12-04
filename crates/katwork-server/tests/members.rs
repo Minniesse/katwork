@@ -391,6 +391,7 @@ async fn invite_by_email_without_smtp_is_422_and_writes_nothing(pool: PgPool) {
 
 #[sqlx::test(migrations = "../katwork/migrations")]
 async fn invite_of_an_existing_account_adds_membership_without_a_link(pool: PgPool) {
+    let _clock = support::auth_clock::pause_during_io();
     let (app, capture) = app_with(&pool, smtp_config());
     let ws = workspace(&pool, "Office").await;
     let elsewhere = workspace(&pool, "Elsewhere").await;
@@ -464,6 +465,7 @@ async fn invite_of_an_existing_account_adds_membership_without_a_link(pool: PgPo
 
 #[sqlx::test(migrations = "../katwork/migrations")]
 async fn invite_of_an_existing_member_is_409(pool: PgPool) {
+    let _clock = support::auth_clock::pause_during_io();
     let app = plain_app(&pool);
     let ws = workspace(&pool, "Office").await;
     let owner = person(&pool, "owner@example.test", "en").await;
@@ -493,6 +495,7 @@ async fn invite_of_an_existing_member_is_409(pool: PgPool) {
 
 #[sqlx::test(migrations = "../katwork/migrations")]
 async fn only_an_owner_can_invite_or_promote_an_owner(pool: PgPool) {
+    let _clock = support::auth_clock::pause_during_io();
     let app = plain_app(&pool);
     let ws = workspace(&pool, "Office").await;
     let owner = person(&pool, "owner@example.test", "en").await;

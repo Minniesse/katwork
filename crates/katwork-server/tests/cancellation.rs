@@ -83,7 +83,10 @@ async fn cancelled_auth_transaction_closes_connection(pool: PgPool) {
         .execute(&mut *blocker)
         .await
         .unwrap();
-    drop_waiting(&pool, pid, login(&app, &password)).await;
+    {
+        let _clock = support::auth_clock::pause_during_io();
+        drop_waiting(&pool, pid, login(&app, &password)).await;
+    }
     blocker.rollback().await.unwrap();
     assert_closed(&pool, &single, pid).await;
     let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions")
