@@ -1,6 +1,6 @@
 //! The read's memory budget, and the peak-heap harness: every flood the DOCX reader's reviews
 //! measured, generated here (never committed) and read inside a job scope that counts its live
-//! bytes. Each is refused or read within `max_read_bytes` and the call timeout.
+//! bytes. Each is refused or read within `max_read_bytes` and a bound on its work in checks.
 //!
 //! The floods run at a twentieth of the default element cap here, under that scale's budget and
 //! under one most of them pass. To read them at the default caps and print each read's peak, and
@@ -58,8 +58,9 @@ fn reads_count_their_own_bytes() {
 const HANG_GUARD: Duration = Duration::from_secs(600);
 
 /// The work a read may do, in `deadline::check` calls (every loop that can grow makes one), the
-/// bound these tests put on CPU blow-ups. A loaded host stretches seconds, never this count.
-const CHECK_BOUND: u32 = 1;
+/// bound these tests put on CPU blow-ups. A loaded host stretches seconds, never this count. The
+/// busiest read here makes 312,331 checks; a blow-up of minutes makes orders more.
+const CHECK_BOUND: u32 = 4_000_000;
 
 /// Runs `f` as the pool runs a read: under the hang guard, `max_read_bytes` and the work bound.
 fn bounded<T>(max_read_bytes: u64, f: impl FnOnce() -> T) -> T {
