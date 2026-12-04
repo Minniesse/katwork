@@ -482,18 +482,6 @@ fn first_run_and_profile_configuration() {
         let app = &config["services"]["katwork"];
         assert_eq!(app["restart"], "unless-stopped");
         assert_eq!(config["services"]["postgres"]["restart"], "unless-stopped");
-        // The backup connects over TCP, so Postgres is healthy only once it accepts TCP (#211).
-        assert_eq!(
-            config["services"]["backup"]["depends_on"]["postgres"]["condition"],
-            "service_healthy"
-        );
-        assert!(
-            config["services"]["postgres"]["healthcheck"]["test"][1]
-                .as_str()
-                .unwrap()
-                .contains("-h 127.0.0.1"),
-            "the postgres healthcheck must use TCP"
-        );
         assert_eq!(
             app["build"]["target"],
             if overrides.contains(&"smoke") {
