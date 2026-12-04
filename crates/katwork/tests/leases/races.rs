@@ -302,6 +302,12 @@ async fn held_busy_queue_does_not_starve_another_workspace(pool: PgPool) {
     let f = setup(&pool).await;
     let core = core(&pool);
     let active = claim(&core, "active").await.unwrap();
+    // Keep this fixture busy until finish releases the slot, even if building the queue stalls.
+    sqlx::query("UPDATE task_leases SET expires_at='infinity' WHERE task_id=$1")
+        .bind(active.task_id)
+        .execute(&pool)
+        .await
+        .unwrap();
     let oldest = enqueue(&pool, &f, KatId(f.kat)).await;
     for _ in 1..300 {
         enqueue(&pool, &f, KatId(f.kat)).await;
