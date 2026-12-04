@@ -147,8 +147,6 @@ crates/katwork/tests/rig_fixtures.rs::local_entry_http_read_timeout_is_not_30s:D
 crates/katwork/tests/rig_fixtures.rs::local_entry_http_read_timeout_is_not_30s:Duration::ZERO	short Duration used as a configured value or poll interval; review if it flakes
 crates/katwork/tests/rig_fixtures.rs::timed_local:assert!( start.elapsed() < Duration::from_secs(5), );	KNOWN DEBT: upper bound or loop bound on elapsed time; fails on a busy host
 crates/katwork/tests/schema.rs::fence_waiter_rechecks_task_state_and_epoch:Duration::from_millis(100)	KNOWN DEBT: 2 s or less bound on an awaited event; short for a busy host
-crates/katwork/tests/schema.rs::fence_rejects_expiry_during_lock_wait:Duration::from_millis(10)	short pause between polls or to yield, not a deadline an assertion depends on
-crates/katwork/tests/schema.rs::fence_rejects_expiry_during_lock_wait:Duration::from_millis(10)	short pause between polls or to yield, not a deadline an assertion depends on
 crates/katwork/tests/smoke_fixtures.rs::smoke_wedge_once_blocks_every_thread_only_without_its_marker:Duration::from_millis(10)	short Duration used as a configured value or poll interval; review if it flakes
 crates/katwork/tests/smoke_fixtures.rs::smoke_wedge_once_blocks_every_thread_only_without_its_marker:Duration::from_millis(5)	short pause between polls or to yield, not a deadline an assertion depends on
 crates/katwork/tests/smoke_fixtures.rs::doc_limits_probe:Duration::from_millis(200)	short Duration used as a configured value or poll interval; review if it flakes
@@ -161,10 +159,5 @@ crates/katwork/tests/write_docs.rs::cancel_during_render_writes_no_version:Durat
 crates/katwork-server/tests/auth.rs::login_with_correct_password_sets_cookie:+ interval '1 second'	stored-vs-computed tolerance on a database timestamp, not a wait or deadline
 crates/katwork/tests/agent/rereview.rs::emit:+interval '1 second'	KNOWN DEBT: lease or deadline set 2 s or less ahead in SQL; fails when the test is delayed past it
 crates/katwork/tests/agent/rereview.rs::expired_lease_during_kat_lock_must_not_authorize_write:+interval '1 second'	KNOWN DEBT: lease or deadline set 2 s or less ahead in SQL; fails when the test is delayed past it
-crates/katwork/tests/schema.rs::fence_rejects_expiry_during_lock_wait:+ interval '1 second'	KNOWN DEBT: lease or deadline set 2 s or less ahead in SQL; fails when the test is delayed past it
 crates/katwork/tests/docs_pdf.rs::pdf_flood_of_areas_fails_bounded:load-only	KNOWN DEBT (load only): CallTimeout from a wall-clock call limit on 2 busy CPUs (CI run 47277092185)
-crates/katwork/tests/schema.rs::fence_check_rejects_expiry_during_lock_wait_after_commit:load-only	KNOWN DEBT (load only): calls fence_rejects_expiry_during_lock_wait, which sets a lease 1 s ahead in SQL (#198)
-crates/katwork/tests/schema.rs::fence_check_rejects_expiry_during_lock_wait_after_rollback:load-only	KNOWN DEBT (load only): calls fence_rejects_expiry_during_lock_wait, which sets a lease 1 s ahead in SQL (#198)
-crates/katwork/tests/schema.rs::fence_lock_rejects_expiry_during_lock_wait_after_commit:load-only	KNOWN DEBT (load only): calls fence_rejects_expiry_during_lock_wait, which sets a lease 1 s ahead in SQL (#198)
-crates/katwork/tests/schema.rs::fence_lock_rejects_expiry_during_lock_wait_after_rollback:load-only	KNOWN DEBT (load only): calls fence_rejects_expiry_during_lock_wait, which sets a lease 1 s ahead in SQL (#198)
 crates/katwork/tests/agent/rereview.rs::expired_lease_during_kat_lock_must_not_dispatch_model:load-only	KNOWN DEBT (load only): its emit helper sets a lease 1 s ahead in SQL (#198)
