@@ -824,7 +824,8 @@ fn a_figure_in_a_table_cell_is_never_broken_across_lines() {
 
 #[test]
 fn figures_that_cannot_fit_their_cells_refuse_the_report() {
-    let row = |n: usize| -> Vec<Value> { (0..n).map(|_| json!(["-12,345,678.90"])).collect() };
+    // Nine of these are wider than the text area at the table's font size.
+    let row = |n: usize| -> Vec<Value> { (0..n).map(|_| json!(["-123,456,789,012.34"])).collect() };
     let c = content(json!([{"type": "table", "header": [], "rows": [row(9)]}]));
     assert_eq!(
         render_pdf_report(&c, &[], &DocLimits::default()).unwrap_err(),
