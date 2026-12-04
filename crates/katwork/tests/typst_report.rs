@@ -525,9 +525,7 @@ fn report_over_200_pages_is_refused_after_layout() {
         max_output_pages: 1_000,
         ..DocLimits::default()
     };
-    let start = Instant::now();
     let long = render_pdf_report(&c, &[], &wide).unwrap();
-    let render_time = start.elapsed();
     let pages = docs::extract(MediaKind::Pdf, &long.bytes, &wide)
         .unwrap()
         .pages
@@ -539,18 +537,30 @@ fn report_over_200_pages_is_refused_after_layout() {
     );
     // The preflight let it through: the after-layout check is what refused it.
     assert!(page_estimate(&c) <= 300);
-    // A 20,000-row table is past the estimate: refused with no compile, so far sooner than a
-    // render of the 11,830-row one (building the content alone takes a moment in a debug build).
-    let start = Instant::now();
+    // A 20,000-row table is past the estimate: refused with no compile. The proof is a count,
+    // not a clock: a job whose very first `deadline::check` fails with `Timeout` is refused
+    // with `pages` all the same, so it made no check; the 11,830-row table, which does compile,
+    // fails that same job with `Timeout` (the control).
+    let first_check_fails = |c: &DocContent| {
+        deadline::scope(far(), None, u64::MAX, || {
+            deadline::expire_after_checks(0);
+            render_pdf_report(c, &[], &DocLimits::default())
+        })
+    };
     assert_eq!(
-        render_pdf_report(&one_column_table(20_000), &[], &DocLimits::default()).unwrap_err(),
+        first_check_fails(&c).unwrap_err(),
+        DocError::Timeout,
+        "a compile must check"
+    );
+    assert_eq!(
+        first_check_fails(&one_column_table(20_000)).unwrap_err(),
         DocError::TooComplex("pages")
     );
-    assert!(
-        start.elapsed() < render_time / 4,
-        "{:?} against a render of {render_time:?}",
-        start.elapsed()
-    );
+}
+
+/// A deadline no host reaches; the tests that count checks end a job by the count.
+fn far() -> Instant {
+    Instant::now() + Duration::from_secs(3_600)
 }
 
 #[test]
@@ -591,22 +601,23 @@ fn render_stops_soon_after_its_deadline() {
         .map(|i| claim(&format!("fact {i}"), "fact", &ids))
         .collect();
     let c = content(json!([para(inlines)]));
-    let far = || Instant::now() + Duration::from_secs(3_600);
-    let start = Instant::now();
-    deadline::scope(far(), None, u64::MAX, || {
-        render_pdf_report(&c, &rows, &DocLimits::default()).unwrap()
+    // Counted in `deadline::check` calls, the unit every loop that can grow makes, not seconds.
+    let plain = deadline::scope(far(), None, u64::MAX, || {
+        render_pdf_report(&c, &rows, &DocLimits::default()).unwrap();
+        deadline::checks_made()
     });
-    let plain = start.elapsed();
-    let start = Instant::now();
-    let result = deadline::scope(far(), None, u64::MAX, || {
-        deadline::expire_after_checks(5);
-        render_pdf_report(&c, &rows, &DocLimits::default())
+    const EXPIRE_AFTER: u32 = 5;
+    let (result, stopped) = deadline::scope(far(), None, u64::MAX, || {
+        deadline::expire_after_checks(EXPIRE_AFTER);
+        let result = render_pdf_report(&c, &rows, &DocLimits::default());
+        (result, deadline::checks_made())
     });
     assert_eq!(result.unwrap_err(), DocError::Timeout);
+    // It stopped at the first check past the limit, a fraction of a whole render's checks.
+    assert!(stopped <= EXPIRE_AFTER + 1, "{stopped} checks");
     assert!(
-        start.elapsed() < plain / 4,
-        "{:?} against a plain render of {plain:?}",
-        start.elapsed()
+        stopped < plain / 4,
+        "{stopped} checks against a plain render's {plain}"
     );
 }
 
@@ -1063,19 +1074,15 @@ async fn report_over_200_pages_is_too_complex(pool: PgPool) {
 #[sqlx::test]
 async fn render_runs_in_the_pool_and_times_out(pool: PgPool) {
     let limits = DocLimits {
-        call_timeout: Duration::from_millis(1),
+        // Zero: the call deadline has passed at the job's first check on any host, fast or slow.
+        call_timeout: Duration::default(),
         ..DocLimits::default()
     };
     let env = Env::with_limits(pool, limits).await;
     let args = doc_args("slow", thai_paragraphs(10));
-    let start = Instant::now();
+    // `bounded` is the hang guard (60 s): only a render that never stops fails, a slow host does not.
     let result = bounded(call(&pdf_tool(&env), &env.ctx(), args)).await;
     assert_eq!(code(result), "doc_timeout");
-    assert!(
-        start.elapsed() < Duration::from_secs(5),
-        "{:?}",
-        start.elapsed()
-    );
     assert_eq!(env.output_versions().await, 0);
     assert_eq!(env.claims().await, 0);
 }
