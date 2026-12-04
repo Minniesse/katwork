@@ -36,9 +36,13 @@ set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 export TIMING_ROOT=${TIMING_ROOT:-$(cd "$here/.." && pwd)}
 export TIMING_ALLOW=${TIMING_ALLOW:-$here/test-timing-allow.txt}
+export TIMING_SCRIPTS="$here"
 export TIMING_MODE=${1:-}
-exec python3 -I - <<'PY'
+exec python3 -IB - <<'PY'
 import os, re, sys, tempfile, pathlib
+
+sys.path.insert(0, os.environ["TIMING_SCRIPTS"])
+from rust_test_source import item_end, match_close, strip
 
 UNIT = {'from_millis': 1e-3, 'from_secs': 1.0, 'from_micros': 1e-6, 'from_nanos': 1e-9,
         'from_secs_f32': 1.0, 'from_secs_f64': 1.0}
@@ -56,72 +60,6 @@ E_MACRO = re.compile(r'\bassert(?:_eq|_ne|_matches)?!\s*\(')
 BIND = re.compile(r'\b(?:const|static|let(?:\s+mut)?)\s+(\w+)\s*(?::[^=;]+)?=\s*([^;]+);')
 TEST_ATTR = re.compile(r'#!?\[\s*(?:cfg\s*\(([^\]]*)\)|((?:\w+::)*test)\b[^\]]*)\s*\]')
 FN = re.compile(r'\bfn\s+(\w+)')
-
-
-def strip(src):
-    """Blank comments, string and char literals, keeping every newline and offset."""
-    out = list(src)
-    n, i = len(src), 0
-
-    def blank(a, b):
-        for k in range(a, b):
-            if out[k] != '\n':
-                out[k] = ' '
-
-    while i < n:
-        c = src[i]
-        if src.startswith('//', i):
-            j = src.find('\n', i)
-            j = n if j < 0 else j
-            blank(i, j)
-            i = j
-        elif src.startswith('/*', i):
-            depth, j = 1, i + 2
-            while j < n and depth:
-                if src.startswith('/*', j):
-                    depth += 1
-                    j += 2
-                elif src.startswith('*/', j):
-                    depth -= 1
-                    j += 2
-                else:
-                    j += 1
-            blank(i, j)
-            i = j
-        elif c == 'r' and re.match(r'r#*"', src[i:i + 40]) and not (i and (src[i - 1].isalnum() or src[i - 1] == '_')):
-            hashes = len(re.match(r'r(#*)"', src[i:i + 40]).group(1))
-            end = src.find('"' + '#' * hashes, i + 2 + hashes)
-            end = n if end < 0 else end + 1 + hashes
-            blank(i, end)
-            i = end
-        elif c == '"':
-            j = i + 1
-            while j < n and src[j] != '"':
-                j += 2 if src[j] == '\\' else 1
-            blank(i, min(j + 1, n))
-            i = j + 1
-        elif c == "'":
-            m = re.match(r"'(?:\\.[^']*|[^'\\])'", src[i:i + 12])
-            if m:
-                blank(i, i + m.end())
-                i += m.end()
-            else:
-                i += 1
-        else:
-            i += 1
-    return ''.join(out)
-
-
-def match_close(code, open_at, open_ch, close_ch):
-    depth = 0
-    for k in range(open_at, len(code)):
-        if code[k] == open_ch:
-            depth += 1
-        elif code[k] == close_ch:
-            depth -= 1
-            if depth == 0:
-                return k
-    return len(code) - 1
 
 
 def split_args(text):
@@ -156,22 +94,6 @@ def number(expr, env):
         return float(eval(e, {'__builtins__': {}}, {}))
     except Exception:
         return None
-
-
-def item_end(code, start):
-    """The end of the item that starts at `start`: its closing brace, or its `;`."""
-    depth = 0
-    for k in range(start, len(code)):
-        c = code[k]
-        if c in '([':
-            depth += 1
-        elif c in ')]':
-            depth -= 1
-        elif depth == 0 and c == ';':
-            return k
-        elif depth == 0 and c == '{':
-            return match_close(code, k, '{', '}')
-    return len(code) - 1
 
 
 def test_spans(rel, code):

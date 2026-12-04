@@ -108,6 +108,11 @@ jobs:
         with:
           clean: true
           fetch-depth: 0
+      - name: Check that tests land before their fixes
+        run: |
+          python3 -IB scripts/tests/test-first.py
+          # Checkout supplies the synthetic merge. Its parents are the current base and PR head.
+          python3 -IB scripts/check-test-first.py HEAD^1 HEAD^2
       - run: bash scripts/ci-rust.sh
       # Only the test targets whose source files the pull request changes run here (a changed
       # tests/support or manifest selects every target of its crate; a root manifest or lock
