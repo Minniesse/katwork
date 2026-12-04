@@ -3245,6 +3245,13 @@ fn the_docx_rs_guard_refuses_attribute_macro_fragments() {
            h!(#);"#,
         r#"macro_rules! w { ($a:tt) => { # $a fn f() {} } }
            w!([allow(clippy::all)]);"#,
+        // The bracket group is built from fragments after a `#` passed as a `tt`.
+        r#"macro_rules! a { ($h:tt, $p:ident, $v:tt) => { $h [$p = $v] mod yy; } }
+           a!(#, path, "../../outside.rs");"#,
+        r#"macro_rules! e { ($h:tt $($t:tt)*) => { $h [$($t)*] mod zz; } }
+           e!(# path = "../../outside.rs");"#,
+        r#"macro_rules! w { ($h:tt, $l:ident) => { $h [$l(clippy::all)] fn f() {} } }
+           w!(#, allow);"#,
     ] {
         assert!(
             fixture_source_violation(code).is_some_and(|why| why.contains("attribute fragment")),
