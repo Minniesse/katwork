@@ -825,19 +825,42 @@ async fn expired_claim_racing_paused_kat_claim_does_not_deadlock(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn simultaneous_claims_for_one_kat_dispatch_once(pool: PgPool) {
     let f = setup(&pool).await;
-    let core = core(&pool);
+    let mut core = core(&pool);
+    Arc::get_mut(&mut core.config).unwrap().lock_timeout = Duration::from_secs(90);
     enqueue(&pool, &f, KatId(f.kat)).await;
+    // A slow host: a transaction holds the thread row while both claims run.
+    let mut gate = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM threads WHERE id=$1 FOR NO KEY UPDATE")
+        .bind(f.thread)
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    let gate_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *gate)
+        .await
+        .unwrap();
+    // The outer bound only stops a hang. It is above the 90 s lock timeout, but below it the
+    // lock helper's own 60 s deadline panics first if its gate never sees a waiter.
     let barrier = Barrier::new(2);
-    let (a, b) = tokio::join!(
-        async {
-            barrier.wait().await;
-            claim(&core, "a").await
-        },
-        async {
-            barrier.wait().await;
-            claim(&core, "b").await
-        }
-    );
+    let (a, b, ()) = timeout(Duration::from_secs(120), async {
+        tokio::join!(
+            async {
+                barrier.wait().await;
+                claim(&core, "a").await
+            },
+            async {
+                barrier.wait().await;
+                claim(&core, "b").await
+            },
+            async {
+                // Release once a claim waits on the lock, however long the host took to get there.
+                support::locks::wait_until_blocked_on(&pool, gate_pid, "threads").await;
+                gate.rollback().await.unwrap();
+            }
+        )
+    })
+    .await
+    .expect("both claims must finish once the thread row is free");
     assert_eq!(usize::from(a.is_some()) + usize::from(b.is_some()), 1);
     let holds: i64 = sqlx::query_scalar("SELECT count(*) FROM tasks WHERE hold_reason='kat_busy'")
         .fetch_one(&pool)
