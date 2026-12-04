@@ -3,6 +3,8 @@
     reason = "Test fixtures drain SQL; lock probes hold their own connections"
 )]
 //! The DOCX and XLSX writers, their read-back and their one commit path (SP2a Task 9).
+#[path = "support/docx_guard.rs"]
+mod docx_guard;
 #[path = "support/files.rs"]
 mod files;
 #[allow(dead_code)]
@@ -10,12 +12,16 @@ mod support;
 
 use std::{
     collections::BTreeSet,
-    fs, io,
+    fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
 use async_trait::async_trait;
+use docx_guard::{
+    DOCX_RS_READERS, check_compiled_sources, check_docx_rs_names, code_only,
+    compiled_inputs_for_build, docx_rs_misuse, word_at,
+};
 use files::*;
 use katwork::{
     agent::{Tool, ToolCtx, ToolDeps, ToolError, ToolOutput, ToolRegistry},
@@ -2192,33 +2198,6 @@ async fn a_new_version_keeps_its_file_type(pool: PgPool) {
 
 // ---- The docx-rs read guard ----
 
-/// The docx-rs items KatWork may use: the document builder only. docx-rs's reader
-/// (`read_docx`, `read_xml` and the rest, re-exported at its root) goes through zip 8.6's read
-/// code, whose advisories `deny.toml` ignores on the strength of this test.
-const DOCX_RS_BUILDER: &[&str] = &[
-    "AbstractNumbering",
-    "Docx",
-    "IndentLevel",
-    "Level",
-    "LevelJc",
-    "LevelOverride",
-    "LevelText",
-    "NumberFormat",
-    "Numbering",
-    "NumberingId",
-    "Paragraph",
-    "Run",
-    "RunFonts",
-    "SpecialIndentType",
-    "Start",
-    "Style",
-    "StyleType",
-    "Table",
-    "TableCell",
-    "TableRow",
-    "VertAlignType",
-];
-
 /// Build and fuzzing output, by path relative to the repository root. Only these are
 /// skipped: a source folder that shares one of their names (`src/artifacts/`) is scanned.
 fn skipped(relative: &std::path::Path) -> bool {
@@ -2282,42 +2261,6 @@ fn the_docx_rs_guard_scans_source_folders_named_like_output() {
     );
 }
 
-/// Rustc writes an empty rule for each input after the output
-/// rules. Reading those rules also preserves spaces in paths and ignores Cargo's
-/// flattened artifact dep-info, which has no empty input rules.
-fn compiled_inputs(root: &Path, target: &Path) -> io::Result<BTreeSet<PathBuf>> {
-    fn visit(root: &Path, dir: &Path, inputs: &mut BTreeSet<PathBuf>) -> io::Result<()> {
-        for entry in fs::read_dir(dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if entry.file_type()?.is_dir() {
-                visit(root, &path, inputs)?;
-            } else if path.extension().is_some_and(|ext| ext == "d") {
-                let info = fs::read_to_string(&path)?;
-                let deps: Vec<_> = info
-                    .lines()
-                    .filter(|line| !line.starts_with("# env-dep:"))
-                    .filter_map(|line| line.strip_suffix(':'))
-                    .map(|file| root.join(file.replace(r"\ ", " ")))
-                    .collect();
-                // A workspace input identifies the unit even when Clippy lists
-                // its configuration before the crate root.
-                if deps
-                    .iter()
-                    .any(|file| file.starts_with(root.join("crates")))
-                {
-                    inputs.extend(deps);
-                }
-            }
-        }
-        Ok(())
-    }
-
-    let mut inputs = BTreeSet::new();
-    visit(root, target, &mut inputs)?;
-    Ok(inputs)
-}
-
 #[test]
 fn compiled_docx_guard_uses_workspace_dep_info_inputs() {
     let dir = TestDir::new();
@@ -2343,7 +2286,7 @@ docs/compiled\ module.txt:
     .unwrap();
 
     assert_eq!(
-        compiled_inputs(&dir.0, &target).unwrap(),
+        compiled_inputs_for_build(&dir.0, &dir.0, &target).unwrap(),
         BTreeSet::from([
             dir.0.join("clippy.toml"),
             dir.0.join(Path::new("crates/katwork/src/lib.rs")),
@@ -2395,10 +2338,6 @@ fuzz_targets/docx.rs:
     );
 }
 
-fn compiled_inputs_for_build(root: &Path, _: &Path, _: &Path) -> io::Result<BTreeSet<PathBuf>> {
-    compiled_inputs(root, &root.join("target"))
-}
-
 #[test]
 fn only_the_docx_builder_depends_directly_on_docx_rs() {
     let output = std::process::Command::new(env!("CARGO"))
@@ -2425,183 +2364,6 @@ fn only_the_docx_builder_depends_directly_on_docx_rs() {
         .map(|package| package["name"].as_str().unwrap())
         .collect();
     assert_eq!(users, ["katwork-docx-builder"]);
-}
-
-/// docx-rs's reader functions, which no KatWork source may name in any form (clippy's
-/// `disallowed-methods` also bans them, following renames and re-exports).
-const DOCX_RS_READERS: &[&str] = &[
-    "read_docx",
-    "read_docx_with_options",
-    "read_xml",
-    "read_zip",
-    "read_document_rels",
-    "extract_xml_package_parts",
-];
-
-/// `source` with every comment removed and every string and character literal emptied, so a
-/// name inside one is neither found nor hidden.
-fn code_only(source: &str) -> String {
-    let chars: Vec<char> = source.chars().collect();
-    let ident = |c: char| c.is_alphanumeric() || c == '_';
-    let mut out = String::with_capacity(source.len());
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        let next = chars.get(i + 1).copied();
-        if c == '/' && next == Some('/') {
-            while i < chars.len() && chars[i] != '\n' {
-                i += 1;
-            }
-        } else if c == '/' && next == Some('*') {
-            let mut depth = 0;
-            while i < chars.len() {
-                if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
-                    depth += 1;
-                    i += 2;
-                } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
-                    depth -= 1;
-                    i += 2;
-                    if depth == 0 {
-                        break;
-                    }
-                } else {
-                    i += 1;
-                }
-            }
-            out.push(' ');
-        } else if c == 'r' && matches!(next, Some('"' | '#')) && {
-            // `r` starts a raw string alone or after a `b` or `c` prefix (br"..", cr#".."#).
-            let mut before = out.chars().rev();
-            match before.next() {
-                Some('b' | 'c') => !before.next().is_some_and(ident),
-                last => !last.is_some_and(ident),
-            }
-        } {
-            // A raw string: r"..", r#".."#, and so on.
-            let mut hashes = 0;
-            let mut j = i + 1;
-            while chars.get(j) == Some(&'#') {
-                hashes += 1;
-                j += 1;
-            }
-            if chars.get(j) != Some(&'"') {
-                out.push(c);
-                i += 1;
-                continue;
-            }
-            j += 1;
-            loop {
-                if j >= chars.len() {
-                    break;
-                }
-                if chars[j] == '"' && (1..=hashes).all(|h| chars.get(j + h) == Some(&'#')) {
-                    j += 1 + hashes;
-                    break;
-                }
-                j += 1;
-            }
-            out.push_str("\"\"");
-            i = j;
-        } else if c == '"' {
-            i += 1;
-            while i < chars.len() && chars[i] != '"' {
-                i += if chars[i] == '\\' { 2 } else { 1 };
-            }
-            i += 1;
-            out.push_str("\"\"");
-        } else if c == '\'' && (next == Some('\\') || chars.get(i + 2) == Some(&'\'')) {
-            // A character literal; `'a` alone is a lifetime.
-            i += 1;
-            while i < chars.len() && chars[i] != '\'' {
-                i += if chars[i] == '\\' { 2 } else { 1 };
-            }
-            i += 1;
-            out.push_str("' '");
-        } else {
-            out.push(c);
-            i += 1;
-        }
-    }
-    out
-}
-
-/// Every whole-word occurrence of `word` in `code`, as byte offsets.
-fn word_at(code: &str, word: &str) -> Vec<usize> {
-    let ident = |c: char| c.is_alphanumeric() || c == '_';
-    code.match_indices(word)
-        .map(|(at, _)| at)
-        .filter(|&at| {
-            !code[..at].chars().next_back().is_some_and(ident)
-                && !code[at + word.len()..].chars().next().is_some_and(ident)
-        })
-        .collect()
-}
-
-/// Why `code` uses docx-rs beyond the builder types, if it does: every `docx_rs` must be
-/// followed directly by `::` and an allowed type, or by `::{..}` listing allowed types (each
-/// optionally renamed with `as`), with no nested braces.
-fn docx_rs_misuse(code: &str) -> Option<String> {
-    let ident = |c: char| c.is_alphanumeric() || c == '_';
-    for at in word_at(code, "docx_rs") {
-        let Some(rest) = code[at + "docx_rs".len()..].strip_prefix("::") else {
-            return Some("`docx_rs` not followed directly by `::`".into());
-        };
-        if let Some(list) = rest.strip_prefix('{') {
-            let Some(end) = list.find('}') else {
-                return Some("an unclosed `docx_rs::{`".into());
-            };
-            let list = &list[..end];
-            if list.contains('{') {
-                return Some("nested braces in a `docx_rs::{..}` list".into());
-            }
-            for item in list.split(',').map(str::trim).filter(|i| !i.is_empty()) {
-                let words: Vec<&str> = item.split_whitespace().collect();
-                let ok = match words.as_slice() {
-                    [name] => DOCX_RS_BUILDER.contains(name),
-                    [name, "as", alias] => {
-                        DOCX_RS_BUILDER.contains(name) && alias.chars().all(ident)
-                    }
-                    _ => false,
-                };
-                if !ok {
-                    return Some(format!("`docx_rs::{{{item}}}`"));
-                }
-            }
-        } else {
-            let name: String = rest.chars().take_while(|&c| ident(c)).collect();
-            if !DOCX_RS_BUILDER.contains(&name.as_str()) {
-                return Some(format!("`docx_rs::{name}`"));
-            }
-        }
-    }
-    None
-}
-
-/// Returns whether this source uses the DOCX builder. All other uses fail.
-fn check_docx_rs_names(relative: &Path, source: &str) -> bool {
-    let code = code_only(source);
-    for reader in DOCX_RS_READERS {
-        assert!(
-            word_at(&code, reader).is_empty(),
-            "{} names docx-rs's reader `{reader}`",
-            relative.display()
-        );
-    }
-    if word_at(&code, "docx_rs").is_empty() {
-        return false;
-    }
-    if let Some(why) = docx_rs_misuse(&code) {
-        panic!(
-            "{} uses docx-rs beyond its builder: {why}",
-            relative.display()
-        );
-    }
-    assert_eq!(
-        relative,
-        Path::new("crates/katwork/src/docs/write_docx.rs"),
-        "only the DOCX writer may use docx-rs"
-    );
-    true
 }
 
 #[test]
@@ -2636,11 +2398,11 @@ fn katwork_never_reads_with_docx_rs() {
         }
         saw_writer |= check_docx_rs_names(relative, &source);
     }
-    assert!(saw_writer, "the DOCX writer uses docx-rs");
+    assert!(saw_writer, "the DOCX builder uses docx-rs");
 }
 
 #[test]
-#[ignore = "requires dep-info from a full workspace build"]
+#[ignore = "requires dep-info from a full workspace debug build"]
 fn katwork_compiled_sources_never_read_with_docx_rs() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -2648,34 +2410,20 @@ fn katwork_compiled_sources_never_read_with_docx_rs() {
         .unwrap();
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .map_or_else(|| root.join("target"), |dir| root.join(dir));
-    let inputs = compiled_inputs(&root, &target)
-        .unwrap_or_else(|err| panic!("cannot read dep-info in {}: {err}", target.display()));
-    for krate in ["katbench", "katwork", "katwork-server", "katwork-thai"] {
-        assert!(
-            inputs.contains(&root.join("crates").join(krate).join("src/lib.rs")),
-            "no dep-info for {krate}; build the full workspace first"
-        );
-    }
-
-    let mut saw_writer = false;
-    let mut scanned = BTreeSet::new();
-    for path in inputs {
-        let path = path
-            .canonicalize()
-            .unwrap_or_else(|err| panic!("dep-info input {}: {err}", path.display()));
-        let relative = path.strip_prefix(&root).unwrap_or(&path);
-        if !scanned.insert(path.clone()) {
-            continue;
-        }
-        let bytes = fs::read(&path)
-            .unwrap_or_else(|err| panic!("dep-info input {}: {err}", relative.display()));
-        // Dep-info also lists data read through include_bytes! and include_str!.
-        // Rust modules must be UTF-8 and can have any extension.
-        if let Ok(source) = std::str::from_utf8(&bytes) {
-            saw_writer |= check_docx_rs_names(relative, source);
-        }
-    }
-    assert!(saw_writer, "dep-info includes the DOCX writer");
+    let entries = [
+        "crates/katbench/src/lib.rs",
+        "crates/katwork/src/lib.rs",
+        "crates/katwork-docx-builder/src/lib.rs",
+        "crates/katwork-server/src/lib.rs",
+        "crates/katwork-server/src/main.rs",
+        "crates/katwork-thai/src/lib.rs",
+    ];
+    check_compiled_sources(
+        &root,
+        &root,
+        &target.join("debug"),
+        &entries.map(PathBuf::from),
+    );
 }
 
 #[test]

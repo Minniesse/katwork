@@ -30,6 +30,8 @@ jobs:
           clean: true
       - run: bash scripts/ci-rust.sh --component clippy
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Check DOCX reader ban across Clippy inputs
+        run: bash scripts/check-docx-compiled.sh target/debug . crates/katwork/src/lib.rs crates/katwork-server/src/main.rs
 
   test:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","agentos"]') || 'ubuntu-latest' }}
@@ -102,6 +104,8 @@ jobs:
           clean: true
       - run: bash scripts/ci-rust.sh
       - run: cargo check --workspace --locked
+      - name: Check DOCX reader ban across default-feature inputs
+        run: bash scripts/check-docx-compiled.sh target/debug . crates/katwork/src/lib.rs crates/katwork-server/src/main.rs
 
   deny:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","agentos"]') || 'ubuntu-latest' }}
@@ -178,7 +182,7 @@ jobs:
         run: |
           if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             echo "run=true" >> "$GITHUB_OUTPUT"
-          elif git diff --quiet "$BASE" HEAD -- crates/katwork/src/docs fuzz Cargo.lock .github/workflows/ci.yml scripts/ci-rust.sh; then
+          elif git diff --quiet "$BASE" HEAD -- crates/katwork/src/docs fuzz Cargo.lock .github/workflows/ci.yml scripts/ci-rust.sh scripts/check-docx-compiled.* crates/katwork/tests/support/docx_guard.rs; then
             echo 'SKIP fuzz-smoke: readers, fuzz inputs and workflow are unchanged.'
             echo "run=false" >> "$GITHUB_OUTPUT"
           else
@@ -219,6 +223,9 @@ jobs:
             cargo fuzz run "$target" "$RUNNER_TEMP/corpus/$target" "corpus/$target" -a -- \
               -max_total_time=60 -timeout=10 -rss_limit_mb=1024
           done
+      - name: Check DOCX reader ban across fuzz inputs
+        if: steps.changed.outputs.run == 'true'
+        run: bash scripts/check-docx-compiled.sh fuzz/target fuzz fuzz/fuzz_targets/*.rs
       # A package the product gains and the fuzz lock lacks is resolved afresh by the build,
       # which then rewrites the lock: the fuzzed parsers would not be the ones locked.
       - name: The fuzz build left its lock as committed
