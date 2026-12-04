@@ -3,7 +3,7 @@ set -u
 
 project=${COMPOSE_PROJECT_NAME:?}
 temp=${RUNNER_TEMP:?}
-[[ "$project" =~ ^katwork-ci-[0-9]+-[0-9]+-(test|e2e|upgrade_from_previous_release)$ ]] || exit 2
+[[ "$project" =~ ^katwork-ci-[0-9]+-[0-9]+-(test|load|e2e|upgrade_from_previous_release)$ ]] || exit 2
 
 status=0
 # The workspace and its Compose files may be incomplete after cancellation.
