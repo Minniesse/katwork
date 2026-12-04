@@ -24,6 +24,39 @@ fn checked(command: &mut Command) -> String {
     );
     String::from_utf8(result.stdout).unwrap()
 }
+/// The harness client: no proxy, and a total deadline (body included) for ordinary requests.
+fn http_client() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(180))
+}
+
+/// How long `terminal_status` waits for the job's terminal event.
+const TERMINAL_GUARD: Duration = Duration::from_secs(150);
+
+/// Sends the event stream `request` and reads it until the terminal `katwork.job_status` of
+/// `job`, and checks it is `answered`.
+async fn terminal_status(request: reqwest::RequestBuilder, job: &str) {
+    let response = request.send().await.unwrap();
+    assert_eq!(response.status(), 200);
+    let mut stream = response.bytes_stream().eventsource();
+    tokio::time::timeout(TERMINAL_GUARD, async {
+        while let Some(event) = stream.next().await {
+            let event: Value = serde_json::from_str(&event.unwrap().data).unwrap();
+            if event["name"] == "katwork.job_status"
+                && event["value"]["jobId"] == job
+                && !event["value"]["status"].is_null()
+            {
+                assert_eq!(event["value"]["status"], "answered");
+                return;
+            }
+        }
+        panic!("SSE closed before terminal status");
+    })
+    .await
+    .expect("terminal job event");
+}
+
 struct Stack {
     dir: PathBuf,
     project: String,
@@ -191,9 +224,7 @@ impl Stack {
             "{}://localhost:{port}",
             if self.https { "https" } else { "http" }
         );
-        let mut builder = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(180));
+        let mut builder = http_client();
         if self.https {
             // Connect to the assigned port while keeping TLS, Host and HTTP/2 authority canonical.
             builder = builder.resolve("localhost", address.parse().unwrap());
@@ -298,28 +329,11 @@ impl Stack {
             .into()
     }
     async fn answered(&self, thread: &str, job: &str) {
-        let response = self
-            .request("GET", &format!("{thread}/events?after=0"))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), 200);
-        let mut stream = response.bytes_stream().eventsource();
-        tokio::time::timeout(Duration::from_secs(150), async {
-            while let Some(event) = stream.next().await {
-                let event: Value = serde_json::from_str(&event.unwrap().data).unwrap();
-                if event["name"] == "katwork.job_status"
-                    && event["value"]["jobId"] == job
-                    && !event["value"]["status"].is_null()
-                {
-                    assert_eq!(event["value"]["status"], "answered");
-                    return;
-                }
-            }
-            panic!("SSE closed before terminal status");
-        })
-        .await
-        .expect("terminal job event");
+        terminal_status(
+            self.request("GET", &format!("{thread}/events?after=0")),
+            job,
+        )
+        .await;
         let messages = self
             .json("GET", &format!("{thread}/messages"), Value::Null)
             .await;
