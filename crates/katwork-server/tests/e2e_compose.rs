@@ -57,6 +57,44 @@ async fn terminal_status(request: reqwest::RequestBuilder, job: &str) {
     .expect("terminal job event");
 }
 
+/// #210: a job on a loaded host answers late. The harness client and `terminal_status` read a
+/// real SSE response whose terminal event comes 400 s after the first one (time is paused).
+#[tokio::test(start_paused = true)]
+async fn terminal_status_outlasts_a_job_slowed_by_a_loaded_host() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(socket.read_u8().await.unwrap());
+        }
+        let status = |status: Value| {
+            let event = json!({"name":"katwork.job_status","value":{"jobId":"j","status":status}});
+            format!("data: {event}\n\n")
+        };
+        socket
+            .write_all(
+                b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        socket
+            .write_all(status(Value::Null).as_bytes())
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(400)).await;
+        socket
+            .write_all(status("answered".into()).as_bytes())
+            .await
+            .unwrap();
+    });
+    let client = http_client().build().unwrap();
+    terminal_status(client.get(format!("http://{address}/events")), "j").await;
+    server.await.unwrap();
+}
+
 struct Stack {
     dir: PathBuf,
     project: String,
