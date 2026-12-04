@@ -128,6 +128,10 @@ def skips(allow, root):
     return sorted(names)
 
 
+def render(lines):
+    return '\n'.join(lines) + '\n'  # what print('\n'.join(lines)) did
+
+
 def self_test():
     import json
     import os
@@ -139,14 +143,16 @@ def self_test():
         for f, body in {
             'crates/a/src/lib.rs': '#[cfg(test)]\nmod t {}\n',
             'crates/a/src/plain.rs': 'pub fn f() {}\n',
-            'crates/a/tests/one.rs': 'mod sub;\nfn t() { support::locks::wait(); }\n',
+            'crates/a/tests/one.rs': 'mod sub;\nmod support;\nuse support::locks as gate;\nfn t() { gate::wait(); }\n',
             'crates/a/tests/one/sub.rs': '',
-            'crates/a/tests/two.rs': '',
-            'crates/a/tests/support/mod.rs': '',
+            'crates/a/tests/two.rs': 'mod support;\n',
+            'crates/a/tests/support/mod.rs': 'pub mod locks;\nmod cancel;\nmod legacy;\npub use legacy::Fixture;\n',
             'crates/a/tests/support/locks.rs': '',
             'crates/a/tests/support/cancel.rs': '',
+            'crates/a/tests/support/legacy.rs': '',
+            'crates/a/tests/shared.rs': 'fn shared() {}\n#[test]\nfn t() {}\n',
             'crates/b/src/main.rs': '#[test]\nfn t() {}\n',
-            'crates/b/tests/solo/main.rs': '',
+            'crates/b/tests/solo/main.rs': '#[path = "../../../a/tests/shared.rs"]\nmod shared;\n',
             'crates/b/tests/solo/helper.rs': '',
             'crates/c/src/lib.rs': '',
             'tests_file.rs': (
@@ -179,6 +185,13 @@ def self_test():
         want(['crates/a/tests/support/mod.rs'], ['a --test one --test two'])
         want(['crates/a/tests/support/locks.rs'], ['a --test one'])
         want(['crates/a/tests/support/cancel.rs'], [])
+        # reached through a private `mod legacy;` and a re-export
+        want(['crates/a/tests/support/legacy.rs'], ['a --test one --test two'])
+        # reached from another crate through #[path]
+        want(['crates/a/tests/shared.rs'], ['b --test solo'])
+        # an empty list prints nothing, not a blank line
+        if render([]) != '' or render(['a x']) != 'a x\n':
+            failed.append(f'render: got {render([])!r} and {render(["a x"])!r}')
         want(['crates/a/src/lib.rs'], ['a --lib'])
         want(['crates/a/src/plain.rs'], [])
         want(['crates/a/src/gone.rs'], [])
