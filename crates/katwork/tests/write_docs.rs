@@ -2605,6 +2605,19 @@ fn check_docx_rs_names(relative: &Path, source: &str) -> bool {
 }
 
 #[test]
+fn the_docx_builder_is_used_only_by_the_writer() {
+    let import = "use katwork_docx_builder::Docx;";
+    assert!(
+        std::panic::catch_unwind(|| {
+            check_docx_rs_names(Path::new("crates/katwork/src/lib.rs"), import);
+        })
+        .is_err(),
+        "builder import outside the writer was accepted"
+    );
+    check_docx_rs_names(Path::new("crates/katwork/src/docs/write_docx.rs"), import);
+}
+
+#[test]
 fn katwork_never_reads_with_docx_rs() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
