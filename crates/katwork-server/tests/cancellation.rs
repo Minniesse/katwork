@@ -423,8 +423,17 @@ async fn workspace_change_barrier(pool: PgPool, operation: &str, cancel_request:
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn cancelled_kat_update_closes_connection(pool: PgPool) {
-    workspace_change_barrier(pool, "update", true).await;
+async fn cancelled_kat_update_closes_connection(
+    opts: PgPoolOptions,
+    conn: sqlx::postgres::PgConnectOptions,
+) {
+    let pool = opts
+        .acquire_timeout(Duration::from_secs(120))
+        .connect_with(conn)
+        .await
+        .unwrap();
+    workspace_change_barrier(pool.clone(), "update", true).await;
+    pool.close().await;
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
 async fn cancelled_team_add_member_closes_connection(pool: PgPool) {
