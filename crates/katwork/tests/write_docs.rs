@@ -2287,8 +2287,9 @@ fn compiled_docx_guard_uses_workspace_dep_info_inputs() {
     let dep = target.join("debug/build/core/out/core.d");
     fs::write(
         dep,
-        r"target/debug/build/core/out/core.d: crates/katwork/src/lib.rs docs/compiled\ module.txt
+        r"target/debug/build/core/out/core.d: clippy.toml crates/katwork/src/lib.rs docs/compiled\ module.txt
 
+clippy.toml:
 crates/katwork/src/lib.rs:
 docs/compiled\ module.txt:
 
@@ -2305,6 +2306,7 @@ docs/compiled\ module.txt:
     assert_eq!(
         compiled_inputs(&dir.0, &target).unwrap(),
         BTreeSet::from([
+            dir.0.join("clippy.toml"),
             dir.0.join(Path::new("crates/katwork/src/lib.rs")),
             dir.0.join(Path::new("docs/compiled module.txt")),
         ])
