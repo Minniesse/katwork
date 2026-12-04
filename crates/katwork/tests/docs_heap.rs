@@ -53,9 +53,21 @@ fn reads_count_their_own_bytes() {
     assert_eq!(peak, 0);
 }
 
-/// The deadline of every read here. These tests measure heap and budgets, never time: a budget
-/// check must win over the clock however slow the host is.
-const NO_DEADLINE: Duration = Duration::from_secs(3600);
+/// The wall-clock deadline of every read here: a real hang guard, far above what a loaded host
+/// needs. A read that never returns fails with `Timeout` after this long, with its test name.
+const HANG_GUARD: Duration = Duration::from_secs(600);
+
+/// The work a read may do, in `deadline::check` calls (every loop that can grow makes one), the
+/// bound these tests put on CPU blow-ups. A loaded host stretches seconds, never this count.
+const CHECK_BOUND: u32 = 1;
+
+/// Runs `f` as the pool runs a read: under the hang guard, `max_read_bytes` and the work bound.
+fn bounded<T>(max_read_bytes: u64, f: impl FnOnce() -> T) -> T {
+    deadline::scope(Instant::now() + HANG_GUARD, None, max_read_bytes, || {
+        deadline::expire_after_checks(CHECK_BOUND);
+        f()
+    })
+}
 
 /// A job past its `max_read_bytes` stops at its next `deadline::check`.
 #[test]
@@ -63,7 +75,7 @@ fn a_read_past_its_budget_is_refused() {
     let paragraph = para("", &run("", &"x".repeat(4 << 20)));
     let bytes = stored(&Docx::new(&paragraph));
     let within = |max_read_bytes: u64| {
-        deadline::scope(Instant::now() + NO_DEADLINE, None, max_read_bytes, || {
+        bounded(max_read_bytes, || {
             docs::extract(MediaKind::Docx, &bytes, &DocLimits::default()).map(drop)
         })
     };
@@ -621,9 +633,8 @@ fn a_pdf_actual_text_span_is_held_once() {
         "",
     );
     let bytes = doc.build();
-    let started = Instant::now();
     let (result, peak) = heap::measure(|| {
-        deadline::scope(started + NO_DEADLINE, None, 256 << 20, || {
+        bounded(256 << 20, || {
             docs::extract(MediaKind::Pdf, &bytes, &DocLimits::default()).map(drop)
         })
     });
@@ -651,9 +662,8 @@ fn many_pdf_actual_text_spans_stay_within_the_budget() {
         doc.build()
     };
     let read = |bytes: &[u8], budget: u64| {
-        let started = Instant::now();
         heap::measure(|| {
-            deadline::scope(started + NO_DEADLINE, None, budget, || {
+            bounded(budget, || {
                 docs::extract(MediaKind::Pdf, bytes, &DocLimits::default()).map(drop)
             })
         })
@@ -672,7 +682,7 @@ fn many_pdf_actual_text_spans_stay_within_the_budget() {
 fn counted(bytes: &[u8], limits: &DocLimits) -> (Result<Extracted, DocError>, u64, Duration) {
     let started = Instant::now();
     let (result, peak) = heap::measure(|| {
-        deadline::scope(started + NO_DEADLINE, None, limits.max_read_bytes, || {
+        bounded(limits.max_read_bytes, || {
             docs::extract(MediaKind::Docx, bytes, limits)
         })
     });
