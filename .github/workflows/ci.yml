@@ -117,12 +117,14 @@ jobs:
       # (the step after the build derives the paths from the run's listing); the test job runs them.
       - name: Find the changed test targets
         id: crates
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           python3 -I scripts/ci-load-plan.py --self-test
-          git diff --no-renames --name-only "$BASE"...HEAD > "$RUNNER_TEMP/changed-paths"
+          # HEAD is the merge of the pull request into the current base; its first parent is that
+          # base, so this lists exactly what the pull request changes. The event's base sha can be
+          # older than the base branch, and BASE...HEAD would then list the base branch's own
+          # commits (a Cargo.lock bump selected every target).
+          git diff --no-renames --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed-paths"
           python3 -I scripts/ci-load-plan.py targets < "$RUNNER_TEMP/changed-paths" > "$RUNNER_TEMP/plan"
           echo "Targets to run:"; cat "$RUNNER_TEMP/plan"
           echo "packages=$(cut -d' ' -f1 "$RUNNER_TEMP/plan" | tr '\n' ' ')" >> "$GITHUB_OUTPUT"
