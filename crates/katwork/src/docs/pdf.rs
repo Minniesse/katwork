@@ -1,8 +1,9 @@
-//! The PDF reader (`pdf-text` version 1): one lopdf parse behind `pdf_guard`, pdf-extract's
+//! The PDF reader (`pdf-text` version 2): one lopdf parse behind `pdf_guard`, pdf-extract's
 //! walker reporting every glyph and painted area, `pdf_visibility` judging each character, and
 //! characters grouped into lines and blocks here.
 //!
-//! Fixed rules of version 1 (a change is a new version):
+//! Fixed rules of version 2 (a change is a new version; version 2 made a block name
+//! `actual_text` only when it holds no other suspicion):
 //! - Reading order is the content stream's painting order; nothing is sorted by position.
 //! - Steps are measured from each glyph's own advance, without character spacing (`Tc`); word
 //!   spacing (`Tw`) on a single-byte space stays. A character starts a new line when its
@@ -22,7 +23,8 @@
 //!   any of its glyphs is, and suspect when any is suspect. A span whose text differs from its
 //!   glyphs' own text after `normalize_th`, or whose glyphs do not run along one line in order,
 //!   is `Suspect("actual_text")`: it reads, but never at full quality, since only the file says
-//!   the glyphs mean it. In order on one line: every glyph turned as the first; each advancing
+//!   the glyphs mean it; a block names `actual_text` only when none of its characters is suspect
+//!   for another reason. In order on one line: every glyph turned as the first; each advancing
 //!   glyph at most half the smaller font size off the line of the span's last advancing glyph,
 //!   starting past that glyph's origin, no more than a quarter size (or half that glyph's own
 //!   advance, if less) before its end and no more than a quarter size after it; a mark or a
@@ -61,6 +63,10 @@ use super::{
     pdf_visibility::{self, AreaKind, AreaPaint, CharPaint, GroupPaint, Paint, Visibility},
     replace_nul, split_pieces,
 };
+
+/// The suspicion of an `/ActualText` span that differs from its glyphs. A block names it only
+/// when it has no other suspicion.
+pub const SUSPECT_ACTUAL_TEXT: &str = "actual_text";
 
 /// Characters one page may show (beyond the plan's limits table; `TooComplex("page_chars")`).
 pub const MAX_PAGE_CHARS: usize = 200_000;
@@ -485,7 +491,7 @@ fn apply_actual_text(
         let trusted = if matches {
             Visibility::Visible
         } else {
-            Visibility::Suspect("actual_text")
+            Visibility::Suspect(SUSPECT_ACTUAL_TEXT)
         };
         let verdict = hidden.or(suspect).unwrap_or(trusted);
         // Only a span whose text replaces its glyphs' gives its first glyph the span's box.
@@ -857,8 +863,13 @@ fn assemble_block(block: &mut [Line]) -> Result<Assembled, DocError> {
                             out.visible.push(" ", None, Some(line_at));
                         }
                     }
-                    if item.suspect.is_some() && !item.text.trim().is_empty() {
-                        out.suspect = out.suspect.or(item.suspect);
+                    // Any other suspicion outranks `actual_text`, so a block naming
+                    // `actual_text` holds no other.
+                    if let Some(why) = item.suspect
+                        && !item.text.trim().is_empty()
+                        && out.suspect.is_none_or(|kept| kept == SUSPECT_ACTUAL_TEXT)
+                    {
+                        out.suspect = Some(why);
                     }
                     out.visible.push(&item.text, item.bbox, Some(line_at));
                 }

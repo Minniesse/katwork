@@ -104,6 +104,14 @@ fn pdf_lines_have_pages_and_user_space_rects() {
     let extracted = read(&doc.build());
     assert_eq!(extracted.extractor, docs::ExtractorId::PDF);
     assert_eq!(docs::PDF, docs::ExtractorId::PDF);
+    // The golden files and every stored span name version 2: a slip back to 1 must fail here.
+    assert_eq!(
+        (
+            extracted.extractor.name.as_ref(),
+            extracted.extractor.version
+        ),
+        ("pdf-text", 2)
+    );
     assert_eq!(
         visible(&extracted),
         vec![
@@ -1346,13 +1354,33 @@ fn pdf_one_lopdf_in_the_lock_file_without_rayon() {
         .map(|feature| feature.as_str().unwrap())
         .collect();
     assert!(!features.contains(&"rayon"), "{features:?}");
-    assert!(
-        metadata["packages"]
+    // The Typst report writer (SP2a Task 32) brings rayon for its own layout, so the lock file
+    // holds the package; the rule is about the reader: neither lopdf nor pdf-extract may
+    // depend on it, so a parse never runs on rayon's pool.
+    for reader in ["lopdf", "pdf-extract"] {
+        let id = metadata["packages"]
             .as_array()
             .unwrap()
             .iter()
-            .all(|package| package["name"] != "rayon")
-    );
+            .find(|package| package["name"] == reader)
+            .unwrap_or_else(|| panic!("{reader} is in the lock file"))["id"]
+            .as_str()
+            .unwrap();
+        let node = metadata["resolve"]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["id"] == id)
+            .unwrap();
+        assert!(
+            node["deps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|dep| dep["name"] != "rayon"),
+            "{reader} depends on rayon"
+        );
+    }
 }
 
 #[test]
@@ -3494,6 +3522,37 @@ fn pdf_actual_text_over_a_negative_width_glyph_is_suspect() {
             texts(&extracted)
         );
     }
+}
+
+#[test]
+fn pdf_block_suspicion_names_a_reason_beyond_actual_text() {
+    // One line, one block: a span whose text differs from its glyphs (`actual_text`) and a glyph
+    // whose advance is past three font sizes (`glyph_width`). Any other reason outranks
+    // `actual_text`, in either order, so a block naming `actual_text` holds no other suspicion.
+    let span = "/Span << /ActualText (900) >> BDC (100) Tj EMC";
+    let verdicts = |content: &str| {
+        let mut doc = Doc::new();
+        let widths = "50000 ".repeat(95);
+        let wide = doc.add(format!(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /FirstChar 32 /LastChar 126 /Widths [{widths}] >>"
+        ));
+        doc.page(content, &format!("/Font << /W {wide} 0 R >>"));
+        let extracted = read(&doc.build());
+        let blocks: Vec<_> = extracted
+            .blocks
+            .iter()
+            .filter(|block| block.text.contains("900"))
+            .map(|block| (block.hidden, block.suspect))
+            .collect();
+        assert_eq!(blocks.len(), 1, "{:?}", texts(&extracted));
+        blocks[0]
+    };
+    let before = format!("BT /F1 10 Tf 10 200 Td {span} /W 10 Tf (X) Tj ET");
+    let after = format!("BT /W 10 Tf 10 200 Td (X) Tj ET BT /F1 10 Tf 20 200 Td {span} ET");
+    assert_eq!(verdicts(&before), (None, Some("glyph_width")));
+    assert_eq!(verdicts(&after), (None, Some("glyph_width")));
+    let only = format!("BT /F1 10 Tf 10 200 Td {span} ET");
+    assert_eq!(verdicts(&only), (None, Some("actual_text")));
 }
 
 #[test]

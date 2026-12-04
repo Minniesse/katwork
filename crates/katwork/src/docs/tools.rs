@@ -1,4 +1,4 @@
-//! The document writers `write_docx` and `write_xlsx` (`Draft`, `Trusted`) and their one commit
+//! The document writers `write_docx`, `write_xlsx` and `write_pdf_report` (`Draft`, `Trusted`) and their one commit
 //! path, `commit_document` (SP2a Task 9). Trust core.
 //!
 //! A writer validates the Kat's content, loads every citation its claims name for the Kat's
@@ -39,8 +39,9 @@ mod read_back;
 mod writers;
 mod xlsx_notes;
 
+pub(crate) use read_back::PdfPages;
 pub use read_back::{ClaimBookmark, docx_claim_bookmarks, read_back};
-pub use writers::{RenderDocxFn, RenderXlsxFn, WriteDocx, WriteXlsx};
+pub use writers::{RenderDocxFn, RenderPdfFn, RenderXlsxFn, WriteDocx, WritePdfReport, WriteXlsx};
 pub use xlsx_notes::xlsx_note_markers;
 
 /// Uncited figures a receipt lists; the version records all of them.
@@ -337,6 +338,7 @@ pub async fn commit_document(
         req.media,
         &req.rendered.bytes,
         &req.rendered.claims,
+        req.rendered.own_pdf.as_ref(),
         deps,
         workspace,
         &ctx.cancel,

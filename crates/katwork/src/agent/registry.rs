@@ -1,7 +1,7 @@
 use super::{Tool, ToolDeps, builtin};
 use crate::{
     artifacts::tools::{ListFiles, ReadFile},
-    docs::tools::{WriteDocx, WriteXlsx},
+    docs::tools::{WriteDocx, WritePdfReport, WriteXlsx},
     evidence::cite::Cite,
 };
 use std::{
@@ -64,6 +64,9 @@ impl ToolRegistry {
             .expect("distinct standard names");
         registry
             .register(Arc::new(WriteXlsx::new(deps.clone())))
+            .expect("distinct standard names");
+        registry
+            .register(Arc::new(WritePdfReport::new(deps.clone())))
             .expect("distinct standard names");
         registry
     }

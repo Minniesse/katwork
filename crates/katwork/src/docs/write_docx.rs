@@ -313,5 +313,6 @@ pub fn render_docx(content: &DocContent, sources: &[CitationRow]) -> Result<Rend
     Ok(Rendered {
         bytes: bytes.into_inner(),
         claims: writer.claims,
+        own_pdf: None,
     })
 }

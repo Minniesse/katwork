@@ -1,4 +1,4 @@
-//! The tools `write_docx` and `write_xlsx` (`Draft`, `Trusted`): arguments, plain checks,
+//! The tools `write_docx`, `write_xlsx` and `write_pdf_report` (`Draft`, `Trusted`): arguments, plain checks,
 //! rendering in the pool, then `commit_document` (SP2a Task 9). Trust core.
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -17,7 +17,7 @@ use crate::{
     artifacts::{MediaType, names, store, tools::from_doc},
     db,
     docs::{
-        DocError, Rendered,
+        DocError, DocLimits, Rendered,
         content::{
             self, DocContent, SheetSpec, WrittenContent, check_doc, check_sheets, claim_specs,
         },
@@ -34,6 +34,11 @@ pub type RenderDocxFn =
     Arc<dyn Fn(&DocContent, &[CitationRow]) -> Result<Rendered, DocError> + Send + Sync>;
 pub type RenderXlsxFn =
     Arc<dyn Fn(&[SheetSpec], &[CitationRow]) -> Result<Rendered, DocError> + Send + Sync>;
+/// `render_pdf_report` in the product: it takes the pool's limits for its page cap and its
+/// read-back.
+pub type RenderPdfFn = Arc<
+    dyn Fn(&DocContent, &[CitationRow], &DocLimits) -> Result<Rendered, DocError> + Send + Sync,
+>;
 
 /// The name a new output gets: `name` with `.<extension>` appended unless it ends with it
 /// (ignoring case), then the file-name rules.
@@ -104,7 +109,9 @@ async fn write(
     file_id: Option<ArtifactId>,
     media: MediaType,
     content: WrittenContent,
-    render: impl FnOnce(&WrittenContent, &[CitationRow]) -> Result<Rendered, DocError> + Send + 'static,
+    render: impl FnOnce(&WrittenContent, &[CitationRow], &DocLimits) -> Result<Rendered, DocError>
+    + Send
+    + 'static,
 ) -> Result<ToolOutput, ToolError> {
     let citations = match prepare(ctx, &content, file_id).await? {
         Ok(rows) => rows,
@@ -118,7 +125,7 @@ async fn write(
             ctx.tenant.workspace_id(),
             &ctx.cancel,
             Some(ctx.deadline),
-            move |_| render(&job_content, &job_citations),
+            move |limits| render(&job_content, &job_citations, limits),
         )
         .await
         .map_err(from_doc)?;
@@ -307,7 +314,7 @@ impl Tool for WriteDocx {
             args.file_id.map(ArtifactId),
             MediaType::Docx,
             WrittenContent::Doc(content),
-            move |content, sources| match content {
+            move |content, sources, _limits| match content {
                 WrittenContent::Doc(doc) => render(doc, sources),
                 WrittenContent::Sheets(_) => Err(DocError::Internal),
             },
@@ -376,9 +383,82 @@ impl Tool for WriteXlsx {
             args.file_id.map(ArtifactId),
             MediaType::Xlsx,
             WrittenContent::Sheets(sheets),
-            move |content, sources| match content {
+            move |content, sources, _limits| match content {
                 WrittenContent::Sheets(sheets) => render(sheets, sources),
                 WrittenContent::Doc(_) => Err(DocError::Internal),
+            },
+        )
+        .await
+    }
+}
+
+/// `write_pdf_report`: an A4 PDF/A-2b report of the Kat's structured content, through Typst.
+pub struct WritePdfReport {
+    deps: ToolDeps,
+    render: RenderPdfFn,
+}
+
+impl WritePdfReport {
+    pub fn new(deps: ToolDeps) -> Self {
+        Self::with_renderer(deps, Arc::new(crate::docs::typst_report::render_pdf_report))
+    }
+
+    /// The tool with another renderer, for tests of the commit path.
+    #[doc(hidden)]
+    pub fn with_renderer(deps: ToolDeps, render: RenderPdfFn) -> Self {
+        Self { deps, render }
+    }
+}
+
+#[async_trait]
+impl Tool for WritePdfReport {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "write_pdf_report".into(),
+            description: format!(
+                "Write a PDF report (.pdf, A4, PDF/A-2b) into this Space: an optional title and \
+                 blocks (heading level 1-3, paragraph, list, table) whose text is a list of \
+                 strings and claims. Each claim is followed by one bracketed footnote number per \
+                 citation, and each footnote names the citation's source. Long links and wide \
+                 tables are wrapped to fit the page. Characters the report's Thai and Latin \
+                 fonts cannot show (Arabic-Indic or fullwidth digits, CJK, emoji) are refused, \
+                 and so is text that cannot be made to fit the page. {CLAIM_HELP}"
+            ),
+            parameters: docx_schema(),
+        }
+    }
+
+    fn side_effect(&self) -> SideEffect {
+        SideEffect::Draft
+    }
+
+    /// The result echoes the Kat's own arguments and ids.
+    fn output_trust(&self) -> crate::agent::OutputTrust {
+        crate::agent::OutputTrust::Trusted
+    }
+
+    async fn target_revision(&self, ctx: &ToolCtx, args: &Value) -> Option<String> {
+        head_revision(ctx, args).await
+    }
+
+    async fn call(&self, ctx: &ToolCtx, args: Value) -> Result<ToolOutput, ToolError> {
+        let args: DocxArgs = serde_json::from_value(args)
+            .map_err(|_| ToolError::InvalidArgs("write_pdf_report".into()))?;
+        let mut content = args.content;
+        check_doc(&mut content).map_err(|e| ToolError::InvalidArgs(e.0.into()))?;
+        crate::docs::typst_report::check_pdf_content(&content).map_err(ToolError::InvalidArgs)?;
+        let name = output_name(&args.name, "pdf")?;
+        let render = self.render.clone();
+        write(
+            ctx,
+            &self.deps,
+            name,
+            args.file_id.map(ArtifactId),
+            MediaType::Pdf,
+            WrittenContent::Doc(content),
+            move |content, sources, limits| match content {
+                WrittenContent::Doc(doc) => render(doc, sources, limits),
+                WrittenContent::Sheets(_) => Err(DocError::Internal),
             },
         )
         .await
@@ -397,6 +477,8 @@ mod tests {
             output_name("book.xlsx.docx", "xlsx").unwrap(),
             "book.xlsx.docx.xlsx"
         );
+        assert_eq!(output_name("report", "pdf").unwrap(), "report.pdf");
+        assert_eq!(output_name("R.PDF", "pdf").unwrap(), "R.PDF");
         assert!(output_name("../x", "docx").is_err());
         assert!(output_name("a\u{200B}b", "docx").is_err());
     }

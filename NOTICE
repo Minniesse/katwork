@@ -27,3 +27,8 @@ SIL Open Font License, Version 1.1. Copyright 2018 The Sarabun Project Authors
 (https://github.com/notofonts/thai). Licence text: crates/katwork/assets/fonts/OFL.txt;
 each file's source, commit and SHA-256: crates/katwork/assets/fonts/FONTS.md.
 
+Typst 0.15.1 (typst, typst-pdf, typst-layout and their Typst crates): the PDF report renderer
+https://github.com/typst/typst
+Apache License, Version 2.0. Copyright Typst contributors.
+The PDF reports KatWork writes embed subsets of the bundled Sarabun and Noto Sans Thai fonts,
+unmodified, under the SIL Open Font License, Version 1.1 (above).
