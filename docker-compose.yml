@@ -55,7 +55,9 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U katwork -d katwork"]
+      # Over TCP: while the image first sets the database up, a server that listens only on its
+      # socket answers a socket check, and the backup (which connects over TCP) is refused.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U katwork -d katwork"]
       interval: 5s
       timeout: 5s
       retries: 10

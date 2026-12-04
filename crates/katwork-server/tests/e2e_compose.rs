@@ -24,6 +24,41 @@ fn checked(command: &mut Command) -> String {
     );
     String::from_utf8(result.stdout).unwrap()
 }
+/// A hang guard, not a speed check: the wait ends on the job's own terminal event, and a host
+/// starved of disk or CPU can take minutes to run a job that takes seconds when idle (#210).
+const TERMINAL_GUARD: Duration = Duration::from_secs(900);
+
+/// Waits for the terminal `katwork.job_status` of `job` and checks it is `answered`.
+async fn terminal_status(events: impl futures::Stream<Item = Value>, job: &str) {
+    let mut events = std::pin::pin!(events);
+    tokio::time::timeout(TERMINAL_GUARD, async {
+        while let Some(event) = events.next().await {
+            if event["name"] == "katwork.job_status"
+                && event["value"]["jobId"] == job
+                && !event["value"]["status"].is_null()
+            {
+                assert_eq!(event["value"]["status"], "answered");
+                return;
+            }
+        }
+        panic!("SSE closed before terminal status");
+    })
+    .await
+    .expect("terminal job event");
+}
+
+#[tokio::test(start_paused = true)]
+async fn terminal_wait_outlasts_a_job_slowed_by_a_loaded_host() {
+    let running = json!({"name":"katwork.job_status","value":{"jobId":"j","status":null}});
+    let answered = json!({"name":"katwork.job_status","value":{"jobId":"j","status":"answered"}});
+    // The terminal event arrives 400 s after the first one; time is paused, so no real wait.
+    let events = futures::stream::iter([running, answered]).then(|event| async {
+        tokio::time::sleep(Duration::from_secs(200)).await;
+        event
+    });
+    terminal_status(events, "j").await;
+}
+
 struct Stack {
     dir: PathBuf,
     project: String,
@@ -304,22 +339,11 @@ impl Stack {
             .await
             .unwrap();
         assert_eq!(response.status(), 200);
-        let mut stream = response.bytes_stream().eventsource();
-        tokio::time::timeout(Duration::from_secs(150), async {
-            while let Some(event) = stream.next().await {
-                let event: Value = serde_json::from_str(&event.unwrap().data).unwrap();
-                if event["name"] == "katwork.job_status"
-                    && event["value"]["jobId"] == job
-                    && !event["value"]["status"].is_null()
-                {
-                    assert_eq!(event["value"]["status"], "answered");
-                    return;
-                }
-            }
-            panic!("SSE closed before terminal status");
-        })
-        .await
-        .expect("terminal job event");
+        let events = response
+            .bytes_stream()
+            .eventsource()
+            .map(|event| serde_json::from_str(&event.unwrap().data).unwrap());
+        terminal_status(events, job).await;
         let messages = self
             .json("GET", &format!("{thread}/messages"), Value::Null)
             .await;
@@ -458,6 +482,18 @@ fn first_run_and_profile_configuration() {
         let app = &config["services"]["katwork"];
         assert_eq!(app["restart"], "unless-stopped");
         assert_eq!(config["services"]["postgres"]["restart"], "unless-stopped");
+        // The backup connects over TCP, so Postgres is healthy only once it accepts TCP (#211).
+        assert_eq!(
+            config["services"]["backup"]["depends_on"]["postgres"]["condition"],
+            "service_healthy"
+        );
+        assert!(
+            config["services"]["postgres"]["healthcheck"]["test"][1]
+                .as_str()
+                .unwrap()
+                .contains("-h 127.0.0.1"),
+            "the postgres healthcheck must use TCP"
+        );
         assert_eq!(
             app["build"]["target"],
             if overrides.contains(&"smoke") {
