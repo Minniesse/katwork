@@ -1,0 +1,18 @@
+# The Craft forks KatWork builds (plan Task 13, R28), checked by scripts/check-craft-lock.sh.
+# app repo commit cli_package cli_bin features web_dir web_features thai_gate
+# features and web_features follow --no-default-features ("-" for none); thai_gate is <package>::<test> or "-".
+# One row pins each fork's merged commit. The KatWork build also sets FIGCRAFT_DEFAULT_SERVER to empty
+# for FigCraft (no default sharing server; the collab gate is off, so nothing reads it).
+gridcraft https://github.com/Minniesse/gridcraft 9c5df5a1d271b47a3eeb22dd1f74a258622c44a0 gridcraft-cli gridcraft-cli - apps/gridcraft-web - -
+deckcraft https://github.com/Minniesse/deckcraft ff39c833e6e8b7d51be329f372e8766add75b9ea deckcraft-cli deckcraft-cli - apps/deckcraft-web - -
+cadcraft https://github.com/Minniesse/cadcraft ef80ec9e00060c7d86d2715254b2be3a5ac030b4 cadcraft-cli cadcraft-cli - apps/cadcraft-web - -
+designcraft https://github.com/Minniesse/designcraft 59d9690d636c509b001c6f1103d2fd2f55bbfb8b designcraft-cli designcraft-cli - apps/designcraft-web - -
+filmcraft https://github.com/Minniesse/filmcraft c26d62b41080ca2175d004308d8dc5ee83d11547 filmcraft-cli filmcraft-cli - apps/filmcraft-web - -
+soundcraft https://github.com/Minniesse/soundcraft af3f17af837ae9beca32eaa37a444182e7e4bc7f soundcraft-cli soundcraft-cli - apps/soundcraft-web - -
+wordcraft https://github.com/Minniesse/wordcraft 25c82b4cd470120b8643df9f525e2f3bcd8aecb9 wordcraft-cli wordcraft-cli - apps/wordcraft-web - -
+effectcraft https://github.com/Minniesse/effectcraft 98cf3d1a2c66b63528963d5ccb9a6805e9d093e9 effectcraft-cli effectcraft-cli - apps/effectcraft-web - -
+figcraft https://github.com/Minniesse/figcraft 9c552e16c40fb97b7f68cd0d23674729e09ec735 figcraft-cli figcraft-cli - apps/figcraft-web - -
+lightcraft https://github.com/Minniesse/lightcraft fcaf3fb739f2ff8478d5cdc4f6d1b8ec95f0dffb lightcraft-cli lightcraft-cli denoise apps/lightcraft-web - -
+pdfcraft https://github.com/Minniesse/pdfcraft a9c7ac8359ae196b669831b3427aa6e76503d5ec pdfcraft-cli pdfcraft-cli mcp apps/pdfcraft-web - -
+photocraft https://github.com/Minniesse/photocraft ebcdf5f7c7a16f1cbb42bc8c88ae50d0a7eb2836 photocraft-cli photocraft-cli - apps/photocraft-web - -
+vectorcraft https://github.com/Minniesse/vectorcraft 12a54177082421a274ba0061febc2c9955f33b56 vectorcraft-cli vectorcraft-cli - apps/vectorcraft-web - -
