@@ -112,6 +112,15 @@ async fn heartbeat_rechecks_expiry_after_waiting_for_lease_row(pool: PgPool) {
         .execute(&mut *tx)
         .await
         .unwrap();
+    let mut policy_gate = pool.begin().await.unwrap();
+    let policy_pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *policy_gate)
+        .await
+        .unwrap();
+    sqlx::query("LOCK TABLE workspaces IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *policy_gate)
+        .await
+        .unwrap();
     let other = pool.clone();
     let task = c.task_id;
     let epoch = c.lease_epoch;
@@ -127,7 +136,14 @@ async fn heartbeat_rechecks_expiry_after_waiting_for_lease_row(pool: PgPool) {
     .await
     .unwrap();
     tx.commit().await.unwrap();
-    assert!(matches!(renewal.await.unwrap(), Err(KatError::LeaseLost)));
+    let renewed = tokio::select! {
+        result = renewal => result.unwrap(),
+        _ = support::locks::wait_until_blocked_on(&pool, policy_pid, "workspaces") => {
+            panic!("heartbeat read policy after the lease expired under its row lock");
+        }
+    };
+    policy_gate.rollback().await.unwrap();
+    assert!(matches!(renewed, Err(KatError::LeaseLost)));
 }
 #[sqlx::test(migrations = "./migrations")]
 async fn complete_rechecks_expiry_after_thread_lock_wait(pool: PgPool) {
