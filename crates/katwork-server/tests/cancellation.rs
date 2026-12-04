@@ -278,12 +278,16 @@ async fn cancelled_member_change(pool: PgPool, operation: &str) {
         .await
         .unwrap();
     let (method, path, body) = member_change(&workspace, operation);
-    drop_waiting(
-        &pool,
-        pid,
-        request(&app, method, &path, body, Some(&cookie)),
-    )
-    .await;
+    {
+        // An invite waits for an Argon2 slot before it reaches the lock.
+        let _clock = auth_clock::pause_during_io();
+        drop_waiting(
+            &pool,
+            pid,
+            request(&app, method, &path, body, Some(&cookie)),
+        )
+        .await;
+    }
     blocker.rollback().await.unwrap();
     assert_closed(&pool, &single, pid).await;
 }
