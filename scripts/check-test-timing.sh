@@ -481,6 +481,13 @@ CASES = [
     ('advance in a comment does not hide a sleep', {'crates/x/tests/t.rs':
         'fn t() {\n    // advance( the clock\n    sleep(Duration::from_millis(50)).await;\n}\n'}, 1),
     ('advance on the same line does not hide a sleep', snippet('advance(d); sleep(Duration::from_millis(50)).await;'), 1),
+    ('SQL lease set 1 s ahead', snippet("""sqlx::query("UPDATE l SET e=clock_timestamp()+interval '1 second'");"""), 1),
+    ('SQL lease set 2 s ahead, spaced', snippet("""sqlx::query("UPDATE l SET e = now() + interval '2 seconds'");"""), 1),
+    ('SQL lease set 500 milliseconds ahead', snippet("""sqlx::query("UPDATE l SET e=now()+interval '500 milliseconds'");"""), 1),
+    ('SQL lease set 3 s ahead', snippet("""sqlx::query("UPDATE l SET e=now()+interval '3 seconds'");"""), 0),
+    ('SQL lease set 60 s ahead', snippet("""sqlx::query("UPDATE l SET e=now()+interval '60 seconds'");"""), 0),
+    ('SQL lease put 1 s in the past', snippet("""sqlx::query("UPDATE l SET e=now()-interval '1 second'");"""), 0),
+    ('SQL interval in a comment', snippet("// e=now()+interval '1 second'"), 0),
     ('the operand of advance is skipped', snippet('tokio::time::advance(Duration::from_millis(50)).await;'), 0),
 ]
 
