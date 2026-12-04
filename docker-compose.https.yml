@@ -3,10 +3,10 @@ services:
     networks: !override
       backend:
       edge:
-        ipv4_address: ${KATWORK_EDGE_PREFIX:-172.31.250}.3
+        ipv4_address: 172.31.250.3
     ports: !reset []
     environment:
-      KATWORK_TRUSTED_PROXIES: ${KATWORK_EDGE_PREFIX:-172.31.250}.2
+      KATWORK_TRUSTED_PROXIES: 172.31.250.2
       KATWORK_PUBLIC_URL: https://${KATWORK_HTTPS_HOST:?set KATWORK_HTTPS_HOST in .env}
   caddy:
     image: caddy:2.11.7-alpine
@@ -18,7 +18,7 @@ services:
     networks:
       default:
       edge:
-        ipv4_address: ${KATWORK_EDGE_PREFIX:-172.31.250}.2
+        ipv4_address: 172.31.250.2
     ports:
       - "80:80"
       - "443:443"
@@ -35,7 +35,7 @@ networks:
   edge:
     ipam:
       config:
-        - subnet: ${KATWORK_EDGE_PREFIX:-172.31.250}.0/29
+        - subnet: 172.31.250.0/29
 volumes:
   caddy_data:
   caddy_config:
