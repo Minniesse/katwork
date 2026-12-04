@@ -2906,6 +2906,23 @@ fn collect_include_targets(
                 return Err(FRAGMENT_ATTRIBUTE.into());
             }
         }
+        // A lone `#` can be bound to a `tt` fragment, and a bracket group can be built from
+        // fragments: refuse `#` not followed by a bracket group, `$name` before a bracket
+        // group, and a bracket group that starts with `$name` (shortcut: also refuses `v[$i]`).
+        if let TokenTree::Punct(hash) = token
+            && hash.as_char() == '#'
+            && source_attribute(&tokens[at..]).is_none()
+        {
+            return Err(FRAGMENT_ATTRIBUTE.into());
+        }
+        if let TokenTree::Group(group) = token
+            && group.delimiter() == Delimiter::Bracket
+            && (matches!(group.stream().into_iter().take(2).collect::<Vec<_>>().as_slice(),
+                [TokenTree::Punct(p), TokenTree::Ident(_)] if p.as_char() == '$')
+                || matches!(tokens[..at], [.., TokenTree::Punct(ref d), TokenTree::Ident(_)] if d.as_char() == '$'))
+        {
+            return Err(FRAGMENT_ATTRIBUTE.into());
+        }
         if let TokenTree::Group(group) = token
             && group.delimiter() == Delimiter::Bracket
             && !follows_hash(&tokens[..at])
