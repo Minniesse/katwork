@@ -323,7 +323,7 @@ impl<'a> PdfPages<'a> {
 /// location: in its `bookmark:` (DOCX), its `cell:` (XLSX) or on its `page:` (PDF). Any claim
 /// that is not is `read_back_failed`. A PDF that `own_pdf` vouches for, byte for byte, may hold
 /// claims in blocks whose only suspicion is `actual_text` (see `pdf_readable`).
-#[allow(
+#[expect(
     clippy::too_many_arguments,
     reason = "The plan's interface, plus the witness of a founder decision of 2026-12-01"
 )]
