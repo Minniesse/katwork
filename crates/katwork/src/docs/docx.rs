@@ -2713,7 +2713,10 @@ struct Part {
     extensions: u32,
     /// Paragraphs of the open tables, judged once the outermost one ends. Boxed, so the queue
     /// of a large table grows by pointers rather than copies of whole paragraphs.
-    #[allow(clippy::vec_box)]
+    #[expect(
+        clippy::vec_box,
+        reason = "Boxing keeps queued paragraphs movable by pointer"
+    )]
     pending: Vec<Box<Para>>,
     /// The properties seen in the open `w:rPr`, `w:pPr`, `w:tcPr`, `w:trPr`, `w:tblPr` or
     /// `w:tblPrEx`.
@@ -3058,7 +3061,10 @@ impl Doc<'_> {
         self.finish_part(part)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The streaming parser passes its state explicitly"
+    )]
     fn open(
         &mut self,
         part: &mut Part,
@@ -3679,7 +3685,10 @@ impl Doc<'_> {
 
     /// Elements outside WordprocessingML: OLE objects, Word's symbol, binding and conflict
     /// extensions, and the frames, shapes and fills that decide what a text box's text lies on.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The streaming parser passes its state explicitly"
+    )]
     fn open_drawing(
         &mut self,
         part: &mut Part,

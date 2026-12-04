@@ -4,10 +4,10 @@
 //! `display`: never `exact` or the source ref, which hold hidden text whole.
 use std::{collections::HashMap, io::Cursor};
 
-use docx_rs::{
+use katwork_docx_builder::{
     AbstractNumbering, Docx, IndentLevel, Level, LevelJc, LevelOverride, LevelText, NumberFormat,
-    Numbering, NumberingId, Paragraph, Run, RunFonts, Start, Style, StyleType, Table, TableCell,
-    TableRow, VertAlignType,
+    Numbering, NumberingId, Paragraph, Run, RunFonts, SpecialIndentType, Start, Style, StyleType,
+    Table, TableCell, TableRow, VertAlignType,
 };
 
 use super::{
@@ -215,12 +215,7 @@ fn base() -> Docx {
             LevelText::new(text),
             LevelJc::new("left"),
         )
-        .indent(
-            Some(720),
-            Some(docx_rs::SpecialIndentType::Hanging(360)),
-            None,
-            None,
-        )
+        .indent(Some(720), Some(SpecialIndentType::Hanging(360)), None, None)
     };
     Docx::new()
         .default_fonts(fonts)

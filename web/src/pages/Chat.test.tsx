@@ -81,12 +81,11 @@ function renderChat(props: Partial<Parameters<typeof Chat>[0]> = {}) {
   return { ...view, onSignedOut };
 }
 
-/** Renders the open thread and waits for its event stream. */
+/** Flush the mocked snapshot and team requests, including the effect that opens the stream. */
 async function openThread(props: Partial<Parameters<typeof Chat>[0]> = {}) {
-  const view = renderChat(props);
-  await waitFor(() => expect(FakeEventSource.live()).toHaveLength(1));
-  // The team's names arrive with their own request.
-  await screen.findByRole('textbox', { name: en['chat.composer_label'] });
+  const view = await act(async () => renderChat(props));
+  expect(FakeEventSource.live()).toHaveLength(1);
+  screen.getByRole('textbox', { name: en['chat.composer_label'] });
   return { ...view, source: FakeEventSource.latest() };
 }
 
@@ -301,6 +300,8 @@ describe('posting and streaming', () => {
 
 describe('the event stream', () => {
   test('fresh_load_connects_with_after_param', async () => {
+    // The snapshot should open the stream without advancing the clock.
+    vi.useFakeTimers();
     api({
       [MESSAGES]: page([apiMessage(ASK, 'Earlier', { author: { kind: 'user', id: ME } })], 41),
     });

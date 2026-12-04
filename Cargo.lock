@@ -2284,10 +2284,10 @@ dependencies = [
  "chrono",
  "comemo",
  "crc32fast",
- "docx-rs",
  "flate2",
  "futures",
  "jsonschema",
+ "katwork-docx-builder",
  "katwork-thai",
  "lettre",
  "lopdf",
@@ -2325,6 +2325,13 @@ dependencies = [
  "uuid",
  "weezl 0.2.1",
  "zip 9.1.0",
+]
+
+[[package]]
+name = "katwork-docx-builder"
+version = "0.1.0"
+dependencies = [
+ "docx-rs",
 ]
 
 [[package]]

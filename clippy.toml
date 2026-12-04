@@ -14,3 +14,8 @@ disallowed-methods = [
     { path = "docx_rs::read_document_rels", reason = "docx-rs reads only through zip 8.6, whose read-path advisories deny.toml ignores (#167): KatWork only writes DOCX with docx-rs" },
     { path = "docx_rs::extract_xml_package_parts", reason = "docx-rs reads only through zip 8.6, whose read-path advisories deny.toml ignores (#167): KatWork only writes DOCX with docx-rs" },
 ]
+
+disallowed-types = [
+    { path = "docx_rs::ReadDocxOptions", reason = "KatWork only uses docx-rs's writer" },
+    { path = "docx_rs::ReaderError", reason = "KatWork only uses docx-rs's writer" },
+]

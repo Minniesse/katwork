@@ -1174,7 +1174,10 @@ impl Resolver<'_> {
 
     /// The token `chars[start..end]`, after an optional sheet: a cell, a range, a number, a
     /// boolean, a parameter or a defined name. Returns where reading goes on.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The dependency walk passes its state explicitly"
+    )]
     fn reference(
         &mut self,
         chars: &[char],
@@ -1307,7 +1310,10 @@ impl Resolver<'_> {
     /// A function called by `token`: volatile if Excel recalculates it at every recalculation,
     /// or if it is not one of Excel's own (another workbook's, an add-in's or a macro's, which
     /// may be); a defined name called as one (a named `LAMBDA`) is followed.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The dependency walk passes its state explicitly"
+    )]
     fn call(
         &mut self,
         token: &str,

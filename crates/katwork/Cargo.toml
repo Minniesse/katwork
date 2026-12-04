@@ -57,9 +57,8 @@ weezl.workspace = true
 # The XLSX reader: number formats rounded in decimal (header units use katwork-thai, above).
 rust_decimal.workspace = true
 
-# The writers (SP2a Task 9): DOCX through docx-rs, XLSX through rust_xlsxwriter. No image
-# support: a Kat's document holds no pictures.
-docx-rs = { version = "=0.4.22", default-features = false }
+# The writers (SP2a Task 9).
+katwork-docx-builder = { path = "../katwork-docx-builder" }
 rust_xlsxwriter = { version = "=0.101.0", default-features = false }
 # The PDF report writer (Task 32): Typst with KatWork's own World (no file, package or system font).
 typst.workspace = true
