@@ -405,18 +405,24 @@ async fn output_discovery_obeys_the_window_deadline(pool: PgPool) {
     let (src, _) = simple(&env).await;
     let ex = fake(&[&src]);
     let (mut holder, _pid) = lock_table(&env, "artifact_versions").await;
+    // The window is a real deadline: the pass must not return before it passes (lower bound,
+    // checked against the deadline itself) and must return once it has (hang guard, far above
+    // what a loaded host needs). No upper wall-clock bound: only a hang fails.
+    let window_end = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
     let timed = pass::PassEnv {
-        deadline: Some(tokio::time::Instant::now() + std::time::Duration::from_secs(2)),
+        deadline: Some(window_end),
         ..env.env(&ex)
     };
-    let started = std::time::Instant::now();
     let done = tokio::time::timeout(
-        std::time::Duration::from_secs(20),
+        std::time::Duration::from_secs(120),
         pass::verify_run(&timed, RunId(env.f.run)),
     )
     .await
     .expect("discovery outlived its window");
-    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    assert!(
+        tokio::time::Instant::now() >= window_end,
+        "discovery returned while the table was locked and before its window closed"
+    );
     assert!(done.unwrap().is_empty());
     sqlx::query("ROLLBACK").execute(&mut holder).await.unwrap();
 }

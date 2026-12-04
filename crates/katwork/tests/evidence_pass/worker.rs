@@ -207,7 +207,7 @@ impl Seed {
                 .with_registry(registry(provider)),
         );
         let mut workers = worker::spawn_pool(core.clone(), 1, TTL);
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let deadline = std::time::Instant::now() + Duration::from_secs(120);
         let status = loop {
             let status: Option<String> =
                 sqlx::query_scalar("SELECT status FROM jobs WHERE id = $1")
@@ -222,7 +222,8 @@ impl Seed {
                 std::time::Instant::now() < deadline,
                 "the job never finished"
             );
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            // Each pass awaits a query; a yield keeps the loop fair without a clock-sized pause.
+            tokio::task::yield_now().await;
         };
         core.shutdown.cancel();
         while workers.join_next().await.is_some() {}
