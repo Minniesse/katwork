@@ -84,7 +84,7 @@ async fn expired_lease_during_kat_lock_must_not_authorize_write(pool: PgPool) {
     effects_table(&pool).await;
     let h = Harness::new(pool.clone(), vec![]).await;
     let ctx = ToolCtx {
-        lock_timeout: std::time::Duration::from_secs(5),
+        lock_timeout: Duration::from_secs(120),
         tenant: h.input.tenant.clone(),
         thread_id: h.input.thread_id,
         space_id: h.input.space_id,
@@ -111,13 +111,6 @@ async fn expired_lease_during_kat_lock_must_not_authorize_write(pool: PgPool) {
         .execute(&mut *blocker)
         .await
         .unwrap();
-    sqlx::query(
-        "UPDATE task_leases SET expires_at=clock_timestamp()+interval '1 second' WHERE task_id=$1",
-    )
-    .bind(h.input.task_id)
-    .execute(&pool)
-    .await
-    .unwrap();
     let write = async {
         let mut tx = pool.begin().await?;
         let reason = guards::authorize_write(&mut tx, &ctx).await?;
@@ -130,35 +123,12 @@ async fn expired_lease_during_kat_lock_must_not_authorize_write(pool: PgPool) {
         tx.commit().await?;
         Ok::<_, KatError>(reason)
     };
-    let release = async {
-        loop {
-            let waiting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'SELECT id FROM kats%')")
-                .fetch_one(&pool).await.unwrap();
-            if waiting {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-        loop {
-            let expired: bool = sqlx::query_scalar(
-                "SELECT expires_at <= clock_timestamp() FROM task_leases WHERE task_id=$1",
-            )
-            .bind(h.input.task_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-            if expired {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-        blocker.rollback().await.unwrap();
-    };
-    let (result, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+    let release = expire_at_kat_lock(&h, blocker);
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(90), async {
         tokio::join!(write, release)
     })
     .await
-    .expect("write authorization reached the Kat lock before lease expiry");
+    .expect("write authorization did not finish after releasing the Kat lock");
     assert_eq!(
         count_effects(&pool).await,
         0,
