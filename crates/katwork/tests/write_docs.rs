@@ -2893,11 +2893,32 @@ fn collect_include_targets(
     let tokens: Vec<_> = tokens.into_iter().collect();
     for (at, token) in tokens.iter().enumerate() {
         let rest = &tokens[at + 1..];
+        // `#` or `#!` followed by a fragment, or a `path`/lint bracket group with no visible `#`
+        // (the `#` may arrive through a `tt` fragment): refuse rather than miss.
+        if let TokenTree::Punct(hash) = token
+            && hash.as_char() == '#'
+        {
+            let after_hash = match rest {
+                [TokenTree::Punct(bang), rest @ ..] if bang.as_char() == '!' => rest,
+                _ => rest,
+            };
+            if matches!(after_hash, [TokenTree::Punct(p), ..] if p.as_char() == '$') {
+                return Err(FRAGMENT_ATTRIBUTE.into());
+            }
+        }
+        if let TokenTree::Group(group) = token
+            && group.delimiter() == Delimiter::Bracket
+            && !follows_hash(&tokens[..at])
+            && matches!(group.stream().into_iter().next(), Some(TokenTree::Ident(name))
+                if matches!(name.unraw().to_string().as_str(), "path" | "cfg_attr" | "allow" | "expect"))
+        {
+            return Err(FRAGMENT_ATTRIBUTE.into());
+        }
         if let Some((inner, attr, mut after)) = source_attribute(&tokens[at..]) {
             let before = targets.len();
             match attr.stream().into_iter().next() {
                 Some(TokenTree::Punct(p)) if p.as_char() == '$' => {
-                    return Err("a macro attribute fragment".into());
+                    return Err(FRAGMENT_ATTRIBUTE.into());
                 }
                 Some(TokenTree::Ident(name))
                     if matches!(
@@ -2970,6 +2991,17 @@ fn collect_include_targets(
         }
     }
     Ok(())
+}
+
+const FRAGMENT_ATTRIBUTE: &str = "a macro attribute fragment: a macro-built attribute can carry `path` or a lint waiver the guard cannot read";
+
+/// Whether the tokens end in `#` or `#!`.
+fn follows_hash(before: &[TokenTree]) -> bool {
+    let hash = |t: Option<&TokenTree>| matches!(t, Some(TokenTree::Punct(p)) if p.as_char() == '#');
+    match before {
+        [.., TokenTree::Punct(bang)] if bang.as_char() == '!' => hash(before.iter().rev().nth(1)),
+        _ => hash(before.last()),
+    }
 }
 
 fn source_attribute(tokens: &[TokenTree]) -> Option<(bool, &Group, &[TokenTree])> {
