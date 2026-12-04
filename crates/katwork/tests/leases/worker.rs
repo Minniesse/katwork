@@ -745,41 +745,76 @@ async fn shutdown_drains_claim_before_releasing_lease(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn first_watchdog_window_includes_claim_latency(pool: PgPool) {
     let f = setup(&pool).await;
-    let fake = FakeProvider::scripted(vec![answer()]);
-    let mut core = core(&pool).with_registry(registry(Arc::new(fake.clone())));
-    Arc::get_mut(&mut core.config).unwrap().lock_timeout = Duration::from_secs(30);
-    let core = Arc::new(core);
-    let _clock = Clock::pause();
-    let mut gate = pool.begin().await.unwrap();
-    sqlx::query("SELECT id FROM threads WHERE id=$1 FOR NO KEY UPDATE")
-        .bind(f.thread)
-        .execute(&mut *gate)
+    // Recovery should close the job after invalidation, without racing a second model call.
+    sqlx::query("UPDATE tasks SET max_attempts=1 WHERE id=$1")
+        .bind(f.task)
+        .execute(&pool)
         .await
         .unwrap();
+    let (entered_tx, entered) = tokio::sync::oneshot::channel();
+    let (release, release_rx) = tokio::sync::oneshot::channel();
+    let gate = std::sync::Mutex::new(Some((entered_tx, release_rx)));
+    let worker_pool = sqlx::postgres::PgPoolOptions::new()
+        // The first acquire must survive the virtual jump that ages the claim.
+        .acquire_timeout(TTL + Duration::from_secs(30))
+        .before_acquire(move |_, _| {
+            let gate = gate.lock().unwrap().take();
+            Box::pin(async move {
+                if let Some((entered, release)) = gate {
+                    entered.send(()).unwrap();
+                    release.await.unwrap();
+                }
+                Ok(true)
+            })
+        })
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let fake = FakeProvider::scripted(vec![answer()]);
+    let mut core = core(&worker_pool).with_registry(registry(Arc::new(fake.clone())));
+    // Renewal and abandonment can briefly contend for the same database rows.
+    Arc::get_mut(&mut core.config).unwrap().lock_timeout = Duration::from_secs(30);
+    let core = Arc::new(core);
+    let mut events = core.events.subscribe(ThreadId(f.thread));
     let mut workers = worker::spawn_pool(core.clone(), 1, TTL);
-    super::races::waiting(&pool, "SELECT id FROM threads WHERE workspace_id").await;
+    timeout(Duration::from_secs(30), entered)
+        .await
+        .expect("worker never reached the claim gate")
+        .unwrap();
+    // The worker is waiting in the pool callback. Resume the clock before sending any SQL.
+    tokio::time::pause();
     tokio::time::advance(TTL + Duration::from_secs(1)).await;
-    gate.rollback().await.unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        let invalidated: bool = sqlx::query_scalar("SELECT lease_epoch>1 FROM tasks WHERE id=$1")
-            .bind(f.task)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        if invalidated {
-            break;
+    tokio::time::resume();
+    // Start the hang guard before releasing the gate so neither a late watchdog window nor
+    // the database lease itself can expire before the assertion.
+    timeout(TTL - Duration::from_secs(5), async {
+        // Fill the bounded hint buffer before reading so the first receive reports Lagged.
+        for seq in 1..=65 {
+            core.events.notify(ThreadId(f.thread), EventSeq(seq));
         }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "first watchdog window excluded claim latency"
-        );
-        tokio::task::yield_now().await;
-    }
+        release.send(()).unwrap();
+        loop {
+            match events.recv().await {
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(error) => panic!("event stream closed: {error}"),
+            }
+            if outcome(&pool, JobId(f.job)).await.0.is_some() {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("worker did not settle the first claim");
     core.shutdown.cancel();
     while let Some(result) = workers.join_next().await {
         result.unwrap();
     }
+    let epoch: i64 = sqlx::query_scalar("SELECT lease_epoch FROM tasks WHERE id=$1")
+        .bind(f.task)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(epoch, 2, "first watchdog window excluded claim latency");
     assert!(fake.received().is_empty());
 }
 

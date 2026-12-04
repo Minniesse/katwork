@@ -15,7 +15,7 @@ pub(crate) fn sha256(text: &str) -> String {
 pub(crate) fn clean(text: &str) -> String {
     text.replace('\0', "\u{fffd}")
 }
-#[allow(
+#[expect(
     clippy::disallowed_methods,
     reason = "Worker execution drains ledger SQL before ending or abandoning the run"
 )]

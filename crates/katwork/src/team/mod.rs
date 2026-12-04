@@ -1,6 +1,9 @@
 pub mod kat;
 pub mod roles;
-#[expect(clippy::module_inception)]
+#[expect(
+    clippy::module_inception,
+    reason = "The team module re-exports the team model"
+)]
 pub mod team;
 
 pub use kat::{Appearance, Autonomy, HireKat, Kat, KatPatch, KatRole, NewKat};

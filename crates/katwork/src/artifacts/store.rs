@@ -172,7 +172,7 @@ pub async fn commit_blob_on(
 /// quota together (`StorageQuotaExceeded`). The rename comes last, so whatever refuses the
 /// upload leaves no blob, and only a crash between the rename and the COMMIT can leave an
 /// unreferenced one.
-#[allow(clippy::too_many_arguments, reason = "The plan's interface")]
+#[expect(clippy::too_many_arguments, reason = "The plan's interface")]
 pub async fn create_input(
     pool: &PgPool,
     blobs: &dyn BlobStore,

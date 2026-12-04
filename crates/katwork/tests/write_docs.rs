@@ -3,14 +3,25 @@
     reason = "Test fixtures drain SQL; lock probes hold their own connections"
 )]
 //! The DOCX and XLSX writers, their read-back and their one commit path (SP2a Task 9).
+#[path = "support/docx_guard.rs"]
+mod docx_guard;
 #[path = "support/files.rs"]
 mod files;
 #[allow(dead_code)]
 mod support;
 
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
 
 use async_trait::async_trait;
+use docx_guard::{
+    DOCX_RS_READERS, check_compiled_sources, check_docx_rs_names, code_only,
+    compiled_inputs_for_build, docx_rs_misuse, word_at,
+};
 use files::*;
 use katwork::{
     agent::{Tool, ToolCtx, ToolDeps, ToolError, ToolOutput, ToolRegistry},
@@ -2187,33 +2198,6 @@ async fn a_new_version_keeps_its_file_type(pool: PgPool) {
 
 // ---- The docx-rs read guard ----
 
-/// The docx-rs items KatWork may use: the document builder only. docx-rs's reader
-/// (`read_docx`, `read_xml` and the rest, re-exported at its root) goes through zip 8.6's read
-/// code, whose advisories `deny.toml` ignores on the strength of this test.
-const DOCX_RS_BUILDER: &[&str] = &[
-    "AbstractNumbering",
-    "Docx",
-    "IndentLevel",
-    "Level",
-    "LevelJc",
-    "LevelOverride",
-    "LevelText",
-    "NumberFormat",
-    "Numbering",
-    "NumberingId",
-    "Paragraph",
-    "Run",
-    "RunFonts",
-    "SpecialIndentType",
-    "Start",
-    "Style",
-    "StyleType",
-    "Table",
-    "TableCell",
-    "TableRow",
-    "VertAlignType",
-];
-
 /// Build and fuzzing output, by path relative to the repository root. Only these are
 /// skipped: a source folder that shares one of their names (`src/artifacts/`) is scanned.
 fn skipped(relative: &std::path::Path) -> bool {
@@ -2277,159 +2261,127 @@ fn the_docx_rs_guard_scans_source_folders_named_like_output() {
     );
 }
 
-/// docx-rs's reader functions, which no KatWork source may name in any form (clippy's
-/// `disallowed-methods` also bans them, following renames and re-exports).
-const DOCX_RS_READERS: &[&str] = &[
-    "read_docx",
-    "read_docx_with_options",
-    "read_xml",
-    "read_zip",
-    "read_document_rels",
-    "extract_xml_package_parts",
-];
+#[test]
+fn compiled_docx_guard_uses_workspace_dep_info_inputs() {
+    let dir = TestDir::new();
+    let target = dir.0.join("target");
+    fs::create_dir_all(target.join("debug/build/core/out")).unwrap();
+    let dep = target.join("debug/build/core/out/core.d");
+    fs::write(
+        dep,
+        r"target/debug/build/core/out/core.d: clippy.toml crates/katwork/src/lib.rs docs/compiled\ module.txt
 
-/// `source` with every comment removed and every string and character literal emptied, so a
-/// name inside one is neither found nor hidden.
-fn code_only(source: &str) -> String {
-    let chars: Vec<char> = source.chars().collect();
-    let ident = |c: char| c.is_alphanumeric() || c == '_';
-    let mut out = String::with_capacity(source.len());
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        let next = chars.get(i + 1).copied();
-        if c == '/' && next == Some('/') {
-            while i < chars.len() && chars[i] != '\n' {
-                i += 1;
-            }
-        } else if c == '/' && next == Some('*') {
-            let mut depth = 0;
-            while i < chars.len() {
-                if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
-                    depth += 1;
-                    i += 2;
-                } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
-                    depth -= 1;
-                    i += 2;
-                    if depth == 0 {
-                        break;
-                    }
-                } else {
-                    i += 1;
-                }
-            }
-            out.push(' ');
-        } else if c == 'r' && matches!(next, Some('"' | '#')) && {
-            // `r` starts a raw string alone or after a `b` or `c` prefix (br"..", cr#".."#).
-            let mut before = out.chars().rev();
-            match before.next() {
-                Some('b' | 'c') => !before.next().is_some_and(ident),
-                last => !last.is_some_and(ident),
-            }
-        } {
-            // A raw string: r"..", r#".."#, and so on.
-            let mut hashes = 0;
-            let mut j = i + 1;
-            while chars.get(j) == Some(&'#') {
-                hashes += 1;
-                j += 1;
-            }
-            if chars.get(j) != Some(&'"') {
-                out.push(c);
-                i += 1;
-                continue;
-            }
-            j += 1;
-            loop {
-                if j >= chars.len() {
-                    break;
-                }
-                if chars[j] == '"' && (1..=hashes).all(|h| chars.get(j + h) == Some(&'#')) {
-                    j += 1 + hashes;
-                    break;
-                }
-                j += 1;
-            }
-            out.push_str("\"\"");
-            i = j;
-        } else if c == '"' {
-            i += 1;
-            while i < chars.len() && chars[i] != '"' {
-                i += if chars[i] == '\\' { 2 } else { 1 };
-            }
-            i += 1;
-            out.push_str("\"\"");
-        } else if c == '\'' && (next == Some('\\') || chars.get(i + 2) == Some(&'\'')) {
-            // A character literal; `'a` alone is a lifetime.
-            i += 1;
-            while i < chars.len() && chars[i] != '\'' {
-                i += if chars[i] == '\\' { 2 } else { 1 };
-            }
-            i += 1;
-            out.push_str("' '");
-        } else {
-            out.push(c);
-            i += 1;
-        }
-    }
-    out
+clippy.toml:
+crates/katwork/src/lib.rs:
+docs/compiled\ module.txt:
+
+# env-dep:EXAMPLE
+",
+    )
+    .unwrap();
+    fs::write(
+        target.join("debug/external.d"),
+        "external.d: /registry/other/src/lib.rs /registry/other/module.rs\n\n/registry/other/src/lib.rs:\n/registry/other/module.rs:\n",
+    )
+    .unwrap();
+
+    assert_eq!(
+        compiled_inputs_for_build(&dir.0, &dir.0, &target).unwrap(),
+        BTreeSet::from([
+            dir.0.join("clippy.toml"),
+            dir.0.join(Path::new("crates/katwork/src/lib.rs")),
+            dir.0.join(Path::new("docs/compiled module.txt")),
+        ])
+    );
 }
 
-/// Every whole-word occurrence of `word` in `code`, as byte offsets.
-fn word_at(code: &str, word: &str) -> Vec<usize> {
-    let ident = |c: char| c.is_alphanumeric() || c == '_';
-    code.match_indices(word)
-        .map(|(at, _)| at)
-        .filter(|&at| {
-            !code[..at].chars().next_back().is_some_and(ident)
-                && !code[at + word.len()..].chars().next().is_some_and(ident)
+#[test]
+fn compiled_docx_guard_does_not_use_debug_inputs_for_release() {
+    let dir = TestDir::new();
+    let debug = dir.0.join("target/debug");
+    let release = dir.0.join("target/release");
+    fs::create_dir_all(&debug).unwrap();
+    fs::create_dir_all(&release).unwrap();
+    fs::write(
+        debug.join("server.d"),
+        "server.d: crates/katwork-server/src/main.rs\n\ncrates/katwork-server/src/main.rs:\n",
+    )
+    .unwrap();
+
+    let inputs = compiled_inputs_for_build(&dir.0, &dir.0, &release).unwrap();
+    assert!(inputs.is_empty(), "release saw debug inputs: {inputs:?}");
+}
+
+#[test]
+fn compiled_docx_guard_resolves_the_fuzz_build_inputs() {
+    let dir = TestDir::new();
+    let fuzz = dir.0.join("fuzz");
+    let out = fuzz.join("target/example-linux/release/deps");
+    fs::create_dir(dir.0.join("target")).unwrap();
+    fs::create_dir_all(&out).unwrap();
+    fs::write(
+        out.join("docx.d"),
+        r"docx.d: fuzz_targets/docx.rs ../docs/compiled\ module.txt
+
+fuzz_targets/docx.rs:
+../docs/compiled\ module.txt:
+",
+    )
+    .unwrap();
+
+    assert_eq!(
+        compiled_inputs_for_build(&dir.0, &fuzz, &fuzz.join("target")).unwrap(),
+        BTreeSet::from([
+            fuzz.join("fuzz_targets/docx.rs"),
+            fuzz.join("../docs/compiled module.txt"),
+        ])
+    );
+}
+
+#[test]
+fn only_the_docx_builder_depends_directly_on_docx_rs() {
+    let output = std::process::Command::new(env!("CARGO"))
+        .args(["metadata", "--locked", "--no-deps", "--format-version", "1"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let metadata: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let users: Vec<_> = metadata["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|package| {
+            package["dependencies"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|dependency| dependency["name"] == "docx-rs")
         })
-        .collect()
+        .map(|package| package["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(users, ["katwork-docx-builder"]);
 }
 
-/// Why `code` uses docx-rs beyond the builder types, if it does: every `docx_rs` must be
-/// followed directly by `::` and an allowed type, or by `::{..}` listing allowed types (each
-/// optionally renamed with `as`), with no nested braces.
-fn docx_rs_misuse(code: &str) -> Option<String> {
-    let ident = |c: char| c.is_alphanumeric() || c == '_';
-    for at in word_at(code, "docx_rs") {
-        let Some(rest) = code[at + "docx_rs".len()..].strip_prefix("::") else {
-            return Some("`docx_rs` not followed directly by `::`".into());
-        };
-        if let Some(list) = rest.strip_prefix('{') {
-            let Some(end) = list.find('}') else {
-                return Some("an unclosed `docx_rs::{`".into());
-            };
-            let list = &list[..end];
-            if list.contains('{') {
-                return Some("nested braces in a `docx_rs::{..}` list".into());
-            }
-            for item in list.split(',').map(str::trim).filter(|i| !i.is_empty()) {
-                let words: Vec<&str> = item.split_whitespace().collect();
-                let ok = match words.as_slice() {
-                    [name] => DOCX_RS_BUILDER.contains(name),
-                    [name, "as", alias] => {
-                        DOCX_RS_BUILDER.contains(name) && alias.chars().all(ident)
-                    }
-                    _ => false,
-                };
-                if !ok {
-                    return Some(format!("`docx_rs::{{{item}}}`"));
-                }
-            }
-        } else {
-            let name: String = rest.chars().take_while(|&c| ident(c)).collect();
-            if !DOCX_RS_BUILDER.contains(&name.as_str()) {
-                return Some(format!("`docx_rs::{name}`"));
-            }
-        }
-    }
-    None
+#[test]
+fn the_docx_builder_is_used_only_by_the_writer() {
+    let import = "use katwork_docx_builder::Docx;";
+    assert!(
+        std::panic::catch_unwind(|| {
+            check_docx_rs_names(Path::new("crates/katwork/src/lib.rs"), import);
+        })
+        .is_err(),
+        "builder import outside the writer was accepted"
+    );
+    check_docx_rs_names(Path::new("crates/katwork/src/docs/write_docx.rs"), import);
 }
 
 #[test]
 fn katwork_never_reads_with_docx_rs() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .canonicalize()
         .unwrap();
@@ -2437,38 +2389,41 @@ fn katwork_never_reads_with_docx_rs() {
     rust_files(&root, &root.join("crates"), &mut files);
     rust_files(&root, &root.join("fuzz"), &mut files);
     assert!(files.len() > 50, "the scan found the workspace's sources");
-    let mut users = Vec::new();
+    let mut saw_writer = false;
     for path in files {
-        let source = std::fs::read_to_string(&path).unwrap();
-        let relative = path
-            .strip_prefix(&root)
-            .unwrap_or(&path)
-            .to_string_lossy()
-            .replace('\\', "/");
+        let source = fs::read_to_string(&path).unwrap();
+        let relative = path.strip_prefix(&root).unwrap_or(&path);
         if let Some(why) = source_guard_violation(&root, &path, &source) {
-            panic!("{relative}: {why}");
+            panic!("{}: {why}", relative.display());
         }
-        let code = code_only(&source);
-        for reader in DOCX_RS_READERS {
-            assert!(
-                word_at(&code, reader).is_empty(),
-                "{} names docx-rs's reader `{reader}`",
-                path.display()
-            );
-        }
-        if word_at(&code, "docx_rs").is_empty() {
-            continue;
-        }
-        if let Some(why) = docx_rs_misuse(&code) {
-            panic!("{} uses docx-rs beyond its builder: {why}", path.display());
-        }
-        users.push(path);
+        saw_writer |= check_docx_rs_names(relative, &source);
     }
-    assert!(
-        users.iter().all(|p| p.ends_with("src/docs/write_docx.rs")),
-        "only the DOCX writer may use docx-rs: {users:?}"
+    assert!(saw_writer, "the DOCX builder uses docx-rs");
+}
+
+#[test]
+#[ignore = "requires dep-info from a full workspace debug build"]
+fn katwork_compiled_sources_never_read_with_docx_rs() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map_or_else(|| root.join("target"), |dir| root.join(dir));
+    let entries = [
+        "crates/katbench/src/lib.rs",
+        "crates/katwork/src/lib.rs",
+        "crates/katwork-docx-builder/src/lib.rs",
+        "crates/katwork-server/src/lib.rs",
+        "crates/katwork-server/src/main.rs",
+        "crates/katwork-thai/src/lib.rs",
+    ];
+    check_compiled_sources(
+        &root,
+        &root,
+        &target.join("debug"),
+        &entries.map(PathBuf::from),
     );
-    assert_eq!(users.len(), 1, "the DOCX writer uses docx-rs");
 }
 
 #[test]

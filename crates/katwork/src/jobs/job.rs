@@ -251,7 +251,7 @@ pub async fn conclude(
     idem_key: &str,
     facts: &RunFacts,
 ) -> Result<EventSeq, KatError> {
-    #[allow(
+    #[expect(
         clippy::disallowed_methods,
         reason = "A savepoint borrows the caller-owned transaction; request callers guard its connection and workers drain it"
     )]

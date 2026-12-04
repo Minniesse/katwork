@@ -1,5 +1,11 @@
 [workspace]
-members = ["crates/katbench", "crates/katwork", "crates/katwork-server", "crates/katwork-thai"]
+members = [
+    "crates/katbench",
+    "crates/katwork",
+    "crates/katwork-docx-builder",
+    "crates/katwork-server",
+    "crates/katwork-thai",
+]
 resolver = "3"
 
 [workspace.package]
