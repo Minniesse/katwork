@@ -234,11 +234,31 @@ def call_name(code, pos):
 def hits_in(rel, raw):
     """(position, kind, key text, span) for every hit of this file's code, test-gated or not."""
     code = strip(raw)
-    env = {}
-    for m in BIND.finditer(code):
-        v = number(m.group(2), env)
-        if v is not None:
-            env[m.group(1)] = v
+    fns = [(m.start(), item_end(code, m.start())) for m in FN.finditer(code)]
+
+    def owner(p):  # the innermost fn containing p, or None outside any fn
+        inside = [f for f in fns if f[0] <= p <= f[1]]
+        return max(inside, key=lambda f: f[0]) if inside else None
+    binds = [(m.start(), owner(m.start()), m) for m in BIND.finditer(code)]
+    env_cache = {}
+
+    def env_at(p):
+        """Names usable at p: file-level const/static, and the `let`/const bindings of the same fn
+        before p (the last one wins). A `let mut` is unresolved. shortcut: block scopes inside a
+        fn are not tracked, so a binding in a closed inner block still resolves after it."""
+        here = owner(p)
+        if (here, p) in env_cache:
+            return env_cache[(here, p)]
+        env = {}
+        for pos, own, m in binds:
+            if own is None or (own == here and pos < p):
+                v = None if re.match(r'let\s+mut\b', m.group(0)) else number(m.group(2), env)
+                if v is None:
+                    env.pop(m.group(1), None)
+                else:
+                    env[m.group(1)] = v
+        env_cache[(here, p)] = env
+        return env
     skip = []
     for m in ADVANCE.finditer(code):
         skip.append((m.start(), match_close(code, m.end() - 1, '(', ')')))
@@ -249,6 +269,7 @@ def hits_in(rel, raw):
             continue
         close = match_close(code, m.end() - 1, '(', ')')
         args = split_args(code[m.end():close])
+        env = env_at(m.start())
         values = [number(a, env) for a in args]
         kind = m.group(1)
         if None in values or not values:
