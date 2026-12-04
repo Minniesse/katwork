@@ -39,6 +39,13 @@ struct Stack {
 }
 impl Stack {
     fn new(https: bool) -> Self {
+        Self::build(https, true)
+    }
+    /// Keeps the production fsync settings; for the backup and restore tests.
+    fn durable() -> Self {
+        Self::build(false, false)
+    }
+    fn build(https: bool, fast_postgres: bool) -> Self {
         let prefix = std::env::var("COMPOSE_PROJECT_NAME").unwrap_or_else(|_| "smoke".into());
         let project = format!("{prefix}-{}", Uuid::now_v7());
         let dir = std::env::temp_dir().join(&project);
@@ -61,7 +68,12 @@ impl Stack {
         } else {
             "  katwork:\n    ports: !override [\"127.0.0.1::3000\"]\n"
         };
-        fs::write(dir.join("test.yml"), format!("services:\n{ports}  backup:\n    volumes:\n      - {}:/backups\n  restore-files:\n    volumes:\n      - {}:/backups:ro\n  restore:\n    image: postgres:17\n    networks: [backend]\n    environment:\n      POSTGRES_PASSWORD: ${{POSTGRES_PASSWORD}}\n    volumes:\n      - {}:/backups:ro\n", dir.join("backups").display(), dir.join("backups").display(), dir.join("backups").display())).unwrap();
+        let postgres = if fast_postgres {
+            "  postgres:\n    command: [postgres, -c, fsync=off, -c, synchronous_commit=off, -c, full_page_writes=off]\n"
+        } else {
+            ""
+        };
+        fs::write(dir.join("test.yml"), format!("services:\n{ports}{postgres}  backup:\n    volumes:\n      - {}:/backups\n  restore-files:\n    volumes:\n      - {}:/backups:ro\n  restore:\n    image: postgres:17\n    networks: [backend]\n    environment:\n      POSTGRES_PASSWORD: ${{POSTGRES_PASSWORD}}\n    volumes:\n      - {}:/backups:ro\n", dir.join("backups").display(), dir.join("backups").display(), dir.join("backups").display())).unwrap();
         let mut files = format!("{ROOT}/docker-compose.yml:{ROOT}/docker-compose.smoke.yml");
         if https {
             files.push_str(&format!(":{ROOT}/docker-compose.https.yml"));
@@ -809,7 +821,7 @@ async fn wedged_pool_restarts_the_container() {
 #[tokio::test]
 #[ignore = "Docker daemon; run scripts/smoke.sh"]
 async fn backup_archive_restores_seeded_data() {
-    let mut stack = Stack::new(false);
+    let mut stack = Stack::durable();
     stack.start().await;
     assert_eq!(fs::read_dir(stack.dir.join("backups")).unwrap().count(), 0);
     stack.seed_login().await;
@@ -994,7 +1006,7 @@ fn sudo(args: &[&str]) -> Vec<u8> {
 #[tokio::test]
 #[ignore = "Docker daemon; run scripts/smoke.sh"]
 async fn files_are_backed_up_with_the_database_and_restored() {
-    let mut stack = Stack::new(false);
+    let mut stack = Stack::durable();
     stack.start().await;
     stack.seed_login().await;
     let workspace = stack.sql("SELECT id FROM workspaces WHERE name='เดโม'");
@@ -1057,7 +1069,7 @@ async fn files_are_backed_up_with_the_database_and_restored() {
 #[tokio::test]
 #[ignore = "Docker daemon; run scripts/smoke.sh"]
 async fn backup_failure_blocks_migrate() {
-    let mut stack = Stack::new(false);
+    let mut stack = Stack::durable();
     stack.start().await;
     stack.seed_login().await;
     stack.run(&["down"]);

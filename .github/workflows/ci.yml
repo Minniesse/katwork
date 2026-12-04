@@ -61,7 +61,8 @@ jobs:
           docker run --detach --name "$name" --publish 127.0.0.1::5432 \
             --env POSTGRES_USER=katwork --env POSTGRES_DB=katwork --env POSTGRES_PASSWORD \
             --health-cmd 'pg_isready -h 127.0.0.1 -U katwork -d katwork' \
-            --health-interval 1s --health-timeout 5s --health-retries 30 postgres:17
+            --health-interval 1s --health-timeout 5s --health-retries 30 postgres:17 \
+            -c fsync=off -c synchronous_commit=off -c full_page_writes=off
           for attempt in {1..60}; do
             health=$(docker inspect --format '{{.State.Health.Status}}' "$name")
             if [[ "$health" == healthy ]]; then
@@ -160,7 +161,8 @@ jobs:
           docker run --detach --name "$name" --publish 127.0.0.1::5432 \
             --env POSTGRES_USER=katwork --env POSTGRES_DB=katwork --env POSTGRES_PASSWORD \
             --health-cmd 'pg_isready -h 127.0.0.1 -U katwork -d katwork' \
-            --health-interval 1s --health-timeout 5s --health-retries 30 postgres:17
+            --health-interval 1s --health-timeout 5s --health-retries 30 postgres:17 \
+            -c fsync=off -c synchronous_commit=off -c full_page_writes=off
           for attempt in {1..60}; do
             health=$(docker inspect --format '{{.State.Health.Status}}' "$name")
             if [[ "$health" == healthy ]]; then

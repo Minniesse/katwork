@@ -54,3 +54,18 @@ fn demo_keeps_initial_credentials_private_and_preserves_them_on_rerun() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn test_databases_run_without_fsync_and_production_keeps_it() {
+    let output = std::process::Command::new("sh")
+        .arg("scripts/tests/pg-nofsync.sh")
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
