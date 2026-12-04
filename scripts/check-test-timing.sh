@@ -94,6 +94,44 @@ def check(root, allow):
             new.append(f'{rel}:{n}: {text}')
     return new, problems
 
+# Fixtures for the first review round: (name, {path: text}, number of hits expected).
+CASES = [
+    ('named const argument', {'crates/x/tests/t.rs':
+        'const MS: u64 = 50;\nfn t() {\n    sleep(Duration::from_millis(MS)).await;\n}\n'}, 1),
+    ('typed literal', {'crates/x/tests/t.rs':
+        'fn t() {\n    sleep(Duration::from_secs(1u64)).await;\n}\n'}, 1),
+    ('Duration::new', {'crates/x/tests/t.rs':
+        'fn t() {\n    sleep(Duration::new(0, 500_000_000)).await;\n}\n'}, 1),
+    ('Duration::ZERO', {'crates/x/tests/t.rs':
+        'fn t() {\n    timeout(Duration::ZERO, work).await;\n}\n'}, 1),
+    ('product of literals', {'crates/x/tests/t.rs':
+        'fn t() {\n    sleep(Duration::from_millis(50 * 2)).await;\n}\n'}, 1),
+    ('from_secs_f64 above the cutoff is fine', {'crates/x/tests/t.rs':
+        'fn t() {\n    sleep(Duration::from_secs_f64(30.0)).await;\n}\n'}, 0),
+    ('elapsed bound to a name, compared later', {'crates/x/tests/t.rs':
+        'fn t() {\n    let took = started.elapsed();\n    assert!(took < limit);\n}\n'}, 1),
+    ('assert_eq on elapsed', {'crates/x/tests/t.rs':
+        'fn t() {\n    assert_eq!(started.elapsed(), bound);\n}\n'}, 1),
+    ('comparison split across lines', {'crates/x/tests/t.rs':
+        'fn t() {\n    assert!(\n        started.elapsed()\n            < bound\n    );\n}\n'}, 1),
+    ('elapsed converted before the comparison', {'crates/x/tests/t.rs':
+        'fn t() {\n    assert!(started.elapsed().as_millis() < 50);\n}\n'}, 1),
+    ('cfg(all(test, unix)) module', {'crates/x/src/lib.rs':
+        '#[cfg(all(test, unix))]\nmod tests {\n    fn t() { sleep(Duration::from_millis(5)); }\n}\n'}, 1),
+    ('one-line cfg(test) module', {'crates/x/src/lib.rs':
+        '#[cfg(test)] mod tests { fn t() { sleep(Duration::from_millis(5)); } }\n'}, 1),
+    ('mod tests; in a separate file', {'crates/x/src/a.rs': '#[cfg(test)]\nmod tests;\n',
+        'crates/x/src/a/tests.rs': 'fn t() { sleep(Duration::from_millis(5)); }\n'}, 1),
+    ('production code after the test module is not scanned', {'crates/x/src/lib.rs':
+        '#[cfg(test)]\nmod tests {\n    fn t() {}\n}\nfn prod() { sleep(Duration::from_millis(5)); }\n'}, 0),
+    ('advance in a comment does not hide a sleep', {'crates/x/tests/t.rs':
+        'fn t() {\n    // advance( the clock\n    sleep(Duration::from_millis(50)).await;\n}\n'}, 1),
+    ('advance on the same line does not hide a sleep', {'crates/x/tests/t.rs':
+        'fn t() {\n    advance(d); sleep(Duration::from_millis(50)).await;\n}\n'}, 1),
+    ('the operand of advance is skipped', {'crates/x/tests/t.rs':
+        'fn t() {\n    tokio::time::advance(Duration::from_millis(50)).await;\n}\n'}, 0),
+]
+
 
 def self_test():
     bad = [
@@ -159,6 +197,16 @@ def self_test():
         allow.write_text(f'crates/x/tests/t.rs:{line}\n')
         if not check(root, allow)[1]:
             failures.append('an entry without a reason was accepted')
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, files, expected in CASES:
+            root = pathlib.Path(tmp, str(abs(hash(name))))
+            for rel, text in files.items():
+                path = root / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+            new, _ = check(root, root / 'none.txt')
+            if len(new) != expected:
+                failures.append(f'{name}: expected {expected} hits, got {len(new)}')
     if failures:
         print('check-test-timing self-test FAILED:', file=sys.stderr)
         for f in failures:
