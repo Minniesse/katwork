@@ -55,6 +55,24 @@ def targets(paths, meta, root):
                 return t
         return None
 
+    def users(package, rel):
+        """Test targets that reference tests/support/<stem>.rs as `<stem>::`; all of them for any
+        other file outside a target (support/mod.rs, fixtures, data)."""
+        m = re.fullmatch(r'tests/support/(\w+)\.rs', rel)
+        if not m or m.group(1) == 'mod':
+            return all_tests(package)
+        found = set()
+        crate = os.path.dirname(package['manifest_path'])
+        for t in package['targets']:
+            if 'test' not in t['kind']:
+                continue
+            src = t['src_path']
+            folder = os.path.dirname(src) if os.path.basename(src) == 'main.rs' else src.removesuffix('.rs')
+            files = [src] + [os.path.join(d, f) for d, _, fs in os.walk(folder) for f in fs if f.endswith('.rs')]
+            if any(re.search(rf'\b{m.group(1)}::', open(f, errors='replace').read()) for f in files if os.path.isfile(f)):
+                found.add(f'--test {t["name"]}')
+        return found
+
     chosen = {}
     for line in paths:
         path = line.strip()
@@ -73,7 +91,10 @@ def targets(paths, meta, root):
             chosen.setdefault(name, set()).update(all_tests(package) | unit_tests(package))
         elif rel.startswith('tests/'):
             t = owner(package, rel)
-            chosen.setdefault(name, set()).update({f'--test {t["name"]}'} if t else all_tests(package))
+            if t:
+                chosen.setdefault(name, set()).add(f'--test {t["name"]}')
+            else:
+                chosen.setdefault(name, set()).update(users(package, rel) or set())
         elif rel.startswith('src/'):
             # shortcut: any #[cfg(test)] or #[test] in a changed src file runs the crate's whole
             # unit-test set; narrow it to the module path if that proves too slow.
