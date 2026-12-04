@@ -21,6 +21,10 @@ jobs:
           clean: true
       - run: bash scripts/ci-rust.sh --component rustfmt
       - run: cargo fmt --check
+      - name: No new timing-sensitive tests
+        run: |
+          bash scripts/check-test-timing.sh --self-test
+          bash scripts/check-test-timing.sh
 
   clippy:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","agentos"]') || 'ubuntu-latest' }}
@@ -92,6 +96,133 @@ jobs:
         if: always()
         run: bash scripts/ci-cleanup.sh
 
+  test-under-load:
+    if: github.event_name == 'pull_request'
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","agentos"]') || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    env:
+      COMPOSE_PROJECT_NAME: katwork-ci-${{ github.run_id }}-${{ github.run_attempt }}-load
+      KATWORK_IMAGE: katwork:ci-${{ github.run_id }}-${{ github.run_attempt }}-load
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          clean: true
+          fetch-depth: 0
+      - run: bash scripts/ci-rust.sh
+      # Only the test targets whose source files the pull request changes run here (a changed
+      # tests/support or manifest selects every target of its crate; a root manifest or lock
+      # selects all). One line per package: `<package> <cargo target args>`. The diff runs under
+      # set -e, so a bad base fails the step instead of selecting nothing. The tests listed as
+      # KNOWN DEBT in scripts/test-timing-allow.txt are skipped here only, by exact full test path
+      # (the step after the build derives the paths from the run's listing); the test job runs them.
+      - name: Find the changed test targets
+        id: crates
+        run: |
+          set -euo pipefail
+          python3 -I scripts/ci-load-plan.py --self-test
+          # HEAD is the merge of the pull request into the current base; its first parent is that
+          # base, so this lists exactly what the pull request changes. The event's base sha can be
+          # older than the base branch, and BASE...HEAD would then list the base branch's own
+          # commits (a Cargo.lock bump selected every target).
+          git diff --no-renames --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed-paths"
+          python3 -I scripts/ci-load-plan.py targets < "$RUNNER_TEMP/changed-paths" > "$RUNNER_TEMP/plan"
+          echo "Targets to run:"; cat "$RUNNER_TEMP/plan"
+          echo "packages=$(cut -d' ' -f1 "$RUNNER_TEMP/plan" | tr '\n' ' ')" >> "$GITHUB_OUTPUT"
+      - if: steps.crates.outputs.packages != ''
+        name: Start the test database
+        id: postgres
+        run: |
+          name="$COMPOSE_PROJECT_NAME-postgres"
+          POSTGRES_PASSWORD=$(openssl rand -hex 24)
+          echo "::add-mask::$POSTGRES_PASSWORD"
+          export POSTGRES_PASSWORD
+          docker run --detach --name "$name" --publish 127.0.0.1::5432 \
+            --env POSTGRES_USER=katwork --env POSTGRES_DB=katwork --env POSTGRES_PASSWORD \
+            --health-cmd 'pg_isready -h 127.0.0.1 -U katwork -d katwork' \
+            --health-interval 1s --health-timeout 5s --health-retries 30 postgres:17
+          for attempt in {1..60}; do
+            health=$(docker inspect --format '{{.State.Health.Status}}' "$name")
+            if [[ "$health" == healthy ]]; then
+              address=$(docker port "$name" 5432/tcp)
+              [[ "$address" == 127.0.0.1:* ]]
+              echo "database_url=postgres://katwork:$POSTGRES_PASSWORD@127.0.0.1:${address##*:}/katwork" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo 'Test database did not become healthy.' >&2
+          docker logs "$name"
+          exit 1
+      # Build first, unpinned, so compiling does not use the pinned CPUs. This is a second
+      # build of the changed crates (the test job builds the workspace on another runner), so a
+      # pull request pays for it once more. Then run the tests on CPUs 0 and 1 with 16 test
+      # threads and 4 busy loops pinned to the same two CPUs, so a test that waits on a clock
+      # while work competes for CPU goes red. The load is confined to two CPUs, not the whole
+      # host, but other runners' jobs can also be scheduled there and slow down while this runs.
+      # CPU contention does not slow a test that only sleeps (a planted 5 ms sleep with a 50 ms
+      # assert was never caught); one that waits on CPU-bound work is (a planted 4M-iteration
+      # loop with a 50 ms assert was red in 10 of 10 runs of a 111-test binary).
+      - if: steps.crates.outputs.packages != ''
+        name: Build the changed tests
+        run: |
+          set -euo pipefail
+          while read -r package args; do
+            cargo test --locked --no-run -p "$package" $args
+          done < "$RUNNER_TEMP/plan"
+      # Per package: derive the exact full paths of the skipped tests from the run's listing,
+      # then list again with `--skip <path> --exact`. Fails if a listing is empty (a failed
+      # listing must not pass) or if the tests the skip list removes are not exactly those
+      # paths, so a debt name can never drop a longer-named or foreign test.
+      - if: steps.crates.outputs.packages != ''
+        name: Check the skip list is applied
+        env:
+          DATABASE_URL: ${{ steps.postgres.outputs.database_url }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          while read -r package args; do
+            cargo test --locked -p "$package" $args -- --list 2>/dev/null | grep ': test$' | sort > "$RUNNER_TEMP/all" || true
+            [[ -s "$RUNNER_TEMP/all" ]] || { echo "$package: empty test listing" >&2; exit 1; }
+            python3 -I scripts/ci-load-plan.py skips "$RUNNER_TEMP/all" > "$RUNNER_TEMP/skip-$package"
+            skip=()
+            while read -r path; do skip+=(--skip "$path"); done < "$RUNNER_TEMP/skip-$package"
+            cargo test --locked -p "$package" $args -- --list --exact "${skip[@]}" 2>/dev/null | grep ': test$' | sort > "$RUNNER_TEMP/listed" || true
+            [[ -s "$RUNNER_TEMP/listed" ]] || { echo "$package: nothing left to run" >&2; exit 1; }
+            comm -23 "$RUNNER_TEMP/all" "$RUNNER_TEMP/listed" > "$RUNNER_TEMP/removed"
+            sed 's/$/: test/' "$RUNNER_TEMP/skip-$package" | sort > "$RUNNER_TEMP/expected"
+            [[ -s "$RUNNER_TEMP/skip-$package" ]] || : > "$RUNNER_TEMP/expected"
+            if ! cmp -s "$RUNNER_TEMP/removed" "$RUNNER_TEMP/expected"; then
+              echo "$package: the skip list removed other tests than the known debt:" >&2
+              diff "$RUNNER_TEMP/expected" "$RUNNER_TEMP/removed" >&2 || true
+              exit 1
+            fi
+            echo "$package: $(wc -l < "$RUNNER_TEMP/listed") tests run, $(wc -l < "$RUNNER_TEMP/removed") skipped as known debt:"
+            cat "$RUNNER_TEMP/skip-$package"
+          done < "$RUNNER_TEMP/plan"
+      - if: steps.crates.outputs.packages != ''
+        name: Run them on 2 CPUs
+        env:
+          DATABASE_URL: ${{ steps.postgres.outputs.database_url }}
+          RUST_TEST_THREADS: 16
+        run: |
+          set -uo pipefail
+          burners=()
+          for _ in 1 2 3 4; do
+            taskset -c 0,1 sh -c 'while :; do :; done' &
+            burners+=($!)
+          done
+          trap 'kill "${burners[@]}"' EXIT
+          status=0
+          while read -r package args; do
+            skip=()
+            while read -r path; do skip+=(--skip "$path"); done < "$RUNNER_TEMP/skip-$package"
+            taskset -c 0,1 cargo test --locked --no-fail-fast -p "$package" $args -- --exact "${skip[@]}" || status=1
+          done < "$RUNNER_TEMP/plan"
+          exit $status
+      - name: Clean up Docker test resources
+        if: always() && contains(fromJSON('["success","failure","cancelled"]'), steps.postgres.outcome)
+        run: bash scripts/ci-cleanup.sh
+
   msrv:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","agentos"]') || 'ubuntu-latest' }}
     steps:
@@ -129,6 +260,13 @@ jobs:
       - run: npm test
       - run: npm run check:contrast
       - run: npm run build
+
+  craft-lock:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: sh scripts/check-craft-lock.sh --self-test
+      - run: sh scripts/check-craft-lock.sh --check-profiles
 
   fuzz-smoke:
     env:

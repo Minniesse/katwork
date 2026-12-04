@@ -14,7 +14,7 @@ use std::time::Duration;
 use sqlx::{Connection, PgConnection, PgPool};
 
 const POLL: Duration = Duration::from_millis(20);
-const DEADLINE: Duration = Duration::from_secs(10);
+const DEADLINE: Duration = Duration::from_secs(60);
 
 /// The pid of a backend of this database, other than `holder_pid`, that waits (`granted =
 /// false`) on `relation`, or on a row, transaction or advisory lock that `holder_pid` holds.

@@ -1,6 +1,6 @@
 //! The read's memory budget, and the peak-heap harness: every flood the DOCX reader's reviews
 //! measured, generated here (never committed) and read inside a job scope that counts its live
-//! bytes. Each is refused or read within `max_read_bytes` and the call timeout.
+//! bytes. Each is refused or read within `max_read_bytes` and a bound on its work in checks.
 //!
 //! The floods run at a twentieth of the default element cap here, under that scale's budget and
 //! under one most of them pass. To read them at the default caps and print each read's peak, and
@@ -53,18 +53,33 @@ fn reads_count_their_own_bytes() {
     assert_eq!(peak, 0);
 }
 
+/// The wall-clock deadline of every read here: a real hang guard, far above what a loaded host
+/// needs. A read that keeps calling `deadline::check` fails with `Timeout` after this long, with
+/// its test name; a read that stops calling it trips neither this nor `CHECK_BOUND`.
+const HANG_GUARD: Duration = Duration::from_secs(600);
+
+/// The work a read may do, in `deadline::check` calls (every loop that can grow makes one), the
+/// bound these tests put on CPU blow-ups. A loaded host stretches seconds, never this count. The
+/// busiest read here makes 312,331 checks; a blow-up of minutes makes orders more.
+const CHECK_BOUND: u32 = 4_000_000;
+
+/// Runs `f` as the pool runs a read: under the hang guard, `max_read_bytes` and the work bound.
+fn bounded<T>(max_read_bytes: u64, f: impl FnOnce() -> T) -> T {
+    deadline::scope(Instant::now() + HANG_GUARD, None, max_read_bytes, || {
+        deadline::expire_after_checks(CHECK_BOUND);
+        f()
+    })
+}
+
 /// A job past its `max_read_bytes` stops at its next `deadline::check`.
 #[test]
 fn a_read_past_its_budget_is_refused() {
     let paragraph = para("", &run("", &"x".repeat(4 << 20)));
     let bytes = stored(&Docx::new(&paragraph));
     let within = |max_read_bytes: u64| {
-        deadline::scope(
-            Instant::now() + Duration::from_secs(60),
-            None,
-            max_read_bytes,
-            || docs::extract(MediaKind::Docx, &bytes, &DocLimits::default()).map(drop),
-        )
+        bounded(max_read_bytes, || {
+            docs::extract(MediaKind::Docx, &bytes, &DocLimits::default()).map(drop)
+        })
     };
     assert_eq!(within(8 << 20), Err(DocError::TooComplex("memory")));
     assert_eq!(within(64 << 20), Ok(()));
@@ -620,9 +635,8 @@ fn a_pdf_actual_text_span_is_held_once() {
         "",
     );
     let bytes = doc.build();
-    let started = Instant::now();
     let (result, peak) = heap::measure(|| {
-        deadline::scope(started + Duration::from_secs(60), None, 256 << 20, || {
+        bounded(256 << 20, || {
             docs::extract(MediaKind::Pdf, &bytes, &DocLimits::default()).map(drop)
         })
     });
@@ -650,9 +664,8 @@ fn many_pdf_actual_text_spans_stay_within_the_budget() {
         doc.build()
     };
     let read = |bytes: &[u8], budget: u64| {
-        let started = Instant::now();
         heap::measure(|| {
-            deadline::scope(started + Duration::from_secs(120), None, budget, || {
+            bounded(budget, || {
                 docs::extract(MediaKind::Pdf, bytes, &DocLimits::default()).map(drop)
             })
         })
@@ -671,12 +684,9 @@ fn many_pdf_actual_text_spans_stay_within_the_budget() {
 fn counted(bytes: &[u8], limits: &DocLimits) -> (Result<Extracted, DocError>, u64, Duration) {
     let started = Instant::now();
     let (result, peak) = heap::measure(|| {
-        deadline::scope(
-            started + limits.call_timeout,
-            None,
-            limits.max_read_bytes,
-            || docs::extract(MediaKind::Docx, bytes, limits),
-        )
+        bounded(limits.max_read_bytes, || {
+            docs::extract(MediaKind::Docx, bytes, limits)
+        })
     });
     (result, peak, started.elapsed())
 }
