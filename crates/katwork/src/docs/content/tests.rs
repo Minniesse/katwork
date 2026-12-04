@@ -869,6 +869,27 @@ fn short_ordinals_stay_positional_in_large_inputs() {
     }
 }
 
+/// Characters the currency look-ahead inspected while scanning `text`.
+fn lookahead_work(text: &str) -> usize {
+    LOOKAHEAD_INSPECTED.with(|count| count.set(0));
+    ordinal_figures(text);
+    LOOKAHEAD_INSPECTED.with(std::cell::Cell::get)
+}
+
+/// Replaces the dropped wall-clock scaling test: the work must grow linearly, with no timing.
+#[test]
+fn ordinal_lookahead_work_grows_linearly() {
+    for unit in ["ข้อ1", "ข้อ 1 ", "No.1"] {
+        let small = lookahead_work(&unit.repeat(1_000));
+        let large = lookahead_work(&unit.repeat(4_000));
+        assert!(small > 0, "{unit:?}: the look-ahead never ran");
+        assert!(
+            large <= small * 5,
+            "{unit:?}: 4x input inspected {large} characters vs {small}"
+        );
+    }
+}
+
 #[test]
 fn attached_hash_is_an_uncited_amount() {
     let content = doc(vec![ContentBlock::Paragraph {
