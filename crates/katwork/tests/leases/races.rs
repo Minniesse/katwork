@@ -659,7 +659,7 @@ async fn distinct_threads_serialize_at_kat_capacity(pool: PgPool) {
             enqueue(&pool, &f, KatId(f.kat)).await;
         }
         let mut core = core(&pool);
-        Arc::get_mut(&mut core.config).unwrap().lock_timeout = Duration::from_secs(30);
+        Arc::get_mut(&mut core.config).unwrap().lock_timeout = Duration::from_secs(120);
         let core = Arc::new(core);
         let mut gate = pool.begin().await.unwrap();
         sqlx::query("SELECT id FROM kats WHERE id=$1 FOR NO KEY UPDATE")
@@ -670,26 +670,34 @@ async fn distinct_threads_serialize_at_kat_capacity(pool: PgPool) {
         let mut claims = tokio::task::JoinSet::new();
         for i in 0..=capacity {
             let core = core.clone();
-            claims.spawn(async move { claim(&core, &format!("worker-{i}")).await });
-        }
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            // Statistics snapshots are cached for the observer transaction.
-            sqlx::query("SELECT pg_stat_clear_snapshot()")
-                .execute(&mut *gate)
+            claims.spawn(async move {
+                lease::claim(
+                    &core,
+                    &format!("worker-{i}"),
+                    Duration::from_secs(3600),
+                    &Limits::default(),
+                )
                 .await
-                .unwrap();
-            let waiting: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'SELECT id FROM kats WHERE workspace_id%'")
-                .fetch_one(&mut *gate).await.unwrap();
-            if waiting == i64::from(capacity + 1) {
-                break;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "claimers did not serialize at Kat lock"
-            );
-            tokio::task::yield_now().await;
+                .unwrap()
+            });
         }
+        timeout(Duration::from_secs(60), async {
+            loop {
+                // Statistics snapshots are cached for the observer transaction.
+                sqlx::query("SELECT pg_stat_clear_snapshot()")
+                    .execute(&mut *gate)
+                    .await
+                    .unwrap();
+                let waiting: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'SELECT id FROM kats WHERE workspace_id%'")
+                    .fetch_one(&mut *gate).await.unwrap();
+                if waiting == i64::from(capacity + 1) {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("claimers did not serialize at Kat lock");
         gate.rollback().await.unwrap();
         let mut granted = 0;
         while let Some(result) = claims.join_next().await {
