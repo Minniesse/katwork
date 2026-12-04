@@ -438,3 +438,16 @@ pub fn render_pdf_report(
         own_pdf,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn own_pdf_vouches_for_its_bytes_only() {
+        let own = own_pdf_for_test(b"%PDF-1.7 a");
+        assert!(own.vouches_for(b"%PDF-1.7 a"));
+        assert!(!own.vouches_for(b"%PDF-1.7 b"));
+        assert!(!own.vouches_for(b""));
+    }
+}
