@@ -14,12 +14,26 @@ ignore = [
     { id = "RUSTSEC-2026-0546", reason = "zip 8.6 read path via docx-rs; KatWork only writes DOCX with docx-rs, never reads; remove in #167" },
     { id = "RUSTSEC-2026-0547", reason = "zip 8.6 read path via docx-rs; KatWork only writes DOCX with docx-rs, never reads; remove in #167" },
     { id = "RUSTSEC-2026-0548", reason = "zip 8.6 read path via docx-rs; KatWork only writes DOCX with docx-rs, never reads; remove in #167" },
+    # quick-xml 0.38 comes only through typst -> hayagriva -> citationberg, which parses CSL
+    # styles for Typst's bibliography and cite. KatWork's report template calls neither and its
+    # World serves no file but the report's data: the test `katwork_never_loads_a_bibliography`
+    # (crates/katwork/tests/typst_report.rs) fails if either changes.
+    { id = "RUSTSEC-2026-0194", reason = "quick-xml 0.38 via typst citationberg (CSL styles); KatWork never loads a bibliography or CSL file; remove in #174" },
+    { id = "RUSTSEC-2026-0195", reason = "quick-xml 0.38 via typst citationberg (CSL styles); KatWork never loads a bibliography or CSL file; remove in #174" },
+    # Unmaintained crates that only Typst's tree pulls in (a notice, not a vulnerability); they
+    # go when Typst replaces them.
+    { id = "RUSTSEC-2025-0141", reason = "bincode unmaintained, via typst; remove in #174" },
+    { id = "RUSTSEC-2024-0436", reason = "paste unmaintained, via typst; remove in #174" },
+    { id = "RUSTSEC-2026-0206", reason = "rustybuzz unmaintained, via typst; remove in #174" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser unmaintained, via typst; remove in #174" },
+    { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml unmaintained, via typst; remove in #174" },
+    { id = "RUSTSEC-2024-0320", reason = "yaml-rust unmaintained, via typst; remove in #174" },
 ]
 
 [licenses]
 # Unlisted licenses are denied, including GPL-2.0, GPL-3.0 and AGPL-3.0
 # (both -only and -or-later variants).
-allow = ["Apache-2.0", "BSD-3-Clause", "CDLA-Permissive-2.0", "ISC", "MIT", "Unicode-3.0", "Zlib"]
+allow = ["Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "CDLA-Permissive-2.0", "ISC", "MIT", "Unicode-3.0", "Zlib"]
 
 # Lettre's MIME encoder uses the permissive BSD Zero Clause license.
 [[licenses.exceptions]]
@@ -30,6 +44,16 @@ allow = ["0BSD"]
 [[licenses.exceptions]]
 name = "borrow-or-share"
 allow = ["MIT-0"]
+
+# Typst's numbering uses roman-numerals-rs, licensed 0BSD OR CC0-1.0.
+[[licenses.exceptions]]
+name = "roman-numerals-rs"
+allow = ["0BSD"]
+
+# Typst's tree builds ar_archive_writer, Apache-2.0 with the LLVM exception.
+[[licenses.exceptions]]
+name = "ar_archive_writer"
+allow = ["Apache-2.0 WITH LLVM-exception"]
 
 # The only git source is the pdf-extract fork, at a pinned revision (the SP2a plan, Task 5).
 [sources]

@@ -4,7 +4,7 @@
 //! it. When the rules cannot decide, a character is hidden, or suspect when only what lies
 //! beneath it is unknown, never plainly visible.
 //!
-//! Fixed rules of `pdf-text` version 1 (a change is a new version): a character's box spans its
+//! Fixed rules of `pdf-text` since version 1 (a change is a new version): a character's box spans its
 //! advance by −0.2 to 0.8 of its font size in text space, bounded in user space; "over its
 //! centre" means an area's bounding box contains the box's centre; the effective height is
 //! `|Tfs| × |det M| / |M's x basis|` and the effective width `|Tfs| × Tz/100 × |M's x basis|`

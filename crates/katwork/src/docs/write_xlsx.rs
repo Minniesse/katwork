@@ -160,7 +160,11 @@ pub fn render_xlsx(sheets: &[SheetSpec], sources: &[CitationRow]) -> Result<Rend
     }
     deadline::check()?;
     let bytes = workbook.save_to_buffer().map_err(internal)?;
-    Ok(Rendered { bytes, claims })
+    Ok(Rendered {
+        bytes,
+        claims,
+        own_pdf: None,
+    })
 }
 
 #[cfg(test)]

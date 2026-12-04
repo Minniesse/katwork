@@ -92,3 +92,10 @@ pub fn expire_after_checks(n: u32) {
         }
     });
 }
+
+/// How many `check` calls the current scope has made (0 outside a scope), so a test can bound a
+/// job's work by a count that a slow host does not stretch.
+#[doc(hidden)]
+pub fn checks_made() -> u32 {
+    SCOPE.with_borrow(|scope| scope.as_ref().map_or(0, |scope| scope.checks))
+}
