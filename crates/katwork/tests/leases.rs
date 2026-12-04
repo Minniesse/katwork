@@ -821,8 +821,14 @@ async fn simultaneous_claims_for_one_kat_dispatch_once(pool: PgPool) {
         .execute(&mut *gate)
         .await
         .unwrap();
+    let gate_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *gate)
+        .await
+        .unwrap();
+    // The outer bound only stops a hang: above the 90 s lock timeout, so a lock that is never
+    // released fails as a lock timeout first.
     let barrier = Barrier::new(2);
-    let (a, b, ()) = timeout(Duration::from_secs(60), async {
+    let (a, b, ()) = timeout(Duration::from_secs(120), async {
         tokio::join!(
             async {
                 barrier.wait().await;
@@ -834,7 +840,7 @@ async fn simultaneous_claims_for_one_kat_dispatch_once(pool: PgPool) {
             },
             async {
                 // Release once a claim waits on the lock, however long the host took to get there.
-                support::locks::wait_until_blocked_on(&pool, 0, "threads").await;
+                support::locks::wait_until_blocked_on(&pool, gate_pid, "threads").await;
                 gate.rollback().await.unwrap();
             }
         )

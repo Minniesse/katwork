@@ -550,6 +550,10 @@ async fn reread_case(pool: PgPool, after: usize) -> RunFacts {
         .execute(&mut *gate)
         .await
         .unwrap();
+    let gate_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *gate)
+        .await
+        .unwrap();
     let sink = VersionSink {
         h: &h,
         files: &files,
@@ -564,12 +568,12 @@ async fn reread_case(pool: PgPool, after: usize) -> RunFacts {
         tools: &h.tools,
         sink: &sink,
     };
-    let (facts, ()) = tokio::time::timeout(Duration::from_secs(60), async {
+    let (facts, ()) = tokio::time::timeout(Duration::from_secs(120), async {
         tokio::join!(
             run::execute(&env, &h.kat, h.input.clone(), &h.limits),
             async {
                 // Release once a statement waits on the lock, however long the host took to get there.
-                support::locks::wait_until_blocked_on(&h.pool, 0, "threads").await;
+                support::locks::wait_until_blocked_on(&h.pool, gate_pid, "threads").await;
                 gate.rollback().await.unwrap();
             }
         )
