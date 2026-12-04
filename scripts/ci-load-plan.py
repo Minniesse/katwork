@@ -118,10 +118,12 @@ def self_test():
         for f, body in {
             'crates/a/src/lib.rs': '#[cfg(test)]\nmod t {}\n',
             'crates/a/src/plain.rs': 'pub fn f() {}\n',
-            'crates/a/tests/one.rs': 'mod sub;\n',
+            'crates/a/tests/one.rs': 'mod sub;\nfn t() { support::locks::wait(); }\n',
             'crates/a/tests/one/sub.rs': '',
             'crates/a/tests/two.rs': '',
             'crates/a/tests/support/mod.rs': '',
+            'crates/a/tests/support/locks.rs': '',
+            'crates/a/tests/support/cancel.rs': '',
             'crates/b/src/main.rs': '#[test]\nfn t() {}\n',
             'crates/b/tests/solo/main.rs': '',
             'crates/b/tests/solo/helper.rs': '',
@@ -154,6 +156,8 @@ def self_test():
         want(['crates/a/tests/one/sub.rs'], ['a --test one'])
         want(['crates/a/tests/one.rs', 'crates/a/tests/two.rs'], ['a --test one --test two'])
         want(['crates/a/tests/support/mod.rs'], ['a --test one --test two'])
+        want(['crates/a/tests/support/locks.rs'], ['a --test one'])
+        want(['crates/a/tests/support/cancel.rs'], [])
         want(['crates/a/src/lib.rs'], ['a --lib'])
         want(['crates/a/src/plain.rs'], [])
         want(['crates/a/src/gone.rs'], [])
