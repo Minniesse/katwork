@@ -137,7 +137,12 @@ self_test() {
   # case_ <want 0|1> <name> <rows>; FILL=0 leaves the other apps out, MODE=--allow-missing runs that mode.
   case_() {
     { echo '# lock'; [ "${FILL:-1}" = 1 ] && fill "$3"; printf '%s\n' "$3"; } > "$dir/lock"
-    REQUIRE_THAI_GATE=${THAI:-} check "$dir/lock" "${MODE:-}" "${PROFILE_DIR:-}" > "$dir/out" 2>&1; got=$?
+    if [ "${MODE:-}" = --check-profiles ]; then
+      PATH="$dir/bin:$PATH" FIXTURE_PROFILES="$dir/downloads" \
+        sh "$0" --check-profiles "$dir/lock" > "$dir/out" 2>&1; got=$?
+    else
+      REQUIRE_THAI_GATE=${THAI:-} check "$dir/lock" "${MODE:-}" "${PROFILE_DIR:-}" > "$dir/out" 2>&1; got=$?
+    fi
     if [ "$got" != "$1" ]; then
       echo "self-test FAIL: $2 (want $1, got $got)"; sed 's/^/  /' "$dir/out"; failed=1
     fi
@@ -240,6 +245,45 @@ self_test() {
   printf '%s\n' 'pdfcraft-cli native mcp pdfcraft-js present' > "$dir/incomplete/pdfcraft.tsv"
   PROFILE_APPS=pdfcraft PROFILE_DIR="$dir/incomplete" case_ 1 "a missing required profile row" "$pdf"
   PROFILE_APPS=pdfcraft PROFILE_DIR="$dir/absent" case_ 1 "an unavailable required profile" "$pdf"
+
+  # Use the CI entry point, with curl serving profiles from the fixture's fork and commit paths.
+  mkdir -p "$dir/bin" || return 1
+  cat > "$dir/bin/curl" <<'EOF'
+#!/bin/sh
+set -u
+while [ "$#" -gt 3 ]; do shift; done
+[ "$1" = --output ] || exit 2
+case "$3" in
+  https://raw.githubusercontent.com/Minniesse/*)
+    cp "$FIXTURE_PROFILES/${3#https://raw.githubusercontent.com/Minniesse/}" "$2" ;;
+  *) exit 2 ;;
+esac
+EOF
+  chmod +x "$dir/bin/curl" || return 1
+  # Each expected profile needs a nonempty feature list on one target to catch a skipped fork.
+  profiled_lock=$complete
+  for a in wordcraft pdfcraft vectorcraft figcraft photocraft lightcraft effectcraft soundcraft; do
+    case "$a" in
+      pdfcraft) features=mcp ;;
+      lightcraft) features=denoise ;;
+      *) features=fixture ;;
+    esac
+    download="$dir/downloads/$a/$c/scripts"
+    mkdir -p "$download" || return 1
+    printf '%s\n' "$a-cli native $features fixture-crate present" "$a-web wasm32 - fixture-crate present" > "$download/katwork-profile.tsv"
+    profiled_lock=$(printf '%s\n' "$profiled_lock" | sed "s|$a-cli - apps/$a-web|$a-cli $features apps/$a-web|")
+  done
+  echo 'lightcraft-engine native - lightcraft-fetch present' >> "$dir/downloads/lightcraft/$c/scripts/katwork-profile.tsv"
+  echo 'photocraft-web-boot wasm32 - photocraft-plugins absent' >> "$dir/downloads/photocraft/$c/scripts/katwork-profile.tsv"
+  FILL=0 MODE=--check-profiles case_ 0 "profile mode accepts the eight pinned profiles" "$profiled_lock"
+  FILL=0 MODE=--check-profiles case_ 1 "profile mode rejects missing PdfCraft mcp" "$(echo "$profiled_lock" | sed 's/ mcp / - /')"
+  FILL=0 MODE=--check-profiles case_ 1 "profile mode rejects LightCraft engine in place of CLI" \
+    "$(echo "$profiled_lock" | sed 's/ lightcraft-cli lightcraft-cli denoise / lightcraft-engine lightcraft-cli - /')"
+  FILL=0 MODE=--check-profiles case_ 1 "profile mode rejects a different CLI binary" \
+    "$(echo "$profiled_lock" | sed 's/ lightcraft-cli lightcraft-cli / lightcraft-cli lightcraft-engine /')"
+  FILL=0 MODE=--check-profiles case_ 1 "profile mode rejects PhotoCraft auxiliary web directory" \
+    "$(echo "$profiled_lock" | sed 's| apps/photocraft-web | apps/photocraft-web-boot |')"
+
   FILL=0 case_ 1 "a lock missing twelve apps" "$ok"
   FILL=0 case_ 1 "the empty lock" ""
   FILL=0 MODE=--allow-missing case_ 0 "the empty lock, missing rows allowed" ""
