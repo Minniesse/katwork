@@ -382,6 +382,21 @@ async fn poll(mut ready: impl FnMut() -> bool) {
     .expect("observed state before timeout");
 }
 
+// The image's first-start server listens only on its socket and then stops; a socket
+// `pg_isready` passes against it, so `backup` ran before the real server was up (#70).
+#[test]
+fn postgres_healthcheck_checks_tcp() {
+    let compose = fs::read_to_string(format!("{ROOT}/docker-compose.yml")).unwrap();
+    let check = compose
+        .lines()
+        .find(|line| line.contains("pg_isready"))
+        .expect("postgres healthcheck runs pg_isready");
+    assert!(
+        check.contains("-h 127.0.0.1"),
+        "socket-only healthcheck: {check}"
+    );
+}
+
 #[test]
 #[ignore = "Docker Compose CLI; run scripts/smoke.sh"]
 fn first_run_and_profile_configuration() {
