@@ -27,7 +27,7 @@ class TestFirst(unittest.TestCase):
     def git(self, *args):
         return subprocess.run(
             ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-             "-c", "commit.gpgSign=false", *args],
+             "-c", "commit.gpgSign=false", "-c", "core.hooksPath=/dev/null", *args],
             cwd=self.root, check=True, capture_output=True, text=True,
         ).stdout.strip()
 
@@ -60,7 +60,7 @@ class TestFirst(unittest.TestCase):
 
     def test_file_and_code_fail_in_the_same_commit(self):
         mixed = self.mixed()
-        print(self.expect(1, violation=mixed, path=TEST_PATH).rstrip(), flush=True)
+        self.expect(1, violation=mixed, path=TEST_PATH)
 
     def test_test_commit_then_code_passes(self):
         self.write(TEST_PATH, TEST)
@@ -81,24 +81,143 @@ class TestFirst(unittest.TestCase):
         mixed = self.mixed(f"Add code and test\n\nFor a waiver, write {OPT_OUT}")
         self.expect(1, violation=mixed, path=TEST_PATH)
 
-    def test_merge_is_skipped_but_its_side_commits_are_checked(self):
+    def diverge(self):
+        """Leave the PR branch `side` and the current base `main` with independent work."""
         self.git("branch", "side")
         self.write("README.md", "Main branch\n")
         current_base = self.commit("Advance the base branch")
         self.git("switch", "-q", "side")
         self.write("notes.md", "Side branch\n")
         self.commit("Advance the PR branch")
-        self.git("merge", "--no-ff", "--no-commit", "main")
-        self.mixed("Resolve the merge with code and test")
+        return current_base
+
+    def test_clean_merge_of_the_base_passes(self):
+        current_base = self.diverge()
+        self.git("merge", "--no-ff", "--no-edit", "main")
         self.expect(0, base=current_base)
+
+    def test_merge_that_adds_a_test_and_code_fails(self):
+        current_base = self.diverge()
+        self.git("merge", "--no-ff", "--no-commit", "main")
+        merge = self.mixed("Resolve the merge with code and test")
+        self.expect(1, violation=merge, path=TEST_PATH, base=current_base)
+
+    def test_merge_side_commits_are_checked(self):
+        current_base = self.diverge()
         self.git("switch", "-qc", "nested")
-        self.write(SOURCE, PRODUCTION)
+        self.write(SOURCE, FIX)
         self.write("tests/second.rs", "#[test]\nfn second() {}\n")
         mixed = self.commit("Add another test with a code edit")
         self.git("switch", "-q", "side")
         self.git("merge", "--no-ff", "--no-commit", "nested")
         self.commit("Merge nested branch")
         self.expect(1, violation=mixed, path="tests/second.rs", base=current_base)
+
+    def test_moving_a_file_with_a_test_module_is_not_a_new_test(self):
+        self.write("src/a.rs", "pub fn a() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n"
+                   "    fn t_a() {}\n}\n")
+        self.write(SOURCE, "mod a;\n")
+        base = self.commit("Add module a")
+        self.git("mv", "src/a.rs", "src/b.rs")
+        self.write(SOURCE, "mod b;\n")
+        self.commit("Rename module a to b")
+        self.expect(0, base=base)
+
+    def test_moving_an_existing_test_to_a_new_module_is_not_a_new_test(self):
+        module = "pub fn a() {}\n"
+        test = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t_a() {}\n}\n"
+        self.write("src/a.rs", module + test)
+        self.write(SOURCE, "mod a;\n")
+        base = self.commit("Add module a")
+        self.write("src/a.rs", module)
+        self.write("src/b.rs", test)
+        self.write(SOURCE, "mod a;\nmod b;\n")
+        self.commit("Split the tests out of module a")
+        self.expect(0, base=base)
+
+    def test_new_test_in_a_new_module_still_fails(self):
+        self.write("src/b.rs", "pub fn b() {}\n" + TEST)
+        self.write(SOURCE, "mod b;\n")
+        mixed = self.commit("Add module b with a test")
+        self.expect(1, violation=mixed, path="src/b.rs")
+
+    def test_dev_dependency_and_lock_are_test_side(self):
+        manifest = '[package]\nname = "x"\n\n[dependencies]\n\n[dev-dependencies]\n'
+        self.write("Cargo.toml", manifest)
+        self.write("Cargo.lock", "# lock\n")
+        base = self.commit("Add manifest")
+        self.write("Cargo.toml", manifest + 'helper = "1"\n')
+        self.write("Cargo.lock", "# lock\nhelper\n")
+        self.write(TEST_PATH, TEST)
+        self.commit("Add a test and its dev-dependency")
+        self.expect(0, base=base)
+
+    def test_runtime_dependency_with_a_test_fails(self):
+        manifest = '[package]\nname = "x"\n\n[dependencies]\n\n[dev-dependencies]\n'
+        self.write("Cargo.toml", manifest)
+        base = self.commit("Add manifest")
+        self.write("Cargo.toml", manifest.replace("[dependencies]\n", '[dependencies]\nhelper = "1"\n'))
+        self.write(TEST_PATH, TEST)
+        mixed = self.commit("Add a test and a runtime dependency")
+        self.expect(1, violation=mixed, path="Cargo.toml", base=base)
+
+    def test_timing_allow_entry_is_test_side(self):
+        self.write("scripts/test-timing-allow.txt", "existing::test\n")
+        base = self.commit("Add allow list")
+        self.write("scripts/test-timing-allow.txt", "existing::test\nnew::test\n")
+        self.write(TEST_PATH, TEST)
+        self.commit("Add a test and its allow entry")
+        self.expect(0, base=base)
+
+    def test_failure_hint_placeholder_does_not_waive(self):
+        mixed = self.mixed("Add code and test\n\ntest-first: n/a (<reason>)")
+        self.expect(1, violation=mixed, path=TEST_PATH)
+
+    def test_new_case_in_an_existing_web_test_file_is_a_new_test(self):
+        suite = "it('one', () => {});\n"
+        self.write("web/src/value.test.ts", suite)
+        self.write("web/src/value.ts", "export const value = 1;\n")
+        base = self.commit("Add web test")
+        self.write("web/src/value.test.ts", suite + "it('two', () => {});\n")
+        self.write("web/src/value.ts", "export const value = 2;\n")
+        mixed = self.commit("Add a web case with a code edit")
+        self.expect(1, violation=mixed, path="web/src/value.test.ts", base=base)
+
+    def test_editing_a_web_test_case_body_is_not_a_new_test(self):
+        suite = "it('one', () => { expect(1); });\n"
+        self.write("web/src/value.test.ts", suite)
+        self.write("web/src/value.ts", "export const value = 1;\n")
+        base = self.commit("Add web test")
+        self.write("web/src/value.test.ts", suite.replace("1", "2"))
+        self.write("web/src/value.ts", "export const value = 2;\n")
+        self.commit("Edit a web case and its code")
+        self.expect(0, base=base)
+
+    def test_renamed_test_file_with_an_edit_is_not_a_new_test(self):
+        self.write(TEST_PATH, TEST)
+        base = self.commit("Add test")
+        self.git("mv", TEST_PATH, "tests/renamed.rs")
+        self.write("tests/renamed.rs", TEST + "// moved\n")
+        self.write(SOURCE, FIX)
+        self.commit("Rename the test file and change the code")
+        self.expect(0, base=base)
+
+    def test_revert_that_leaves_other_code_is_not_a_repair(self):
+        mixed = self.mixed()
+        self.write(SOURCE, "pub fn value() -> u8 { 3 }\n")
+        (self.root / TEST_PATH).unlink()
+        self.commit("Drop the test and change the code again")
+        self.expect(1, violation=mixed, path=TEST_PATH)
+
+    def test_cfg_test_file_with_helper_and_test_is_test_only(self):
+        self.write("src/support.rs", "#![cfg(test)]\npub fn fixture() {}\n" + TEST)
+        self.write(SOURCE, FIX)
+        mixed = self.commit("Add test-only module and change code")
+        self.expect(1, violation=mixed, path="src/support.rs")
+        self.git("reset", "-q", "--hard", "HEAD~1")
+        self.write("src/support.rs", "#![cfg(test)]\npub fn fixture() {}\n" + TEST)
+        self.commit("Add test-only module")
+        self.expect(0)
 
     def test_forward_revert_then_test_then_code_passes(self):
         context = "".join(f"pub fn other_{n}() {{}}\n" for n in range(6))
