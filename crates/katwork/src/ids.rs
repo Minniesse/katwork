@@ -48,7 +48,10 @@ typed_id!(
     ToolCallRecordId,
     ModelCallId,
     ArtifactId,
-    ArtifactVersionId
+    ArtifactVersionId,
+    SpanId,
+    CitationId,
+    ClaimId
 );
 
 macro_rules! counter {
