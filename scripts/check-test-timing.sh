@@ -22,7 +22,9 @@
 #   <path>::<enclosing fn, or - outside a fn>:<the matched code, whitespace collapsed><TAB><reason>
 # An entry covers one occurrence in that fn, so a copied line, a reworded one or the same line
 # in another test is a new hit. An entry that matches nothing fails the check, so the list
-# shrinks when debt is paid. Entries are reviewed like code: a reason is required.
+# shrinks when debt is paid. A `<path>::<fn>:load-only` entry names a test that fails under CPU
+# load with no timing hit to flag; it is never matched or reported unused (scripts/ci-load-plan.py
+# skips it in the load job). Entries are reviewed like code: a reason is required.
 #
 # shortcut: a Duration derived by arithmetic from a named Duration (LIMIT / 10) and a value
 # returned by a function are not resolved; upgrade to a syn-based scan if they show up.
@@ -344,6 +346,8 @@ def load_allow(path):
                 problems.append(f'{path}:{n}: entry needs <key><TAB><reason>')
                 continue
             k = raw.split('\t', 1)[0]
+            if k.endswith(':load-only'):
+                continue  # names a test for the load job's skip list; matches no hit
             allowed[k] = allowed.get(k, 0) + 1
     return allowed, problems
 
