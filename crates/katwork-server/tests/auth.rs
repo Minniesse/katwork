@@ -831,6 +831,7 @@ async fn reset_confirm_racing_invite_accept_has_one_winner(pool: PgPool) {
     let (id, _) = user(&pool).await;
     let app = app(&pool, None);
     for _ in 0..10 {
+        let _clock = auth_clock::pause_during_io();
         let reset = issued(&pool, id, "reset").await;
         let invite = issued(&pool, id, "invite").await;
         let reset_password = Uuid::now_v7().to_string();
