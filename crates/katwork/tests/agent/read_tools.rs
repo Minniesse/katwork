@@ -569,16 +569,7 @@ async fn reread_case(pool: PgPool, after: usize) -> RunFacts {
             run::execute(&env, &h.kat, h.input.clone(), &h.limits),
             async {
                 // Release once a statement waits on the lock, however long the host took to get there.
-                loop {
-                    let waiting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock')")
-                        .fetch_one(&h.pool)
-                        .await
-                        .unwrap();
-                    if waiting {
-                        break;
-                    }
-                    tokio::task::yield_now().await;
-                }
+                support::locks::wait_until_blocked_on(&h.pool, 0, "threads").await;
                 gate.rollback().await.unwrap();
             }
         )

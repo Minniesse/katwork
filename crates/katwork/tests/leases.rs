@@ -163,19 +163,6 @@ async fn unlocked(pool: &PgPool, task: TaskId) {
     .expect("the task row stayed locked")
     .unwrap();
 }
-/// Returns once a statement of this database waits on a lock (the caller's bound stops a hang).
-async fn lock_waiting(pool: &PgPool) {
-    loop {
-        let waiting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock')")
-            .fetch_one(pool)
-            .await
-            .unwrap();
-        if waiting {
-            return;
-        }
-        tokio::task::yield_now().await;
-    }
-}
 async fn start_run(core: &Core, c: &ClaimedTask) -> RunId {
     let id = RunId::new();
     sqlx::query("INSERT INTO runs(id,workspace_id,job_id,task_id,kat_id,kind,lease_epoch,kat_config_hash,state) VALUES($1,$2,$3,$4,$5,$6,$7,'test','running')")
@@ -847,7 +834,7 @@ async fn simultaneous_claims_for_one_kat_dispatch_once(pool: PgPool) {
             },
             async {
                 // Release once a claim waits on the lock, however long the host took to get there.
-                lock_waiting(&pool).await;
+                support::locks::wait_until_blocked_on(&pool, 0, "threads").await;
                 gate.rollback().await.unwrap();
             }
         )
