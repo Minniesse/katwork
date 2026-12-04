@@ -4,7 +4,7 @@ name: Fuzz
 # on pull requests that change them.
 on:
   schedule:
-    - cron: "17 3 * * *"
+    - cron: "17 19 * * *"
   workflow_dispatch:
 
 permissions:
@@ -21,6 +21,7 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         target: [package, docx, text, pdf, xlsx]
     steps:
@@ -55,6 +56,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/corpus"
           cargo fuzz run "$TARGET" "$RUNNER_TEMP/corpus" "corpus/$TARGET" -a -- \
             -max_total_time=600 -timeout=10 -rss_limit_mb=1024
+      - name: Check DOCX reader ban across fuzz inputs
+        env:
+          TARGET: ${{ matrix.target }}
+        run: bash scripts/check-docx-compiled.sh fuzz/target fuzz "fuzz/fuzz_targets/$TARGET.rs"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: failure()
         with:

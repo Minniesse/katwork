@@ -11,11 +11,13 @@ COPY . .
 
 FROM source AS build-release
 ARG CARGO_FEATURES=""
-RUN test -z "$CARGO_FEATURES" && cargo build --locked --release -p katwork-server
+RUN test -z "$CARGO_FEATURES" && cargo build --locked --release -p katwork-server \
+    && bash scripts/check-docx-compiled.sh target/release . crates/katwork-server/src/main.rs
 
 FROM source AS build-smoke
 ARG CARGO_FEATURES="smoke-fixtures"
-RUN test "$CARGO_FEATURES" = smoke-fixtures && cargo build --locked --release -p katwork-server --features smoke-fixtures
+RUN test "$CARGO_FEATURES" = smoke-fixtures && cargo build --locked --release -p katwork-server --features smoke-fixtures \
+    && bash scripts/check-docx-compiled.sh target/release . crates/katwork-server/src/main.rs
 
 # The artifact volume's mount point. The runtime image has no shell to make it, and Docker gives
 # a new named volume the owner of the directory it mounts over, so it belongs to the runtime's

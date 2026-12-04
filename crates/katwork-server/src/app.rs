@@ -24,15 +24,30 @@ pub fn build_router(state: AppState) -> Router {
 
 /// `build_router` with the given background reset work, which tests wait on.
 pub fn build_router_with(state: AppState, reset_work: ResetWork) -> Router {
-    router(state, Path::new(static_files::DEFAULT_WEB_DIR), reset_work)
+    router(
+        state,
+        Path::new(static_files::DEFAULT_WEB_DIR),
+        reset_work,
+        auth::LoginLimiter::default(),
+    )
 }
 
 /// `build_router` serving the web app from `web_dir` instead of the default.
 pub fn build_router_with_web_dir(state: AppState, web_dir: &Path) -> Router {
-    router(state, web_dir, ResetWork::default())
+    router(
+        state,
+        web_dir,
+        ResetWork::default(),
+        auth::LoginLimiter::default(),
+    )
 }
 
-fn router(state: AppState, web_dir: &Path, reset_work: ResetWork) -> Router {
+fn router(
+    state: AppState,
+    web_dir: &Path,
+    reset_work: ResetWork,
+    login_limiter: auth::LoginLimiter,
+) -> Router {
     let config = state.core.config.clone();
     let router = Router::new()
         .route("/healthz", get(health::health))
@@ -121,7 +136,7 @@ fn router(state: AppState, web_dir: &Path, reset_work: ResetWork) -> Router {
         .route(files::UPLOAD_ROUTE, get(files::list))
         .route(files::CONTENT_ROUTE, get(files::download))
         .fallback_service(static_files::service(web_dir.to_owned()))
-        .layer(Extension(auth::LoginLimiter::default()))
+        .layer(Extension(login_limiter))
         .layer(Extension(auth::ResetLimiter::default()))
         .layer(Extension(reset_work))
         .with_state(state.clone());
@@ -141,4 +156,61 @@ fn router(state: AppState, web_dir: &Path, reset_work: ResetWork) -> Router {
         crate::guards::bounded(router).merge(streams).merge(uploads),
         &config,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use sqlx::{PgPool, postgres::PgPoolOptions};
+
+    use super::*;
+    use crate::test_support as support;
+
+    #[sqlx::test(migrations = "../katwork/migrations")]
+    async fn database_errors_never_lock_out_login(pool: PgPool) {
+        let (_, password) = support::user(&pool).await;
+        let options = (*pool.connect_options()).clone();
+        let normal = PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(options.clone())
+            .await
+            .unwrap();
+        // The child cannot open a connection while its parent holds the only permit.
+        let saturated = PgPoolOptions::new()
+            .max_connections(1)
+            .parent(normal.clone())
+            .acquire_timeout(Duration::from_millis(100))
+            .connect_lazy_with(options);
+        // SQLx fixes the timeout at construction. Share the limiter across both pools so
+        // recovery can use its normal database timeout and still sees every prior attempt.
+        let limiter = auth::LoginLimiter::default();
+        let app = |pool: &PgPool| {
+            router(
+                AppState {
+                    core: Arc::new(Core::new(pool.clone(), Arc::new(support::config(None)))),
+                },
+                Path::new(static_files::DEFAULT_WEB_DIR),
+                ResetWork::default(),
+                limiter.clone(),
+            )
+        };
+        let unavailable = app(&saturated);
+        katwork::db::guarded(&normal, async |_| {
+            for _ in 0..11 {
+                support::assert_code(
+                    support::login(&unavailable, &password).await,
+                    503,
+                    "database_unavailable",
+                )
+                .await;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(support::login(&app(&normal), &password).await.status(), 200);
+        saturated.close().await;
+        normal.close().await;
+    }
 }

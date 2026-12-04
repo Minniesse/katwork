@@ -772,7 +772,8 @@ async fn lead_runs_three_tasks_at_once_specialists_one(pool: PgPool) {
 async fn expired_claim_racing_paused_kat_claim_does_not_deadlock(pool: PgPool) {
     for _ in 0..50 {
         let f = setup(&pool).await;
-        let core = core(&pool);
+        let mut core = core(&pool);
+        Arc::get_mut(&mut core.config).unwrap().lock_timeout = Duration::from_secs(90);
         let a = claim(&core, "a").await.unwrap();
         let run = start_run(&core, &a).await;
         enqueue(&pool, &f, KatId(f.kat)).await;
@@ -789,22 +790,35 @@ async fn expired_claim_racing_paused_kat_claim_does_not_deadlock(pool: PgPool) {
         )
         .await
         .unwrap();
-        let barrier = Barrier::new(2);
-        let (a, b) = timeout(Duration::from_secs(5), async {
-            tokio::join!(
-                async {
-                    barrier.wait().await;
-                    claim(&core, "b").await
-                },
-                async {
-                    barrier.wait().await;
-                    claim(&core, "c").await
+        // Each claim locks a different candidate before waiting on the shared thread.
+        let mut gate = pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM threads WHERE id=$1 FOR NO KEY UPDATE")
+            .bind(f.thread)
+            .execute(&mut *gate)
+            .await
+            .unwrap();
+        let (b, c, ()) = timeout(Duration::from_secs(60), async {
+            tokio::join!(claim(&core, "b"), claim(&core, "c"), async {
+                loop {
+                    let waiting: i64 = sqlx::query_scalar(
+                        "SELECT count(*) FROM pg_stat_activity
+                         WHERE datname=current_database() AND wait_event_type='Lock'
+                           AND query LIKE 'SELECT id FROM threads WHERE workspace_id%'",
+                    )
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                    if waiting == 2 {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
                 }
-            )
+                gate.rollback().await.unwrap();
+            })
         })
         .await
-        .unwrap();
-        assert!(a.is_none() && b.is_none());
+        .expect("both claims must reach the thread lock and finish after its release");
+        assert!(b.is_none() && c.is_none());
         assert_eq!(terminals(&pool, run).await, ["RUN_ERROR"]);
     }
 }
