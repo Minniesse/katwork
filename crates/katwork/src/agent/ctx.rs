@@ -68,7 +68,7 @@ impl ToolDeps {
         ToolDeps {
             docs: core.docs.clone(),
             blobs: core.blobs.clone(),
-            extract: Arc::new(crate::docs::extract),
+            extract: core.extract.clone(),
             cache: core.extract_cache.clone(),
             xlsx_check: Arc::new(NoXlsxCheck),
         }

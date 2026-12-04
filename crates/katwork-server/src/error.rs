@@ -78,6 +78,8 @@ impl IntoResponse for ApiError {
             KatError::ArtifactImmutable => StatusCode::CONFLICT,
             // A tool error; no route returns it.
             KatError::CitationUnknown => StatusCode::BAD_REQUEST,
+            // A pass error and a tool error; no route returns it.
+            KatError::VerificationUnavailable => StatusCode::INTERNAL_SERVER_ERROR,
             KatError::ConfigInvalid { .. }
             | KatError::CommandInvalid
             | KatError::MigrationRequired

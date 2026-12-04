@@ -178,8 +178,8 @@ jobs:
             cargo test --locked --no-run -p "$package" $args
           done < "$RUNNER_TEMP/plan"
       # Per package: derive the exact full paths of the skipped tests from the run's listing,
-      # then list again with `--skip <path> --exact`. Fails if a listing is empty (a failed
-      # listing must not pass) or if the tests the skip list removes are not exactly those
+      # then list again with `--skip <path> --exact`. Fails if a listing command fails (a failed
+      # listing must not pass; a package that lists no test is reported and left out) or if the tests the skip list removes are not exactly those
       # paths, so a debt name can never drop a longer-named or foreign test.
       - if: steps.crates.outputs.packages != ''
         name: Check the skip list is applied
@@ -189,8 +189,16 @@ jobs:
           set -euo pipefail
           export LC_ALL=C
           while read -r package args; do
-            cargo test --locked -p "$package" $args -- --list 2>/dev/null | grep ': test$' | sort > "$RUNNER_TEMP/all" || true
-            [[ -s "$RUNNER_TEMP/all" ]] || { echo "$package: empty test listing" >&2; exit 1; }
+            # The listing command itself must succeed (a build or listing failure fails the step);
+            # a package whose successful listing holds no test (a lib crate without tests, selected
+            # by a lock change) has nothing to run under load and nothing to skip.
+            listing=$(cargo test --locked -p "$package" $args -- --list 2>/dev/null) || { echo "$package: test listing failed" >&2; exit 1; }
+            printf '%s\n' "$listing" | grep ': test$' | sort > "$RUNNER_TEMP/all" || true
+            if [[ ! -s "$RUNNER_TEMP/all" ]]; then
+              echo "$package: no tests listed, nothing to run under load"
+              : > "$RUNNER_TEMP/skip-$package"
+              continue
+            fi
             python3 -I scripts/ci-load-plan.py skips "$RUNNER_TEMP/all" > "$RUNNER_TEMP/skip-$package"
             skip=()
             while read -r path; do skip+=(--skip "$path"); done < "$RUNNER_TEMP/skip-$package"

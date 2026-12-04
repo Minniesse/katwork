@@ -132,6 +132,10 @@ pub enum KatError {
     /// an API code.
     #[error("citation_unknown")]
     CitationUnknown,
+    /// A verification pass that could not run or finish (a parser refusal, a source of another
+    /// Space, a deadline): a pass error and a tool error, never an API code.
+    #[error("verification_unavailable")]
+    VerificationUnavailable,
 }
 
 /// The API error codes the SP2a plan adds, which the web copy covers: every one is a
@@ -234,6 +238,7 @@ impl KatError {
             Self::SpanMismatch => "span_mismatch",
             Self::ArtifactImmutable => "artifact_immutable",
             Self::CitationUnknown => "citation_unknown",
+            Self::VerificationUnavailable => "verification_unavailable",
         }
     }
 }

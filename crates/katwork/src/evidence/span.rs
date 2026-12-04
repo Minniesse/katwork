@@ -41,9 +41,9 @@ pub struct SpanRow {
 }
 
 /// `(part, ordinal, piece)`: a block's identity within one extraction.
-type BlockKey = (String, u32, u32);
+pub(crate) type BlockKey = (String, u32, u32);
 
-fn block_key(block: &Block) -> BlockKey {
+pub(crate) fn block_key(block: &Block) -> BlockKey {
     let part = match &block.locator {
         Locator::DocxParagraph { part, .. } => part.to_string(),
         Locator::Text { .. } | Locator::PdfPage { .. } | Locator::XlsxCell { .. } => String::new(),
@@ -59,7 +59,7 @@ pub fn hidden_wire(why: HiddenWhy) -> String {
     }
 }
 
-fn sha256(text: &str) -> String {
+pub(crate) fn sha256(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
