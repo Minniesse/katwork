@@ -677,13 +677,26 @@ fn currency_word(word: &str) -> bool {
     )
 }
 
+/// Code points `currency_after` reads past an ordinal; longer than any currency word.
+const CURRENCY_LOOKAHEAD: usize = 32;
+
+#[cfg(test)]
+thread_local!(static LOOKAHEAD_INSPECTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
 fn currency_after(after: &str) -> bool {
     let after = after.trim_start_matches(|c| marker_separator(c) || c == '(');
     let after = ["u.s.", "u.k.", "e.u."]
         .iter()
         .find_map(|prefix| after.strip_prefix(prefix))
         .map_or(after, |tail| tail.trim_start_matches(marker_separator));
-    let word = after
+    // Bounded look-ahead: `u.s. dollars` fits, and each ordinal costs O(1), not the clause.
+    let window = after
+        .char_indices()
+        .nth(CURRENCY_LOOKAHEAD)
+        .map_or(after, |(end, _)| &after[..end]);
+    #[cfg(test)]
+    LOOKAHEAD_INSPECTED.with(|count| count.set(count.get() + window.chars().count()));
+    let word = window
         .split(|c| !word_character(c))
         .next()
         .unwrap_or_default();
