@@ -92,6 +92,7 @@ crates/katwork/tests/artifacts.rs::stream_body_checks_the_rate_while_no_chunk_ar
 crates/katwork/tests/cite.rs::concurrent_cites_of_one_range_make_one_row:Duration::from_millis(20)	short pause between polls or to yield, not a deadline an assertion depends on
 crates/katwork/tests/config.rs::lock_timeout_must_be_a_positive_integer:Duration::from_millis(millis)	KNOWN DEBT: duration from a name or expression that is not a literal; value unchecked
 crates/katwork/tests/config.rs::upload_limits_are_validated:Duration::from_millis(100)	short Duration used as a configured value or poll interval; review if it flakes
+crates/katwork/tests/docs_pdf.rs::thread_cpu:Duration::from_nanos(nanos)	CPU time read from schedstat to bound work; nothing waits on it
 crates/katwork/tests/docs_pdf.rs::comment_chain_scan:assert!(took < bound, );	KNOWN DEBT: upper bound or loop bound on elapsed time; fails on a busy host
 crates/katwork/tests/docs_read.rs::until:Duration::from_millis(1)	short pause between polls or to yield, not a deadline an assertion depends on
 crates/katwork/tests/docs_read.rs::doc_pool_stops_at_the_callers_deadline:Duration::from_millis(1)	short Duration used as a configured value or poll interval; review if it flakes

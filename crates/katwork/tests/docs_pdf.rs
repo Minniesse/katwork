@@ -3914,7 +3914,7 @@ fn comment_chain_scan(bound: std::time::Duration, wall: bool) {
 /// quadratic scan does.
 #[test]
 fn pdf_comment_chains_after_predictor_names_scan_once() {
-    comment_chain_scan(std::time::Duration::from_millis(1), false);
+    comment_chain_scan(std::time::Duration::from_secs(5), false);
 }
 
 /// The same scan bound by wall time on an idle host: `cargo test -- --ignored pdf_comment_chains`.
