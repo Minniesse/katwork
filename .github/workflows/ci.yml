@@ -11,6 +11,8 @@ permissions:
 env:
   RUSTUP_TOOLCHAIN: 1.97.1
   CARGO_INCREMENTAL: 0
+  # Line tables keep file:line in backtraces; full debuginfo made test binaries huge on disk-bound runners (link time).
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   fmt:
