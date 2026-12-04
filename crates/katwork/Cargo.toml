@@ -69,5 +69,8 @@ unicode-bidi = { version = "0.3.18", default-features = false, features = ["hard
 nix = { version = "0.31", default-features = false, features = ["fs"] }
 
 [dev-dependencies]
+# Parse Rust paths and literals in the DOCX reader guard.
+proc-macro2 = "1"
+syn = "2"
 tracing-subscriber.workspace = true
 tokio = { workspace = true, features = ["test-util", "io-util"] }

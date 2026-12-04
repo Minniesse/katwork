@@ -80,6 +80,12 @@ impl Normalized {
         lo..hi.max(lo)
     }
 
+    /// Number of normalized code points whose source ends at or before `input`.
+    /// Use the original code-point boundary to take context around a scanner reading.
+    pub fn normalized_cut(&self, input: u32) -> usize {
+        self.map.from.partition_point(|&(_, end)| end <= input)
+    }
+
     /// False when the eighth pass still changed the text. The text is then returned as eight
     /// passes left it, never refused: evidence text cannot be rejected.
     pub fn stable(&self) -> bool {
