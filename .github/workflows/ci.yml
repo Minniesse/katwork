@@ -115,6 +115,22 @@ jobs:
         with:
           clean: true
           fetch-depth: 0
+      - name: Check that tests land before their fixes
+        run: |
+          python3 -IB scripts/tests/test-first.py
+          # Checkout supplies the synthetic merge. Its parents are the current base and PR head.
+          # Run the base branch's copy of the guard, so editing the guard scripts does not change the
+          # verdict. This step itself comes from the PR: the reviewer checks any change to it. Until
+          # the guard exists on the base, the PR's own copy runs.
+          guard=scripts
+          if git cat-file -e HEAD^1:scripts/check-test-first.py 2>/dev/null &&
+             git cat-file -e HEAD^1:scripts/rust_test_source.py 2>/dev/null; then
+            guard="$RUNNER_TEMP/test-first-guard"
+            mkdir -p "$guard"
+            git show HEAD^1:scripts/check-test-first.py > "$guard/check-test-first.py"
+            git show HEAD^1:scripts/rust_test_source.py > "$guard/rust_test_source.py"
+          fi
+          python3 -IB "$guard/check-test-first.py" HEAD^1 HEAD^2
       - run: bash scripts/ci-rust.sh
       # Only the test targets whose source files the pull request changes run here (a changed
       # tests/support or manifest selects every target of its crate; a root manifest or lock
