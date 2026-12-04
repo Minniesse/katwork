@@ -41,7 +41,6 @@ crates/katwork-server/tests/security.rs::reset_response_never_waits_for_account_
 crates/katwork-server/tests/security.rs::stalled_smtp_does_not_delay_http_and_disconnects_after_ten_seconds:Duration::from_millis(100)	KNOWN DEBT: 2 s or less bound on an awaited event; short for a busy host
 crates/katwork-server/tests/security.rs::stalled_smtp_does_not_delay_http_and_disconnects_after_ten_seconds:Duration::from_secs(2)	KNOWN DEBT: 2 s or less bound on an awaited event; short for a busy host
 crates/katwork-server/tests/security.rs::login_rechecks_password_after_concurrent_password_change:Duration::from_millis(5)	short pause between polls or to yield, not a deadline an assertion depends on
-crates/katwork-server/tests/security.rs::database_errors_never_lock_out_login:Duration::from_millis(100)	short Duration used as a configured value or poll interval; review if it flakes
 crates/katwork-server/tests/security.rs::stalled_smtp_does_not_delay_http_and_disconnects_after_ten_seconds:assert!(started.elapsed() >= Duration::from_secs(9));	lower bound on elapsed time; a busy host only lengthens it
 crates/katwork-server/tests/support/cancel_sql.rs::-:Duration::from_millis(20)	short Duration used as a configured value or poll interval; review if it flakes
 crates/katwork-server/tests/support/locks.rs::-:Duration::from_millis(20)	short Duration used as a configured value or poll interval; review if it flakes
