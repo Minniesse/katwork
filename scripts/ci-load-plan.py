@@ -21,88 +21,141 @@ LIB_KINDS = {'lib', 'rlib', 'cdylib', 'dylib', 'staticlib', 'proc-macro'}
 SHARED = {'Cargo.toml', 'Cargo.lock', 'rust-toolchain', 'rust-toolchain.toml', 'deny.toml'}
 
 
+MOD = re.compile(r'((?:\s*#\[[^\]]*\]\s*)*)\s*(pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;')
+PATH_ATTR = re.compile(r'#\[\s*path\s*=\s*"([^"]+)"\s*\]')
+TEST_ATTR = re.compile(r'#\[(?:cfg\([^\]]*\btest\b|[\w:]*test\b)')
+
+
+def read(path):
+    try:
+        return open(path, errors='replace').read()
+    except OSError:
+        return None
+
+
+def closure(src):
+    """{file: (reached through #[path], declared private)} for a target's source and every file
+    its `mod x;` and `#[path = ".."] mod x;` declarations pull in, recursively."""
+    root = os.path.normpath(src)
+    found, todo = {root: (False, False)}, [root]
+    while todo:
+        file = todo.pop()
+        text = read(file)
+        if text is None:
+            continue
+        here = os.path.dirname(file)
+        # a crate root (the target's own source) resolves `mod x;` beside it, like mod.rs
+        own = here if file == root or os.path.basename(file) == 'mod.rs' else file.removesuffix('.rs')
+        for attrs, public, name in MOD.findall(text):
+            attr = PATH_ATTR.search(attrs)
+            options = [os.path.join(here, attr.group(1))] if attr else \
+                [os.path.join(own, name + '.rs'), os.path.join(own, name, 'mod.rs')]
+            for option in options:
+                option = os.path.normpath(option)
+                if os.path.isfile(option):
+                    if option not in found:
+                        found[option] = (bool(attr), not public)
+                        todo.append(option)
+                    elif attr:
+                        found[option] = (True, found[option][1])
+                    break
+    return found
+
+
 def targets(paths, meta, root):
     """One line per package: `<package> <cargo target args>`, for the tests the paths change."""
     root = root.rstrip('/') + '/'
     members = {p['name']: p for p in meta['packages'] if p['id'] in meta['workspace_members']}
     by_dir = {os.path.dirname(p['manifest_path']).removeprefix(root): n for n, p in members.items()}
-
-    def all_tests(package):
-        return {f'--test {t["name"]}' for t in package['targets'] if 'test' in t['kind']}
-
-    def unit_tests(package):
-        found = set()
-        for t in package['targets']:
-            if LIB_KINDS & set(t['kind']):
-                found.add('--lib')
-            elif 'bin' in t['kind']:
-                found.add(f'--bin {t["name"]}')
-        return found
-
-    def owner(package, rel):
-        """The integration test target whose source files include crate-relative `rel`."""
-        for t in package['targets']:
-            if 'test' not in t['kind']:
-                continue
-            src = t['src_path'].removeprefix(root)
-            crate = os.path.dirname(package['manifest_path']).removeprefix(root) + '/'
-            src = src.removeprefix(crate)
-            if rel == src:
-                return t
-            folder = os.path.dirname(src) + '/' if os.path.basename(src) == 'main.rs' \
-                else src.removesuffix('.rs') + '/'
-            if rel.startswith(folder):
-                return t
-        return None
-
-    def users(package, rel):
-        """Test targets that reference tests/support/<stem>.rs as `<stem>::`; all of them for any
-        other file outside a target (support/mod.rs, fixtures, data)."""
-        m = re.fullmatch(r'tests/support/(\w+)\.rs', rel)
-        if not m or m.group(1) == 'mod':
-            return all_tests(package)
-        found = set()
-        crate = os.path.dirname(package['manifest_path'])
-        for t in package['targets']:
-            if 'test' not in t['kind']:
-                continue
-            src = t['src_path']
-            folder = os.path.dirname(src) if os.path.basename(src) == 'main.rs' else src.removesuffix('.rs')
-            files = [src] + [os.path.join(d, f) for d, _, fs in os.walk(folder) for f in fs if f.endswith('.rs')]
-            if any(re.search(rf'\b{m.group(1)}::', open(f, errors='replace').read()) for f in files if os.path.isfile(f)):
-                found.add(f'--test {t["name"]}')
-        return found
-
     chosen = {}
+
+    def add(name, arg):
+        chosen.setdefault(name, set()).add(arg)
+
+    def all_tests(name):
+        for t in members[name]['targets']:
+            if 'test' in t['kind']:
+                add(name, f'--test {t["name"]}')
+
+    def unit_tests(name):
+        for t in members[name]['targets']:
+            if LIB_KINDS & set(t['kind']):
+                add(name, '--lib')
+            elif 'bin' in t['kind']:
+                add(name, f'--bin {t["name"]}')
+
+    closures = {}
+
+    def includes(name, t):
+        key = (name, t['name'], tuple(t['kind']))
+        if key not in closures:
+            closures[key] = closure(t['src_path'])
+        return closures[key]
+
+    def used_by(file, text_of, how):
+        """A public support helper module that nothing calls selects nothing: the target must
+        reach it through #[path] or a private `mod` (compiled in for its impls), or another
+        file of the target must name it (`stem::` or `::stem`)."""
+        if how[0] or how[1] or '/tests/support/' not in file:
+            return True
+        stem = os.path.basename(file).removesuffix('.rs')
+        if stem == 'mod':
+            return True
+        return any(re.search(rf'\b{stem}::|::{stem}\b', text) for other, text in text_of.items() if other != file)
+
     for line in paths:
         path = line.strip()
         if not path:
             continue
         if path in SHARED or path.startswith('.cargo/'):
-            for name, package in members.items():
-                chosen.setdefault(name, set()).update(all_tests(package) | unit_tests(package))
+            for name in members:
+                all_tests(name)
+                unit_tests(name)
             continue
         parts = path.split('/')
-        if len(parts) < 3 or parts[0] != 'crates' or '/'.join(parts[:2]) not in by_dir:
+        crate = by_dir.get('/'.join(parts[:2])) if len(parts) > 2 and parts[0] == 'crates' else None
+        if crate and '/'.join(parts[2:]) in ('Cargo.toml', 'build.rs'):
+            all_tests(crate)
+            unit_tests(crate)
             continue
-        name = by_dir['/'.join(parts[:2])]
-        package, rel = members[name], '/'.join(parts[2:])
-        if rel in ('Cargo.toml', 'build.rs'):
-            chosen.setdefault(name, set()).update(all_tests(package) | unit_tests(package))
-        elif rel.startswith('tests/'):
-            t = owner(package, rel)
-            if t:
-                chosen.setdefault(name, set()).add(f'--test {t["name"]}')
-            else:
-                chosen.setdefault(name, set()).update(users(package, rel) or set())
-        elif rel.startswith('src/'):
-            # shortcut: any #[cfg(test)] or #[test] in a changed src file runs the crate's whole
-            # unit-test set; narrow it to the module path if that proves too slow.
-            file = os.path.join(root, path)
-            if os.path.isfile(file) and re.search(r'#\[(?:cfg\([^\]]*\btest\b|[\w:]*test\b)',
-                                                open(file, errors='replace').read()):
-                chosen.setdefault(name, set()).update(unit_tests(package))
+        file = os.path.normpath(os.path.join(root, path))
+        text = read(file) if path.endswith('.rs') else None
+        covered = False
+        for name, package in members.items():
+            for t in package['targets']:
+                if not ({'test', 'bin'} | LIB_KINDS) & set(t['kind']):
+                    continue
+                files = includes(name, t)
+                if file not in files:
+                    continue
+                covered = True
+                if 'test' in t['kind']:
+                    if used_by(file, {f: read(f) or '' for f in files}, files[file]):
+                        add(name, f'--test {t["name"]}')
+                elif text and TEST_ATTR.search(text):
+                    # shortcut: any #[cfg(test)] or #[test] in a changed src file runs the crate's whole
+                    # unit-test set; narrow it to the module path if that proves too slow.
+                    unit_tests(name)
+        if covered or not crate or not path.startswith(f'crates/{parts[1]}/tests/'):
+            continue
+        rel = '/'.join(parts[2:])
+        # not reached by any mod declaration: a target's own folder (tests/<name>/ next to
+        # tests/<name>.rs or tests/<name>/main.rs) belongs to that target; data files to all
+        for t in members[crate]['targets']:
+            src = t['src_path'].removeprefix(root + '/'.join(parts[:2]) + '/')
+            folder = os.path.dirname(src) + '/' if os.path.basename(src) == 'main.rs' else src.removesuffix('.rs') + '/'
+            if 'test' in t['kind'] and rel.startswith(folder):
+                add(crate, f'--test {t["name"]}')
+                break
+        else:
+            if not path.endswith('.rs'):
+                all_tests(crate)
     return [f'{n} ' + ' '.join(sorted(a, key=lambda x: (x != '--lib', x))) for n, a in sorted(chosen.items()) if a]
+
+
+def render(lines):
+    """Nothing for an empty list: print('\\n'.join([])) would write a blank line."""
+    return ''.join(line + '\n' for line in lines)
 
 
 def skips(allow, root):
@@ -128,10 +181,6 @@ def skips(allow, root):
     return sorted(names)
 
 
-def render(lines):
-    return '\n'.join(lines) + '\n'  # what print('\n'.join(lines)) did
-
-
 def self_test():
     import json
     import os
@@ -146,7 +195,7 @@ def self_test():
             'crates/a/tests/one.rs': 'mod sub;\nmod support;\nuse support::locks as gate;\nfn t() { gate::wait(); }\n',
             'crates/a/tests/one/sub.rs': '',
             'crates/a/tests/two.rs': 'mod support;\n',
-            'crates/a/tests/support/mod.rs': 'pub mod locks;\nmod cancel;\nmod legacy;\npub use legacy::Fixture;\n',
+            'crates/a/tests/support/mod.rs': 'pub mod locks;\npub mod cancel;\nmod legacy;\npub use legacy::Fixture;\n',
             'crates/a/tests/support/locks.rs': '',
             'crates/a/tests/support/cancel.rs': '',
             'crates/a/tests/support/legacy.rs': '',
@@ -231,9 +280,9 @@ if __name__ == '__main__':
         else:
             meta = json.loads(subprocess.run(['cargo', 'metadata', '--no-deps', '--format-version', '1', '--locked'],
                                              check=True, capture_output=True, text=True).stdout)
-        print('\n'.join(targets(sys.stdin.read().split('\n'), meta, meta['workspace_root'])))
+        sys.stdout.write(render(targets(sys.stdin.read().split('\n'), meta, meta['workspace_root'])))
     elif sys.argv[1:] == ['skips']:
         root = os.environ.get('ROOT', os.path.dirname(here))
-        print('\n'.join(skips(os.path.join(here, 'test-timing-allow.txt'), root)))
+        sys.stdout.write(render(skips(os.path.join(here, 'test-timing-allow.txt'), root)))
     else:
         sys.exit(__doc__)
