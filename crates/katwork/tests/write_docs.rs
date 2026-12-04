@@ -2717,7 +2717,7 @@ fn the_docx_rs_guard_refuses_lint_waivers_and_non_rust_includes() {
             "#[path = \"../tests/support/cancel.rs\"] mod cancel;",
             false,
         ),
-        ("include!(\"gen.rs\");", false),
+        ("include!(\"docs/write_docx.rs\");", false),
         ("#[allow(clippy::disallowed_types)]", false),
     ] {
         assert_eq!(fixture_source_violation(code).is_some(), caught, "{code}");
@@ -2864,7 +2864,10 @@ fn the_docx_rs_guard_resolves_every_include() {
         assert!(fixture_source_violation(code).is_some(), "{code}");
     }
     // A `.rs` target must land inside a scanned folder.
-    let root = Path::new("/repo");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
     let lib = root.join("crates/katwork/src/lib.rs");
     for (target, inside) in [
         ("../../../docs/zzr.rs", false),
@@ -3067,15 +3070,23 @@ fn the_docx_rs_guard_refuses_include_imports() {
 #[test]
 fn the_docx_rs_guard_refuses_raw_path() {
     for code in [
-        r#"#[r#path = "zzg/b.txt"] pub mod zzb;"#,
-        r#"#[r#cfg_attr(all(), r#path = "zzg/b.txt")] pub mod zzb;"#,
+        r#"#[r#path = "docs/write_docx.rs"] pub mod zzb;"#,
+        r#"#[r#cfg_attr(all(), r#path = "docs/write_docx.rs")] pub mod zzb;"#,
     ] {
-        assert!(fixture_source_violation(code).is_some(), "{code}");
+        assert!(
+            include_targets(code, false).is_err_and(|why| why.contains("raw")),
+            "{code}"
+        );
     }
 }
 
 #[test]
 fn the_docx_rs_guard_refuses_path_on_inline_modules() {
+    let code = r#"#[path = "docs/write_docx.rs"] mod probe {}"#;
+    assert!(
+        fixture_source_violation(code).is_some_and(|why| why.contains("external module")),
+        "{code}"
+    );
     for code in [
         r#"#[path = "../../x.rs"] mod xx { #[path = "../../docs/zzd.rs"] pub mod m; }"#,
         r#"#[cfg_attr(all(), path = "../../x.rs")] #[cfg(all())] pub(crate) mod xx {}"#,
@@ -3085,7 +3096,133 @@ fn the_docx_rs_guard_refuses_path_on_inline_modules() {
     }
 }
 
+#[test]
+fn the_docx_rs_guard_refuses_paths_inside_inline_modules() {
+    for code in [
+        r#"mod corpus { #[path = "canary.rs"] pub mod m; }"#,
+        r#"mod nested { pub mod corpus { #[cfg_attr(all(), path = "canary.rs")] pub mod m; } }"#,
+    ] {
+        let root = std::path::Path::new("/repo");
+        let build = root.join("fuzz/build.rs");
+        assert!(
+            source_guard_violation(root, &build, code).is_some_and(|why| why.contains("nested")),
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn the_docx_rs_guard_refuses_include_macro_fragments() {
+    for (fragment, name) in [
+        ("ident", "include"),
+        ("ident", "r#include"),
+        ("path", "std::include"),
+    ] {
+        let code = format!(
+            "macro_rules! call {{ ($m:{fragment}, $p:literal) => {{ $m!($p) }} }}
+             call!({name}, \"outside.txt\");"
+        );
+        assert!(include_targets(&code, false).is_err(), "{code}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_docx_rs_guard_resolves_symlinks_before_parent_components() {
+    let dir = TestDir::new();
+    let root = dir.0.canonicalize().unwrap();
+    let src = root.join("crates/a/src");
+    let outside = root.join("docs");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::create_dir_all(outside.join("nested")).unwrap();
+    std::fs::write(src.join("canary.rs"), "").unwrap();
+    std::fs::write(outside.join("canary.rs"), "").unwrap();
+    std::os::unix::fs::symlink(outside.join("nested"), src.join("shared")).unwrap();
+    assert!(
+        source_guard_violation(
+            &root,
+            &src.join("lib.rs"),
+            r#"include!("shared/../canary.rs");"#,
+        )
+        .is_some_and(|why| why.contains("outside the scanned folders"))
+    );
+}
+
+#[test]
+fn the_docx_rs_guard_refuses_lint_groups_that_waive_the_reader_ban() {
+    for (attribute, group) in [
+        ("allow", "clippy::style"),
+        ("allow", "clippy::all"),
+        ("expect", "warnings"),
+    ] {
+        let code = format!("#![{attribute}({group})]");
+        assert!(
+            fixture_source_violation(&code).is_some_and(|why| why.contains(group)),
+            "{code}"
+        );
+    }
+}
+
 fn fixture_source_violation(code: &str) -> Option<String> {
-    let root = std::path::Path::new("/repo");
-    source_guard_violation(root, &root.join("crates/katwork/src/lib.rs"), code)
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    source_guard_violation(&root, &root.join("crates/katwork/src/lib.rs"), code)
+}
+
+#[test]
+fn the_docx_rs_guard_refuses_attribute_macro_fragments() {
+    for code in [
+        r#"macro_rules! module { ($a:meta) => { #[$a] mod probe; } }
+           module!(path = "../../../docs/canary.rs");"#,
+        r#"macro_rules! module { ($n:ident) => { #[$n = "../../../docs/canary.rs"] mod probe; } }
+           module!(path);"#,
+        r#"macro_rules! module { ($a:meta) => { #![$a] } }
+           module!(r#path = "../../../docs/canary.rs");"#,
+    ] {
+        assert!(
+            fixture_source_violation(code).is_some_and(|why| why.contains("attribute fragment")),
+            "{code}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_docx_rs_guard_skips_symlinked_build_output() {
+    let dir = TestDir::new();
+    let fuzz = dir.0.join("fuzz");
+    let build = dir.0.join("build");
+    std::fs::create_dir(&fuzz).unwrap();
+    std::fs::create_dir(&build).unwrap();
+    std::fs::write(build.join("probe.rs"), "").unwrap();
+    std::os::unix::fs::symlink(&build, fuzz.join("target")).unwrap();
+    let mut sources = Vec::new();
+    rust_files(&dir.0, &fuzz, &mut sources);
+    assert!(sources.is_empty());
+}
+
+#[test]
+fn the_docx_rs_guard_checks_applied_waivers() {
+    for (code, caught) in [
+        (
+            r#"const DESCRIPTION: &str = "allow(warnings) and #[allow(clippy::all)]";"#,
+            false,
+        ),
+        (
+            "#[allow(renamed_and_removed_lints, clippy::disallowed_method)] fn probe() {}",
+            true,
+        ),
+        (
+            "#[cfg_attr(all(), expect(clippy::style))] fn probe() {}",
+            true,
+        ),
+        (
+            r#"macro_rules! w { ($l:path) => { #[allow($l)] mod probe {} } } w!(clippy::style);"#,
+            true,
+        ),
+    ] {
+        assert_eq!(fixture_source_violation(code).is_some(), caught, "{code}");
+    }
 }
