@@ -17,8 +17,14 @@ set -u
 
 APPS="wordcraft gridcraft pdfcraft deckcraft designcraft vectorcraft figcraft photocraft lightcraft cadcraft filmcraft effectcraft soundcraft katwork-bridge"
 # The features each fork's KatWork build must leave off: the plan's six gates (plugin-hosts to model-download),
-# the fork gates and excluded codecs, and FilmCraft features that enable network model downloads.
+# the fork gates and FilmCraft features that enable network model downloads.
 GATES="plugin-hosts js collab plugins network model-download font-download self-update scripting heic ssip heif rawnind-model whisper speech-download neural-voices download"
+# Task 14 excludes both the app gate and the shared crates' codec features.
+GATES="$GATES patent-codecs h264 h264enc h264-decode h264-encode hevc hevcenc hevc-decode hevc-encode
+  aac aac-decode aac-encode ac3 ac3-decode ac3-encode eac3 eac3-encode
+  prores dnx dnxhd dnxhr apv apv-decode apv-encode mpeg2 mpeg2v mpeg2-decode mpeg2-encode
+  craft-audio/decode craft-audio/decode-native craft-audio/encode craft-audio/symphonia craft-audio/rayon
+  craft-heif/decode"
 # Apps whose Thai gate test must be pinned (Tasks 18-22 each add theirs).
 REQUIRE_THAI_GATE=""
 # The Task 13 forks with a checked scripts/katwork-profile.tsv. The others use no explicit features.
@@ -35,7 +41,7 @@ check() {
       bad = 0
     }
     function fail(msg) { printf "%s:%d: %s\n", FILENAME, FNR, msg; bad = 1 }
-    function check_features(list, col,   k, m, it, last) {
+    function check_features(list, col,   k, m, it, item, last) {
       if (list == "-") return
       m = split(list, it, ",")
       for (k = 1; k <= m; k++) {
@@ -43,9 +49,10 @@ check() {
         if (it[k] !~ /^([a-z0-9_-]+[?]?\/|dep:)?[a-z0-9_-]+$/) {
           fail(col " has a noncanonical feature token"); continue
         }
-        last = it[k]; sub(/^(dep:|.*\/)/, "", last)
+        item = it[k]; sub(/[?]\//, "/", item)
+        last = item; sub(/^(dep:|.*\/)/, "", last)
         if (last == "default") fail(col " names " it[k] ", which turns gates back on")
-        else if (it[k] in gate) fail(col " names the KatWork gate " it[k])
+        else if (item in gate) fail(col " names the KatWork gate " it[k])
         else if (last in gate) fail(col " turns the KatWork gate " last " on through " it[k])
       }
     }
@@ -184,6 +191,25 @@ self_test() {
   case_ 1 "features naming heif" "$(feat heif)"
   case_ 1 "features naming rawnind-model" "$(feat rawnind-model)"
   case_ 1 "features naming ssip" "$(feat ssip)"
+  # Name the excluded features independently of GATES so a missing gate fails a row.
+  case_ 0 "a feature that only starts like patent-codecs" "$(feat patent-codecs-extra)"
+  case_ 0 "the reduced shared audio profile" "$(feat 'craft-audio?/symphonia-core,craft-audio/lossless-encode')"
+  case_ 0 "the shared HEIF metadata reader" "$(web_feat craft-heif/metadata)"
+  case_ 0 "a video decoder and a still-image encoder" "$(web_feat 'craft-video/vp9-decode,craft-jpeg/encode')"
+  for feature in patent-codecs soundcraft-engine/patent-codecs soundcraft-engine?/patent-codecs \
+    h264 h264enc h264-decode h264-encode hevc hevcenc hevc-decode hevc-encode heic heif \
+    aac aac-decode aac-encode ac3 ac3-decode ac3-encode eac3 eac3-encode \
+    prores dnx dnxhd dnxhr apv apv-decode apv-encode mpeg2 mpeg2v mpeg2-decode mpeg2-encode \
+    craft-audio/decode craft-audio?/decode craft-audio/decode-native craft-audio?/decode-native \
+    craft-audio/encode craft-audio?/encode craft-audio/symphonia craft-audio?/symphonia \
+    craft-audio/rayon craft-audio?/rayon craft-heif/decode craft-heif?/decode; do
+    case_ 1 "features naming $feature among other features" "$(feat "denoise,$feature,mcp")"
+    case_ 1 "web_features naming $feature among other features" "$(web_feat "denoise,$feature,mcp")"
+  done
+  for feature in whisper speech-download neural-voices download; do
+    case_ 1 "features naming $feature among other features" "$(feat "denoise,$feature,mcp")"
+    case_ 1 "web_features naming $feature among other features" "$(web_feat "denoise,$feature,mcp")"
+  done
   case_ 1 "features naming default" "$(feat default)"
   case_ 1 "web_features naming default" "$(echo "$ok" | sed 's|apps/soundcraft-web - -|apps/soundcraft-web default -|')"
   case_ 1 "a dependency's default" "$(feat soundcraft-engine/default)"
