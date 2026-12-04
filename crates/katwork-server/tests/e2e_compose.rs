@@ -31,6 +31,9 @@ struct Stack {
     password: String,
     image: String,
     https: bool,
+    /// First three octets of the edge subnet: unique per stack, so parallel stacks on one Docker
+    /// host never ask for the same fixed pool.
+    edge: String,
     demo: bool,
     endpoint: String,
     client: reqwest::Client,
@@ -40,7 +43,13 @@ struct Stack {
 impl Stack {
     fn new(https: bool) -> Self {
         let prefix = std::env::var("COMPOSE_PROJECT_NAME").unwrap_or_else(|_| "smoke".into());
-        let project = format!("{prefix}-{}", Uuid::now_v7());
+        let id = Uuid::now_v7();
+        let project = format!("{prefix}-{id}");
+        // 10.200-255.x.0/29, from the random tail of the id: outside Docker's default pools
+        // (172.17-31 and 192.168), where a fixed 172.31.250.0/29 can overlap a network the
+        // daemon already made for another job.
+        let tail = id.as_bytes();
+        let edge = format!("10.{}.{}", 200 + tail[14] % 56, tail[15]);
         let dir = std::env::temp_dir().join(&project);
         fs::create_dir(&dir).unwrap();
         #[cfg(unix)]
@@ -74,6 +83,7 @@ impl Stack {
             password: Uuid::now_v7().to_string(),
             image: std::env::var("KATWORK_IMAGE").unwrap_or_else(|_| "katwork-smoke:local".into()),
             https,
+            edge,
             demo: false,
             endpoint: String::new(),
             client: reqwest::Client::new(),
@@ -91,6 +101,7 @@ impl Stack {
             .env("KATWORK_DEMO_PASSWORD", &self.password)
             .env("KATWORK_PUBLIC_URL", "http://localhost:3000")
             .env("KATWORK_HTTPS_HOST", "localhost")
+            .env("KATWORK_EDGE_PREFIX", &self.edge)
             .env(
                 "KATWORK_ALLOW_DEMO_ON_HTTPS",
                 if self.https { "1" } else { "" },
