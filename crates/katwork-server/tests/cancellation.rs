@@ -2,6 +2,8 @@
     clippy::disallowed_methods,
     reason = "Test fixtures drain SQL; cancellation probes deliberately drop futures"
 )]
+#[path = "support/auth_clock.rs"]
+mod auth_clock;
 #[path = "../../katwork/tests/support/cancel.rs"]
 mod cancel;
 #[allow(dead_code, reason = "Shared HTTP fixture helpers")]
@@ -84,7 +86,7 @@ async fn cancelled_auth_transaction_closes_connection(pool: PgPool) {
         .await
         .unwrap();
     {
-        let _clock = support::auth_clock::pause_during_io();
+        let _clock = auth_clock::pause_during_io();
         drop_waiting(&pool, pid, login(&app, &password)).await;
     }
     blocker.rollback().await.unwrap();

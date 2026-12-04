@@ -2,6 +2,8 @@
     clippy::disallowed_methods,
     reason = "Test fixtures drain SQL; cancellation probes deliberately drop futures"
 )]
+#[path = "support/auth_clock.rs"]
+mod auth_clock;
 #[allow(dead_code)]
 #[path = "support/mod.rs"]
 mod support;
@@ -447,7 +449,7 @@ async fn database_errors_never_lock_out_login(pool: PgPool) {
     }
     tokio::time::resume();
     drop(held);
-    let _clock = support::auth_clock::pause_during_io();
+    let _clock = auth_clock::pause_during_io();
     assert_eq!(support::login(&app, &password).await.status(), 200);
     single.close().await;
 }

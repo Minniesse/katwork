@@ -1,4 +1,3 @@
-pub mod auth_clock;
 pub mod cancel_sql;
 pub mod locks;
 

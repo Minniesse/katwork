@@ -1,3 +1,5 @@
+#[path = "support/auth_clock.rs"]
+mod auth_clock;
 #[allow(dead_code)]
 #[path = "support/mod.rs"]
 mod support;
@@ -482,7 +484,7 @@ fn seed_demo_requires_demo_mode_before_connecting() {
 }
 
 async fn demo_login(app: &axum::Router, password: &str) -> axum::response::Response {
-    let _clock = support::auth_clock::pause_during_io();
+    let _clock = auth_clock::pause_during_io();
     support::request(
         app,
         "POST",
