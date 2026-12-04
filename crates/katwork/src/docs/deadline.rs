@@ -92,10 +92,3 @@ pub fn expire_after_checks(n: u32) {
         }
     });
 }
-
-/// The checks the current scope has made so far (0 outside one), so a test can bound a read's
-/// work in steps, which a loaded host does not stretch the way it stretches seconds.
-#[doc(hidden)]
-pub fn checks_made() -> u32 {
-    SCOPE.with_borrow(|scope| scope.as_ref().map_or(0, |scope| scope.checks))
-}

@@ -3860,6 +3860,9 @@ fn pdf_saved_state_depth_is_capped() {
 
 /// The CPU time this thread has used (Linux `schedstat`, in nanoseconds), which a loaded host does
 /// not stretch the way it stretches wall time. `None` where the file is missing.
+// shortcut: without /proc/thread-self/schedstat (macOS, some sandboxes) the callers fall back to
+// the 5 s wall-clock bound, which a loaded host can exceed; upgrade when a developer platform
+// without it needs the default suite.
 fn thread_cpu() -> Option<std::time::Duration> {
     let text = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
     let nanos: u64 = text.split_whitespace().next()?.parse().ok()?;
@@ -3900,9 +3903,15 @@ fn comment_chain_scan(bound: std::time::Duration, wall: bool) {
         }
         let _ = done.send(rows);
     });
-    let rows = results
-        .recv_timeout(HANG_GUARD)
-        .unwrap_or_else(|_| panic!("the scan did not return within {HANG_GUARD:?}"));
+    let rows = match results.recv_timeout(HANG_GUARD) {
+        Ok(rows) => rows,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            panic!("the scan did not return within {HANG_GUARD:?}")
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            panic!("the scan thread panicked before it reported")
+        }
+    };
     for (unit, refused, took) in rows {
         assert!(refused, "{unit:?}");
         assert!(took < bound, "{unit:?}: {took:?}");

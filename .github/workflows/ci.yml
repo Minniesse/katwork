@@ -8,13 +8,6 @@ on:
 permissions:
   contents: read
 
-# A run is never cancelled (each cancel sends a failure email): a new push to a pull request
-# queues behind the running one. GitHub keeps one pending run per group, so a push made while
-# another is already waiting replaces that waiting run.
-concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: false
-
 env:
   RUSTUP_TOOLCHAIN: 1.97.1
   CARGO_INCREMENTAL: 0
@@ -175,7 +168,9 @@ jobs:
           while read -r package args; do
             cargo test --locked --no-run -p "$package" $args
           done < "$RUNNER_TEMP/plan"
-      # Dry run: list the tests the skip list leaves, and fail if a skipped name is still listed.
+      # Dry run: list the tests the skip list leaves. Fails if a listing is empty (a failed
+      # listing must not pass), if a skipped name is still listed, or if a skipped name matches
+      # more than one test (libtest skips by substring, so it would also drop a new test).
       - if: steps.crates.outputs.packages != ''
         name: Check the skip list is applied
         env:
@@ -187,9 +182,11 @@ jobs:
           while read -r package args; do
             cargo test --locked -p "$package" $args -- --list "${skip[@]}" 2>/dev/null | grep ': test$' > "$RUNNER_TEMP/listed" || true
             cargo test --locked -p "$package" $args -- --list 2>/dev/null | grep ': test$' > "$RUNNER_TEMP/all" || true
+            [[ -s "$RUNNER_TEMP/all" && -s "$RUNNER_TEMP/listed" ]] || { echo "$package: empty test listing" >&2; exit 1; }
             echo "$package: $(wc -l < "$RUNNER_TEMP/listed") tests run, $(( $(wc -l < "$RUNNER_TEMP/all") - $(wc -l < "$RUNNER_TEMP/listed") )) skipped"
             while read -r name; do
-              if grep -q "$name" "$RUNNER_TEMP/listed"; then echo "still listed: $name" >&2; exit 1; fi
+              if grep -q -- "$name" "$RUNNER_TEMP/listed"; then echo "still listed: $name" >&2; exit 1; fi
+              if [[ $(grep -c -- "$name" "$RUNNER_TEMP/all") -gt 1 ]]; then echo "skip name matches several tests: $name" >&2; exit 1; fi
             done < "$RUNNER_TEMP/skips"
           done < "$RUNNER_TEMP/plan"
       - if: steps.crates.outputs.packages != ''
@@ -198,6 +195,7 @@ jobs:
           DATABASE_URL: ${{ steps.postgres.outputs.database_url }}
           RUST_TEST_THREADS: 16
         run: |
+          set -uo pipefail
           skip=()
           while read -r name; do skip+=(--skip "$name"); done < "$RUNNER_TEMP/skips"
           burners=()

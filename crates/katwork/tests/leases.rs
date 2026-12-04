@@ -825,8 +825,8 @@ async fn simultaneous_claims_for_one_kat_dispatch_once(pool: PgPool) {
         .fetch_one(&mut *gate)
         .await
         .unwrap();
-    // The outer bound only stops a hang: above the 90 s lock timeout, so a lock that is never
-    // released fails as a lock timeout first.
+    // The outer bound only stops a hang. It is above the 90 s lock timeout, but below it the
+    // lock helper's own 60 s deadline panics first if its gate never sees a waiter.
     let barrier = Barrier::new(2);
     let (a, b, ()) = timeout(Duration::from_secs(120), async {
         tokio::join!(

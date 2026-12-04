@@ -54,7 +54,8 @@ fn reads_count_their_own_bytes() {
 }
 
 /// The wall-clock deadline of every read here: a real hang guard, far above what a loaded host
-/// needs. A read that never returns fails with `Timeout` after this long, with its test name.
+/// needs. A read that keeps calling `deadline::check` fails with `Timeout` after this long, with
+/// its test name; a read that stops calling it trips neither this nor `CHECK_BOUND`.
 const HANG_GUARD: Duration = Duration::from_secs(600);
 
 /// The work a read may do, in `deadline::check` calls (every loop that can grow makes one), the

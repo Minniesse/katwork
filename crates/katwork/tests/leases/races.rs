@@ -141,7 +141,8 @@ async fn complete_rechecks_expiry_after_thread_lock_wait(pool: PgPool) {
     let run = start_run(&core, &c).await;
     // The job row is complete's first lock and the thread row its last. Holding the job
     // row stops complete before its first lease check, so the lease can be set to expire
-    // 5 s from now and complete checks it within moments of the release, whatever the load.
+    // 5 s from now and complete checks it within moments of the release. A host that stalls
+    // complete for over 5 s there still ends it with LeaseLost at the first check.
     let mut job_gate = pool.begin().await.unwrap();
     let job_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
         .fetch_one(&mut *job_gate)
