@@ -104,6 +104,14 @@ fn pdf_lines_have_pages_and_user_space_rects() {
     let extracted = read(&doc.build());
     assert_eq!(extracted.extractor, docs::ExtractorId::PDF);
     assert_eq!(docs::PDF, docs::ExtractorId::PDF);
+    // The golden files and every stored span name version 2: a slip back to 1 must fail here.
+    assert_eq!(
+        (
+            extracted.extractor.name.as_ref(),
+            extracted.extractor.version
+        ),
+        ("pdf-text", 2)
+    );
     assert_eq!(
         visible(&extracted),
         vec![

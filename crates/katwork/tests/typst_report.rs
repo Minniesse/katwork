@@ -621,11 +621,41 @@ fn render_stops_soon_after_its_deadline() {
     );
 }
 
+#[test]
+fn the_compile_itself_checks_the_deadline() {
+    // `render_pdf_report` checks the deadline again after the compile, so a render that stops
+    // early cannot tell whether the font hook inside the compile did it. Compile directly.
+    let ids: Vec<CitationId> = (0..2).map(|_| CitationId::new()).collect();
+    let rows: Vec<CitationRow> = ids.iter().map(|id| row(*id, "s")).collect();
+    let inlines: Vec<Value> = (0..300)
+        .map(|i| claim(&format!("fact {i}"), "fact", &ids))
+        .collect();
+    let c = content(json!([para(inlines)]));
+    let world = ReportWorld::new(report_data(&c, &rows).unwrap());
+    let unwound = deadline::scope(far(), None, u64::MAX, || {
+        deadline::expire_after_checks(0);
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            typst::compile::<typst_layout::PagedDocument>(&world)
+                .output
+                .is_ok()
+        }))
+        .is_err()
+    });
+    assert!(unwound, "the compile made no deadline check");
+    assert_eq!(world.failed(), Some(DocError::Timeout));
+}
+
+#[test]
+fn the_pdf_extractor_is_version_two() {
+    assert_eq!(docs::ExtractorId::PDF, files::pdf_extractor());
+    assert_eq!(docs::ExtractorId::PDF.version, 2);
+}
+
 // ---- Characters, long runs, tables ----
 
 #[test]
 fn characters_without_a_glyph_are_refused_with_a_code() {
-    for c in ['٤', '４', '①', '𝟎', '中', '😀', '₿', '\u{2011}'] {
+    for c in ['٤', '４', '①', '𝟎', '中', '😀', '₿', '\u{2011}', '\u{00AD}'] {
         let want = format!("unsupported_character U+{:04X}", c as u32);
         let text = format!("a{c}b");
         let id = CitationId::new();
@@ -766,6 +796,40 @@ fn wide_tables_shrink_then_split_into_column_groups() {
         let all = key(&lines_of(&extracted).join(" "));
         assert_eq!(all.matches("1,250.0").count(), 6 * width, "width {width}");
     }
+}
+
+#[test]
+fn a_figure_in_a_table_cell_is_never_broken_across_lines() {
+    for (width, figure) in [(9usize, "-12,345,678.90"), (6, "1,234,567,890.12")] {
+        for column in [0, width - 1] {
+            let cells = |at: Option<usize>| -> Vec<Value> {
+                (0..width)
+                    .map(|i| json!([if Some(i) == at { figure } else { "x" }]))
+                    .collect()
+            };
+            let c = content(json!([{
+                "type": "table",
+                "header": [],
+                "rows": [cells(None), cells(Some(column))],
+            }]));
+            let extracted = pdf_text(&render(&c, &[]).bytes);
+            assert!(
+                lines_of(&extracted).iter().any(|l| l.contains(figure)),
+                "{width} columns, column {column}: {:?}",
+                lines_of(&extracted)
+            );
+        }
+    }
+}
+
+#[test]
+fn figures_that_cannot_fit_their_cells_refuse_the_report() {
+    let row = |n: usize| -> Vec<Value> { (0..n).map(|_| json!(["-12,345,678.90"])).collect() };
+    let c = content(json!([{"type": "table", "header": [], "rows": [row(9)]}]));
+    assert_eq!(
+        render_pdf_report(&c, &[], &DocLimits::default()).unwrap_err(),
+        DocError::TooComplex("overflow")
+    );
 }
 
 #[test]
