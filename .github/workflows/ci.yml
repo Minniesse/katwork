@@ -113,7 +113,8 @@ jobs:
       # tests/support or manifest selects every target of its crate; a root manifest or lock
       # selects all). One line per package: `<package> <cargo target args>`. The diff runs under
       # set -e, so a bad base fails the step instead of selecting nothing. The tests listed as
-      # KNOWN DEBT in scripts/test-timing-allow.txt are skipped here only; the test job runs them.
+      # KNOWN DEBT in scripts/test-timing-allow.txt are skipped here only, by exact full test path
+      # (the step after the build derives the paths from the run's listing); the test job runs them.
       - name: Find the changed test targets
         id: crates
         env:
@@ -123,9 +124,7 @@ jobs:
           python3 -I scripts/ci-load-plan.py --self-test
           git diff --no-renames --name-only "$BASE"...HEAD > "$RUNNER_TEMP/changed-paths"
           python3 -I scripts/ci-load-plan.py targets < "$RUNNER_TEMP/changed-paths" > "$RUNNER_TEMP/plan"
-          python3 -I scripts/ci-load-plan.py skips > "$RUNNER_TEMP/skips"
           echo "Targets to run:"; cat "$RUNNER_TEMP/plan"
-          echo "Skipped as known debt ($(wc -l < "$RUNNER_TEMP/skips") tests):"; cat "$RUNNER_TEMP/skips"
           echo "packages=$(cut -d' ' -f1 "$RUNNER_TEMP/plan" | tr '\n' ' ')" >> "$GITHUB_OUTPUT"
       - if: steps.crates.outputs.packages != ''
         name: Start the test database
@@ -168,26 +167,35 @@ jobs:
           while read -r package args; do
             cargo test --locked --no-run -p "$package" $args
           done < "$RUNNER_TEMP/plan"
-      # Dry run: list the tests the skip list leaves. Fails if a listing is empty (a failed
-      # listing must not pass), if a skipped name is still listed, or if a skipped name matches
-      # more than one test (libtest skips by substring, so it would also drop a new test).
+      # Per package: derive the exact full paths of the skipped tests from the run's listing,
+      # then list again with `--skip <path> --exact`. Fails if a listing is empty (a failed
+      # listing must not pass) or if the tests the skip list removes are not exactly those
+      # paths, so a debt name can never drop a longer-named or foreign test.
       - if: steps.crates.outputs.packages != ''
         name: Check the skip list is applied
         env:
           DATABASE_URL: ${{ steps.postgres.outputs.database_url }}
         run: |
           set -euo pipefail
-          skip=()
-          while read -r name; do skip+=(--skip "$name"); done < "$RUNNER_TEMP/skips"
+          export LC_ALL=C
           while read -r package args; do
-            cargo test --locked -p "$package" $args -- --list "${skip[@]}" 2>/dev/null | grep ': test$' > "$RUNNER_TEMP/listed" || true
-            cargo test --locked -p "$package" $args -- --list 2>/dev/null | grep ': test$' > "$RUNNER_TEMP/all" || true
-            [[ -s "$RUNNER_TEMP/all" && -s "$RUNNER_TEMP/listed" ]] || { echo "$package: empty test listing" >&2; exit 1; }
-            echo "$package: $(wc -l < "$RUNNER_TEMP/listed") tests run, $(( $(wc -l < "$RUNNER_TEMP/all") - $(wc -l < "$RUNNER_TEMP/listed") )) skipped"
-            while read -r name; do
-              if grep -q -- "$name" "$RUNNER_TEMP/listed"; then echo "still listed: $name" >&2; exit 1; fi
-              if [[ $(grep -c -- "$name" "$RUNNER_TEMP/all") -gt 1 ]]; then echo "skip name matches several tests: $name" >&2; exit 1; fi
-            done < "$RUNNER_TEMP/skips"
+            cargo test --locked -p "$package" $args -- --list 2>/dev/null | grep ': test$' | sort > "$RUNNER_TEMP/all" || true
+            [[ -s "$RUNNER_TEMP/all" ]] || { echo "$package: empty test listing" >&2; exit 1; }
+            python3 -I scripts/ci-load-plan.py skips "$RUNNER_TEMP/all" > "$RUNNER_TEMP/skip-$package"
+            skip=()
+            while read -r path; do skip+=(--skip "$path"); done < "$RUNNER_TEMP/skip-$package"
+            cargo test --locked -p "$package" $args -- --list --exact "${skip[@]}" 2>/dev/null | grep ': test$' | sort > "$RUNNER_TEMP/listed" || true
+            [[ -s "$RUNNER_TEMP/listed" ]] || { echo "$package: nothing left to run" >&2; exit 1; }
+            comm -23 "$RUNNER_TEMP/all" "$RUNNER_TEMP/listed" > "$RUNNER_TEMP/removed"
+            sed 's/$/: test/' "$RUNNER_TEMP/skip-$package" | sort > "$RUNNER_TEMP/expected"
+            [[ -s "$RUNNER_TEMP/skip-$package" ]] || : > "$RUNNER_TEMP/expected"
+            if ! cmp -s "$RUNNER_TEMP/removed" "$RUNNER_TEMP/expected"; then
+              echo "$package: the skip list removed other tests than the known debt:" >&2
+              diff "$RUNNER_TEMP/expected" "$RUNNER_TEMP/removed" >&2 || true
+              exit 1
+            fi
+            echo "$package: $(wc -l < "$RUNNER_TEMP/listed") tests run, $(wc -l < "$RUNNER_TEMP/removed") skipped as known debt:"
+            cat "$RUNNER_TEMP/skip-$package"
           done < "$RUNNER_TEMP/plan"
       - if: steps.crates.outputs.packages != ''
         name: Run them on 2 CPUs
@@ -196,8 +204,6 @@ jobs:
           RUST_TEST_THREADS: 16
         run: |
           set -uo pipefail
-          skip=()
-          while read -r name; do skip+=(--skip "$name"); done < "$RUNNER_TEMP/skips"
           burners=()
           for _ in 1 2 3 4; do
             taskset -c 0,1 sh -c 'while :; do :; done' &
@@ -206,7 +212,9 @@ jobs:
           trap 'kill "${burners[@]}"' EXIT
           status=0
           while read -r package args; do
-            taskset -c 0,1 cargo test --locked --no-fail-fast -p "$package" $args -- "${skip[@]}" || status=1
+            skip=()
+            while read -r path; do skip+=(--skip "$path"); done < "$RUNNER_TEMP/skip-$package"
+            taskset -c 0,1 cargo test --locked --no-fail-fast -p "$package" $args -- --exact "${skip[@]}" || status=1
           done < "$RUNNER_TEMP/plan"
           exit $status
       - name: Clean up Docker test resources

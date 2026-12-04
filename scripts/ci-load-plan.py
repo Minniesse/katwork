@@ -2,12 +2,13 @@
 """Plan for the test-under-load job.
 
   git diff --name-only BASE...HEAD | ci-load-plan.py targets   one line per package: `<package> <cargo target args>`
-  ci-load-plan.py skips                                        test names to pass as `--skip`
+  ci-load-plan.py skips LISTING                                full test paths to pass as `--skip P --exact`; LISTING is
+                                                               the `cargo test -- --list` output of the run
   ci-load-plan.py --self-test
 
 targets: only the test targets whose source files the paths change run, not the whole crate.
 skips: the KNOWN DEBT tests of scripts/test-timing-allow.txt (the normal test job still runs
-them). libtest matches a skip by substring, so a name must stay specific.
+them). With `--exact` libtest matches whole paths, so a debt name cannot skip a longer name.
 Environment: METADATA_FILE replaces `cargo metadata`; ROOT replaces the repository root.
 """
 import json
@@ -159,7 +160,9 @@ def render(lines):
 
 
 def skips(allow, root, listing=None):
-    """Test function names of the KNOWN DEBT entries, for `--skip`; helpers are not skipped."""
+    """The KNOWN DEBT tests for `--skip ... --exact`; helpers are not skipped. With a libtest
+    listing (names without the `: test` suffix) the result is full test paths from it, so a debt
+    name never matches a longer name or a test of another module; without one, bare names."""
     names = set()
     for raw in open(allow, errors='replace').read().split('\n'):
         if not raw.strip() or raw.startswith('#') or '\t' not in raw:
@@ -175,7 +178,14 @@ def skips(allow, root, listing=None):
         m = re.search(r'((?:[ \t]*#\[[^\]]*\][ \t]*\n)+)[ \t]*(?:pub(?:\([^)]*\))? +)?(?:async +)?fn +'
                       + re.escape(name) + r'\b', open(file, errors='replace').read())
         if m and re.search(r'#\[[\w:]*test\b', m.group(1)):
-            names.add(name)
+            if listing is None:
+                names.add(name)
+                continue
+            # the exact libtest paths: last segment is the name; the modules above it come from
+            # the file's path (a file stem or directory) or are an inline `tests` module
+            known = set(re.split(r'[/.]', path)) | {'tests'}
+            names |= {full for full in listing
+                      if full.rsplit('::', 1)[-1] == name and set(full.split('::')[:-1]) <= known}
         else:
             print(f'not skipped (not a test fn): {path}::{name}', file=sys.stderr)
     return sorted(names)
@@ -283,8 +293,9 @@ if __name__ == '__main__':
             meta = json.loads(subprocess.run(['cargo', 'metadata', '--no-deps', '--format-version', '1', '--locked'],
                                              check=True, capture_output=True, text=True).stdout)
         sys.stdout.write(render(targets(sys.stdin.read().split('\n'), meta, meta['workspace_root'])))
-    elif sys.argv[1:] == ['skips']:
+    elif sys.argv[1:2] == ['skips'] and len(sys.argv) == 3:
         root = os.environ.get('ROOT', os.path.dirname(here))
-        sys.stdout.write(render(skips(os.path.join(here, 'test-timing-allow.txt'), root)))
+        names = [line.removesuffix(': test') for line in open(sys.argv[2]).read().split('\n') if line.endswith(': test')]
+        sys.stdout.write(render(skips(os.path.join(here, 'test-timing-allow.txt'), root, names)))
     else:
         sys.exit(__doc__)
