@@ -158,3 +158,8 @@ crates/katwork/tests/support/connect.rs::connection_failure_fallback_timeout_kee
 crates/katwork/tests/support/locks.rs::-:Duration::from_millis(20)	short Duration used as a configured value or poll interval; review if it flakes
 crates/katwork/tests/write_docs.rs::waiting:Duration::from_millis(20)	short pause between polls or to yield, not a deadline an assertion depends on
 crates/katwork/tests/write_docs.rs::cancel_during_render_writes_no_version:Duration::from_millis(5)	short pause between polls or to yield, not a deadline an assertion depends on
+crates/katwork-server/tests/auth.rs::login_with_correct_password_sets_cookie:+ interval '1 second'	stored-vs-computed tolerance on a database timestamp, not a wait or deadline
+crates/katwork/tests/agent/rereview.rs::emit:+interval '1 second'	KNOWN DEBT: lease or deadline set 2 s or less ahead in SQL; fails when the test is delayed past it
+crates/katwork/tests/agent/rereview.rs::expired_lease_during_kat_lock_must_not_authorize_write:+interval '1 second'	KNOWN DEBT: lease or deadline set 2 s or less ahead in SQL; fails when the test is delayed past it
+crates/katwork/tests/leases/races.rs::heartbeat_cannot_revive_lease_that_expires_during_policy_read:+interval '1 second'	KNOWN DEBT: lease or deadline set 2 s or less ahead in SQL; fails when the test is delayed past it
+crates/katwork/tests/schema.rs::fence_rejects_expiry_during_lock_wait:+ interval '1 second'	KNOWN DEBT: lease or deadline set 2 s or less ahead in SQL; fails when the test is delayed past it

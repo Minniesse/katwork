@@ -10,6 +10,8 @@
 #     `let` holding a literal is resolved; a function parameter or a field is not);
 #   - an elapsed() compared with a bound: directly, after .as_*(), across lines, inside an
 #     assert macro, or through a name bound from elapsed() and compared later.
+#   - a SQL `+ interval '<n> seconds'` (or milliseconds) of 2 s or less: a lease or deadline set that
+#     close fails when the test is delayed past it before it reaches the check.
 # Operands of advance( are skipped: they move a paused virtual clock and wait for nothing.
 #
 # Test code is every file under a tests/ directory of crates/, and every item gated by
@@ -42,6 +44,7 @@ CUTOFF = 2.0
 DUR = re.compile(r'\bDuration::(from_millis|from_secs_f32|from_secs_f64|from_secs|from_micros'
                  r'|from_nanos|new)\s*\(')
 ZERO = re.compile(r'\bDuration::ZERO\b')
+AHEAD = re.compile(r"\+\s*interval\s*'\s*(\d+(?:\.\d+)?)\s*(milliseconds?|ms|seconds?|secs?|s)\s*'", re.I)
 ADVANCE = re.compile(r'\badvance(?:_by)?\s*\(')
 CMP = r'(?:<=|>=|==|!=|<|>)'
 E_DIRECT = re.compile(r'\belapsed\(\)(?:\s*\.\s*(?:as_\w+|subsec_\w+)\(\s*\))?\s*' + CMP + r'(?![>=])')
@@ -257,6 +260,11 @@ def hits_in(rel, raw):
     for m in ZERO.finditer(code):
         if not skipped(m.start()):
             found.append((m.start(), 'duration', 'Duration::ZERO', (m.start(), m.end())))
+    for m in AHEAD.finditer(raw):
+        value = float(m.group(1)) * (1e-3 if m.group(2).lower().startswith('m') else 1.0)
+        line_start = raw.rfind('\n', 0, m.start()) + 1
+        if value <= CUTOFF and '//' not in raw[line_start:m.start()] and not skipped(m.start()):
+            found.append((m.start(), 'interval', collapse(m.group(0)), (m.start(), m.end())))
     elapsed = []
     for m in E_DIRECT.finditer(code):
         elapsed.append(m.start())
@@ -362,6 +370,8 @@ def reason(h):
                 r'elapsed\(\)(?:\s*\.\s*\w+\(\s*\))?\s*(>=|>)|(<=|<)\s*\S*elapsed\(\)', text):
             return 'lower bound on elapsed time; a busy host only lengthens it'
         return 'KNOWN DEBT: upper bound or loop bound on elapsed time; fails on a busy host'
+    if kind == 'interval':
+        return 'KNOWN DEBT: lease or deadline set 2 s or less ahead in SQL; fails when the test is delayed past it'
     if not re.search(r'Duration::(?:from_\w+|new)\(\s*\d', text) and 'ZERO' not in text:
         return 'KNOWN DEBT: duration from a name or expression that is not a literal; value unchecked'
     name = call.split('::')[-1]
