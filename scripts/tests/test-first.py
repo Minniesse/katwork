@@ -161,7 +161,7 @@ class TestFirst(unittest.TestCase):
         self.git("switch", "-q", "side")
         self.write("tests/it.rs", "#[test]\nfn base() {}\n#[test]\nfn pr_t() {}\n")
         self.write(SOURCE, "pub fn value() -> u8 { 6 }\n")
-        self.commit("PR adds a test and edits the code")
+        self.commit("PR adds a test and edits the code\n\ntest-first: n/a (Fixture: a conflict needs both edits.)")
         self.conflict("main")
         self.write("tests/it.rs", "#[test]\nfn base() {}\n#[test]\nfn main_t() {}\n"
                    "#[test]\nfn pr_t() {}\n")
@@ -230,6 +230,15 @@ class TestFirst(unittest.TestCase):
         self.write("Cargo.lock", '[[package]]\nname = "serde"\nversion = "1.0.9"\n')
         self.write(TEST_PATH, TEST)
         mixed = self.commit("Add a test and bump the lock")
+        self.expect(1, violation=mixed, path="Cargo.lock", base=base)
+
+    def test_lock_package_added_without_a_manifest_change_is_code(self):
+        lock = '[[package]]\nname = "serde"\nversion = "1.0.1"\n'
+        self.write("Cargo.lock", lock)
+        base = self.commit("Add lock")
+        self.write("Cargo.lock", lock + '[[package]]\nname = "extra"\nversion = "1.0.0"\n')
+        self.write(TEST_PATH, TEST)
+        mixed = self.commit("Add a test and a locked package")
         self.expect(1, violation=mixed, path="Cargo.lock", base=base)
 
     def test_comment_in_a_script_is_not_code(self):
