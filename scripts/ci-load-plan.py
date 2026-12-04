@@ -158,7 +158,7 @@ def render(lines):
     return ''.join(line + '\n' for line in lines)
 
 
-def skips(allow, root):
+def skips(allow, root, listing=None):
     """Test function names of the KNOWN DEBT entries, for `--skip`; helpers are not skipped."""
     names = set()
     for raw in open(allow, errors='replace').read().split('\n'):
@@ -259,9 +259,11 @@ def self_test():
             'tests_file.rs::fine:Duration::from_secs(1)\tshort pause between polls\n'
             'tests_file.rs::slow_one:load-only\tKNOWN DEBT (load only): y\n'
             'tests_file.rs::-:Duration::from_secs(1)\tKNOWN DEBT: top level\n')
-        got = skips(str(allow), str(root))
-        if got != ['slow_one', 'slow_two']:
-            failed.append(f'skips: got {got}')
+        # the libtest listing of the run: exact full paths, never a longer or foreign name
+        listing = ['slow_one', 'slow_one_after_retry', 'sub::slow_one', 'tests::slow_two', 'other::tests::slow_two']
+        got = skips(str(allow), str(root), listing)
+        if got != ['slow_one', 'tests::slow_two']:
+            failed.append(f'skips: got {got}, wanted exact paths')
     if failed:
         print('ci-load-plan self-test FAILED:', file=sys.stderr)
         for f in failed:
