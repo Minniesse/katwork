@@ -5,5 +5,5 @@
 - **Any other change**: work on a branch in a worktree of your own and open a PR; the two reviews above cover it and the coordinator merges it on the merge gate.
 - **Tests that touch Postgres**: `scripts/test-db.sh start` gives this worktree a private cluster and prints its `DATABASE_URL`; `stop` deletes it.
 - **Tool trouble** (cargo not found, a hook or sandbox blocked a command): `docs/agents/environment.md`.
-- **Issues and labels**: GitHub Issues via `gh`; see `docs/agents/issue-tracker.md` and `docs/agents/triage-labels.md`.
+- **Issues, PRs and the Project**: GitHub Issues and PRs via `gh`, each open issue an item of the GitHub Project "KatWork"; see `docs/agents/issue-tracker.md` and `docs/agents/triage-labels.md`.
 - **Domain language**: `GLOSSARY.md` and `docs/adr/`; see `docs/agents/domain.md`.

@@ -1,5 +1,6 @@
 # Known timing-sensitive test code; see scripts/check-test-timing.sh. Format: <path>::<enclosing fn>:<matched code><TAB><reason>.
 # KNOWN DEBT entries should be made load-independent and removed; nothing may be added without a reason.
+crates/katwork-server/src/app.rs::database_errors_never_lock_out_login:Duration::from_millis(100)	acquisition timeout on a lazy child pool whose parent permit is held until all attempts finish
 crates/katwork-server/src/log_throttle.rs::logs_once_per_key_per_window:Duration::from_secs(1)	short Duration used as a configured value or poll interval; review if it flakes
 crates/katwork-server/src/log_throttle.rs::logs_once_per_key_per_window:Duration::from_secs(1)	short Duration used as a configured value or poll interval; review if it flakes
 crates/katwork-server/src/routes/auth.rs::reset_background_work_is_bounded_and_releases_capacity:Duration::from_secs(2)	KNOWN DEBT: 2 s or less bound on an awaited event; short for a busy host
