@@ -5,9 +5,13 @@ Fails a commit that adds a test (a new test file, a new Rust test function, a ne
 a new script self-test fixture) together with non-test changes. A merge commit is judged by what its
 author typed: its diff against the automatic merge of its parents. Moves and renames add no test.
 
-Limit: the check sees each commit alone, not the order of commits. Code in one commit followed by
-its test in the next passes, so a green check does not prove that the test failed first (A-070 is
-still a review rule). To repair a pushed mixed commit, revert it and replay the tests and the fix
+For a conflict the author resolved by hand, code counts only if the result matches neither parent.
+
+Limits: test names are counted without their module path, so deleting a test and adding another of
+the same name elsewhere looks like a move. The check sees each commit alone, not the order of
+commits: code in one commit followed by its test in the next passes, so a green check does not
+prove that the test failed first (A-070 is still a review rule). To repair a pushed mixed commit,
+restore its paths (for a merge: to the automatic merge) and replay the tests and the fix
 separately; to waive one, put `test-first: n/a (<reason>)` on a line of its own in the message.
 """
 
@@ -127,8 +131,33 @@ def is_test_path(path):
     )
 
 
-WEB_CASE = re.compile(r"\b(?:it|test)(?:\.(?:only|skip|todo|concurrent))?\s*\(\s*(['\"`])(.*?)\1", re.S)
+WEB_CASE = re.compile(
+    r"(?<![.\w])(?:it|test)(?:\.(?:only|skip|todo|concurrent))*(\.each)?\s*([(`])", re.S)
+WEB_TITLE = re.compile(r"\s*\(\s*(['\"`])(.*?)\1", re.S)
 DEV_SECTION = re.compile(r"\[(?:target\..+\.)?dev-dependencies(?:\.[^\]]+)?\]")
+
+
+def web_cases(source):
+    """Count test titles; a table-driven case is keyed by its title and its table."""
+    names = Counter()
+    for case in WEB_CASE.finditer(source):
+        start = case.end() - 1
+        table = ""
+        if case[1]:
+            # shortcut: a plain depth count, so a lone bracket inside a table string breaks it;
+            # upgrade to a TS parser if that ever occurs.
+            end = match_close(source, start, "(", ")") if case[2] == "(" else source.find("`", start + 1)
+            table, start = source[start:end + 1], end + 1
+            title = WEB_TITLE.match(source, start)
+        else:
+            title = WEB_TITLE.match(source, start)
+        if title:
+            names["web:" + title[2] + "#" + table] += 1
+    return names
+
+
+def lock_packages(source):
+    return frozenset(re.findall(r'^name = "(.*)"\nversion = "(.*)"', source, re.M))
 
 
 def manifest_lines(source):
@@ -151,7 +180,7 @@ def sections(path, mode, blob):
             return manifest_lines(git("cat-file", "blob", blob).decode("utf-8", "surrogateescape")), Counter()
         if path.startswith("web/") and path.endswith(WEB_TEST_SUFFIXES):
             source = git("cat-file", "blob", blob).decode("utf-8", "surrogateescape")
-            return (blob,), Counter("web:" + case[1] for case in WEB_CASE.finditer(source))
+            return (blob,), web_cases(source)
         if path.endswith(".rs"):
             return rust_sections(git("cat-file", "blob", blob).decode("utf-8", "surrogateescape"))
         if path.startswith("scripts/") and path.endswith((".py", ".sh")):
@@ -159,24 +188,46 @@ def sections(path, mode, blob):
             matches = list(SELF_TEST.finditer(source))
             fixtures = Counter(line.strip() for match in matches for line in match[0].splitlines()[1:]
                                if line.strip() and not line.lstrip().startswith("#"))
-            return (outside(source, (match.span() for match in matches)),
+            lines = outside(source, (match.span() for match in matches))
+            return (tuple(line for line in lines if line.startswith("#!") or not line.lstrip().startswith("#")),
                     Counter("fixture:" + line for line in fixtures.elements()))
     return (blob,), Counter()
 
 
-def classify(diff):
+def classify(diff, conflicts=None):
+    """List the paths that add tests and the paths that change non-test code.
+
+    `conflicts` maps each path a merge author resolved by hand to its two parents' states; such a
+    path is compared with those parents, never with the conflict-marker text.
+    """
+    conflicts = conflicts or {}
     tests, code = [], []
-    seen = {path: (sections(old_path, *old), sections(path, *new))
-            for path, (old, new, old_path) in diff.items()}
+    seen = {}
+    for path, (old, new, old_path) in diff.items():
+        if path in conflicts:
+            parents = [sections(path, *state) for state in conflicts[path]]
+            before = ([lines for lines, _ in parents], Counter() | parents[0][1] | parents[1][1])
+        else:
+            before = sections(old_path, *old)
+        seen[path] = (before, sections(path, *new))
     # A test counts as added when its name occurs more often after the commit than before,
     # over all files: moving a test between files adds none.
     grown = (sum((after[1] for _, after in seen.values()), Counter())
              - sum((before[1] for before, _ in seen.values()), Counter()))
-    manifests = [path for path, (before, after) in seen.items()
-                 if path.endswith("Cargo.toml") and diff[path][0] != diff[path][1]]
-    dev_only = bool(manifests) and all(seen[path][0][0] == seen[path][1][0] for path in manifests)
+
+    def changed(path):
+        (before, _), (after, _) = seen[path]
+        old, new, _ = diff[path]
+        if path in conflicts:
+            return all(after != lines for lines in before)  # a parent's code taken whole is no edit
+        return before != after or bool(before and after and old[0] != new[0])
+
+    manifests = [path for path in diff if path.endswith("Cargo.toml") and diff[path][0] != diff[path][1]]
+    dev_only = bool(manifests) and not any(changed(path) for path in manifests)
     for path, (old, new, _) in diff.items():
-        (before, _), (after, names) = seen[path]
+        if path in conflicts:
+            old = next((state for state in conflicts[path] if state != ZERO), ZERO)
+        _, (_, names) = seen[path]
         added = any(grown[name] > 0 for name in names)
         if is_test_path(path):
             if old[0] == "000000" and new[0] != "000000":
@@ -188,16 +239,22 @@ def classify(diff):
             continue
         if path.endswith((".md", ".rst", ".adoc")) or path == "scripts/test-timing-allow.txt":
             continue
-        if path.endswith("Cargo.lock") and dev_only:
+        # A dev-dependency adds packages to the lock; a changed or removed package is shipped code.
+        if path.endswith("Cargo.lock") and dev_only and path not in conflicts and (
+                lock_packages(blob_text(old)) <= lock_packages(blob_text(new))):
             continue
         if added:
             tests.append(path)
-        if before != after or (before and after and old[0] != new[0]):
+        if changed(path):
             code.append(path)
     return tests, code
 
 
-def undoes(commit, diff, earlier, original):
+def blob_text(state):
+    return "" if state[0] == "000000" else git("cat-file", "blob", state[1]).decode("utf-8", "surrogateescape")
+
+
+def undoes(commit, diff, earlier, original, base_tree, merge):
     # A repair must occur on a descendant and undo both sides of the mixed commit.
     paths = touched(original)
     if not paths <= touched(diff):
@@ -206,11 +263,11 @@ def undoes(commit, diff, earlier, original):
     if ancestry.returncode == 1:
         return False
     ancestry.check_returncode()
-    if all(state(commit, path) == state(f"{earlier}^", path) for path in paths):
+    if all(state(commit, path) == state(base_tree, path) for path in paths):
         return True
     # A clean Git revert can keep unrelated edits in the same file. Reconstruct its
     # tree with the original commit as the merge base and verify the stored result.
-    if touched(diff) != paths:
+    if merge or touched(diff) != paths:
         return False
     reverse = subprocess.run(
         ["git", "merge-tree", "--write-tree", "--no-messages", f"--merge-base={earlier}",
@@ -223,17 +280,22 @@ def undoes(commit, diff, earlier, original):
 
 
 def authored(commit):
-    """The diff of a commit that its author made: for a merge, against the automatic merge."""
+    """What the author of a commit made: its diff, whether it is a merge, the tree it is compared
+    with and, for a conflicted merge, the parents' states of each path resolved by hand."""
     parents = git("rev-list", "--parents", "-n", "1", commit).split()[1:]
-    if len(parents) < 2:
-        return changes(f"{commit}^", commit), False
     if len(parents) == 2:
-        merged = subprocess.run(["git", "merge-tree", "--write-tree", "--no-messages", *parents],
-                                capture_output=True)
+        merged = subprocess.run(["git", "merge-tree", "--write-tree", "--name-only", "-z",
+                                 "--no-messages", *parents], capture_output=True)
         if merged.returncode > 1:  # 1 means conflicts, which the author resolved by hand
             merged.check_returncode()
-        return changes(merged.stdout.split()[0].decode(), commit), True
-    return changes(f"{commit}^", commit), True  # shortcut: octopus merges are judged whole
+        tree, *names = merged.stdout.split(b"\0")
+        tree = tree.decode()
+        conflicts = {path: (state(parents[0].decode(), path), state(parents[1].decode(), path))
+                     for path in map(os.fsdecode, filter(None, names))}
+        return changes(tree, commit), True, tree, conflicts
+    # shortcut: an octopus merge is judged whole against its first parent, so a clean one
+    # that brings in a mixed commit of the base is flagged; upgrade if octopus merges appear.
+    return changes(f"{commit}^", commit), len(parents) > 2, f"{commit}^", {}
 
 
 def check(base, head):
@@ -244,10 +306,10 @@ def check(base, head):
     violations = {}
     repaired = 0
     for commit in map(bytes.decode, commits):
-        diff, merge = authored(commit)
+        diff, merge, base_tree, conflicts = authored(commit)
         restored = set()
-        for earlier, (original, _, _) in list(() if merge else violations.items()):
-            if undoes(commit, diff, earlier, original):
+        for earlier, (original, _, _, earlier_base, earlier_merge) in list(() if merge else violations.items()):
+            if undoes(commit, diff, earlier, original, earlier_base, earlier_merge):
                 restored.update(original)
                 del violations[earlier]
                 repaired += 1
@@ -255,10 +317,11 @@ def check(base, head):
         if any((waiver := WAIVER.fullmatch(line)) and waived(waiver[1])
                for line in message.splitlines()):
             continue
-        tests, code = classify({path: states for path, states in diff.items() if path not in restored})
+        tests, code = classify({path: states for path, states in diff.items() if path not in restored},
+                               conflicts)
         if tests and code:
-            violations[commit] = (diff, tests, code)
-    for commit, (_, tests, code) in violations.items():
+            violations[commit] = (diff, tests, code, base_tree, merge)
+    for commit, (_, tests, code, _, _) in violations.items():
         subject = git("show", "-s", "--format=%s", commit).decode("utf-8", "replace").strip()
         print(f"{commit[:12]} {subject!r} adds tests {tests!r} and changes non-test code {code!r}")
     if violations:

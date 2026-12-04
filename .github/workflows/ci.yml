@@ -119,8 +119,9 @@ jobs:
         run: |
           python3 -IB scripts/tests/test-first.py
           # Checkout supplies the synthetic merge. Its parents are the current base and PR head.
-          # Run the base branch's copy of the guard, so a PR cannot weaken the check that judges
-          # it. Until the guard exists on the base, the PR's own copy runs.
+          # Run the base branch's copy of the guard, so editing the guard scripts does not change the
+          # verdict. This step itself comes from the PR: the reviewer checks any change to it. Until
+          # the guard exists on the base, the PR's own copy runs.
           guard=scripts
           if git cat-file -e HEAD^1:scripts/check-test-first.py 2>/dev/null &&
              git cat-file -e HEAD^1:scripts/rust_test_source.py 2>/dev/null; then
