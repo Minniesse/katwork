@@ -8,10 +8,12 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request cancels its superseded run; pushes to main are never cancelled.
+# A run is never cancelled (each cancel sends a failure email): a new push to a pull request
+# queues behind the running one. GitHub keeps one pending run per group, so a push made while
+# another is already waiting replaces that waiting run.
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 env:
   RUSTUP_TOOLCHAIN: 1.97.1
@@ -114,20 +116,24 @@ jobs:
           clean: true
           fetch-depth: 0
       - run: bash scripts/ci-rust.sh
-      # The crates the pull request changes, and the workspace crates that depend on them; a
-      # root manifest or lock change selects all. The diff runs under set -e, so a bad base
-      # fails the step instead of selecting nothing.
-      - name: Find the changed crates
+      # Only the test targets whose source files the pull request changes run here (a changed
+      # tests/support or manifest selects every target of its crate; a root manifest or lock
+      # selects all). One line per package: `<package> <cargo target args>`. The diff runs under
+      # set -e, so a bad base fails the step instead of selecting nothing. The tests listed as
+      # KNOWN DEBT in scripts/test-timing-allow.txt are skipped here only; the test job runs them.
+      - name: Find the changed test targets
         id: crates
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
-          bash scripts/ci-changed-crates.sh --self-test
+          python3 -I scripts/ci-load-plan.py --self-test
           git diff --no-renames --name-only "$BASE"...HEAD > "$RUNNER_TEMP/changed-paths"
-          packages=$(bash scripts/ci-changed-crates.sh < "$RUNNER_TEMP/changed-paths")
-          echo "Changed crates: ${packages:-none}"
-          echo "packages=$packages" >> "$GITHUB_OUTPUT"
+          python3 -I scripts/ci-load-plan.py targets < "$RUNNER_TEMP/changed-paths" > "$RUNNER_TEMP/plan"
+          python3 -I scripts/ci-load-plan.py skips > "$RUNNER_TEMP/skips"
+          echo "Targets to run:"; cat "$RUNNER_TEMP/plan"
+          echo "Skipped as known debt ($(wc -l < "$RUNNER_TEMP/skips") tests):"; cat "$RUNNER_TEMP/skips"
+          echo "packages=$(cut -d' ' -f1 "$RUNNER_TEMP/plan" | tr '\n' ' ')" >> "$GITHUB_OUTPUT"
       - if: steps.crates.outputs.packages != ''
         name: Start the test database
         id: postgres
@@ -163,29 +169,48 @@ jobs:
       # assert was never caught); one that waits on CPU-bound work is (a planted 4M-iteration
       # loop with a 50 ms assert was red in 10 of 10 runs of a 111-test binary).
       - if: steps.crates.outputs.packages != ''
-        name: Build the changed crates' tests
-        env:
-          PACKAGES: ${{ steps.crates.outputs.packages }}
+        name: Build the changed tests
         run: |
-          args=()
-          for p in $PACKAGES; do args+=(-p "$p"); done
-          cargo test --locked --no-run "${args[@]}"
+          set -euo pipefail
+          while read -r package args; do
+            cargo test --locked --no-run -p "$package" $args
+          done < "$RUNNER_TEMP/plan"
+      # Dry run: list the tests the skip list leaves, and fail if a skipped name is still listed.
+      - if: steps.crates.outputs.packages != ''
+        name: Check the skip list is applied
+        env:
+          DATABASE_URL: ${{ steps.postgres.outputs.database_url }}
+        run: |
+          set -euo pipefail
+          skip=()
+          while read -r name; do skip+=(--skip "$name"); done < "$RUNNER_TEMP/skips"
+          while read -r package args; do
+            cargo test --locked -p "$package" $args -- --list "${skip[@]}" 2>/dev/null | grep ': test$' > "$RUNNER_TEMP/listed" || true
+            cargo test --locked -p "$package" $args -- --list 2>/dev/null | grep ': test$' > "$RUNNER_TEMP/all" || true
+            echo "$package: $(wc -l < "$RUNNER_TEMP/listed") tests run, $(( $(wc -l < "$RUNNER_TEMP/all") - $(wc -l < "$RUNNER_TEMP/listed") )) skipped"
+            while read -r name; do
+              if grep -q "$name" "$RUNNER_TEMP/listed"; then echo "still listed: $name" >&2; exit 1; fi
+            done < "$RUNNER_TEMP/skips"
+          done < "$RUNNER_TEMP/plan"
       - if: steps.crates.outputs.packages != ''
         name: Run them on 2 CPUs
         env:
           DATABASE_URL: ${{ steps.postgres.outputs.database_url }}
           RUST_TEST_THREADS: 16
-          PACKAGES: ${{ steps.crates.outputs.packages }}
         run: |
-          args=()
-          for p in $PACKAGES; do args+=(-p "$p"); done
+          skip=()
+          while read -r name; do skip+=(--skip "$name"); done < "$RUNNER_TEMP/skips"
           burners=()
           for _ in 1 2 3 4; do
             taskset -c 0,1 sh -c 'while :; do :; done' &
             burners+=($!)
           done
           trap 'kill "${burners[@]}"' EXIT
-          taskset -c 0,1 cargo test --locked --no-fail-fast "${args[@]}"
+          status=0
+          while read -r package args; do
+            taskset -c 0,1 cargo test --locked --no-fail-fast -p "$package" $args -- "${skip[@]}" || status=1
+          done < "$RUNNER_TEMP/plan"
+          exit $status
       - name: Clean up Docker test resources
         if: always() && contains(fromJSON('["success","failure","cancelled"]'), steps.postgres.outcome)
         run: bash scripts/ci-cleanup.sh

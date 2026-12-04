@@ -165,3 +165,8 @@ crates/katwork/tests/leases/races.rs::heartbeat_cannot_revive_lease_that_expires
 crates/katwork/tests/schema.rs::fence_rejects_expiry_during_lock_wait:+ interval '1 second'	KNOWN DEBT: lease or deadline set 2 s or less ahead in SQL; fails when the test is delayed past it
 crates/katwork/tests/leases/races.rs::distinct_threads_serialize_at_kat_capacity:load-only	KNOWN DEBT (load only): 10 s wall-clock deadline for claimers to reach a lock; fails on 2 busy CPUs (CI run 47277092185)
 crates/katwork/tests/docs_pdf.rs::pdf_flood_of_areas_fails_bounded:load-only	KNOWN DEBT (load only): CallTimeout from a wall-clock call limit on 2 busy CPUs (CI run 47277092185)
+crates/katwork/tests/schema.rs::fence_check_rejects_expiry_during_lock_wait_after_commit:load-only	KNOWN DEBT (load only): calls fence_rejects_expiry_during_lock_wait, which sets a lease 1 s ahead in SQL (#198)
+crates/katwork/tests/schema.rs::fence_check_rejects_expiry_during_lock_wait_after_rollback:load-only	KNOWN DEBT (load only): calls fence_rejects_expiry_during_lock_wait, which sets a lease 1 s ahead in SQL (#198)
+crates/katwork/tests/schema.rs::fence_lock_rejects_expiry_during_lock_wait_after_commit:load-only	KNOWN DEBT (load only): calls fence_rejects_expiry_during_lock_wait, which sets a lease 1 s ahead in SQL (#198)
+crates/katwork/tests/schema.rs::fence_lock_rejects_expiry_during_lock_wait_after_rollback:load-only	KNOWN DEBT (load only): calls fence_rejects_expiry_during_lock_wait, which sets a lease 1 s ahead in SQL (#198)
+crates/katwork/tests/agent/rereview.rs::expired_lease_during_kat_lock_must_not_dispatch_model:load-only	KNOWN DEBT (load only): its emit helper sets a lease 1 s ahead in SQL (#198)
