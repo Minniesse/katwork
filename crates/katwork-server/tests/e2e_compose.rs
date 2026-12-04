@@ -31,13 +31,16 @@ fn http_client() -> reqwest::ClientBuilder {
         .timeout(Duration::from_secs(180))
 }
 
-/// How long `terminal_status` waits for the job's terminal event.
-const TERMINAL_GUARD: Duration = Duration::from_secs(150);
+/// A hang guard, not a speed check: the wait ends on the job's own terminal event, and a host
+/// starved of disk or CPU can take minutes to run a job that takes seconds when idle (#210).
+const TERMINAL_GUARD: Duration = Duration::from_secs(900);
 
 /// Sends the event stream `request` and reads it until the terminal `katwork.job_status` of
 /// `job`, and checks it is `answered`.
 async fn terminal_status(request: reqwest::RequestBuilder, job: &str) {
-    let response = request.send().await.unwrap();
+    // The client's total timeout covers the body too; this request overrides it, or it would
+    // end the stream before the guard does.
+    let response = request.timeout(TERMINAL_GUARD).send().await.unwrap();
     assert_eq!(response.status(), 200);
     let mut stream = response.bytes_stream().eventsource();
     tokio::time::timeout(TERMINAL_GUARD, async {
