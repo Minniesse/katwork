@@ -787,3 +787,222 @@ fn ordinals_are_kept_out_only_after_noun_markers() {
         assert_eq!(one(text), vec![], "{text}");
     }
 }
+
+#[test]
+fn thai_marker_suffix_is_an_uncited_amount() {
+    let content = doc(vec![ContentBlock::Paragraph {
+        text: vec![Inline::Text("ราคาต่อข้อ 12".into())],
+    }]);
+    assert_eq!(texts(&content).len(), 1, "ราคาต่อข้อ 12");
+}
+
+#[test]
+fn formatted_marker_edges_do_not_hide_amounts() {
+    for gap in [
+        '\u{00AD}', '\u{200B}', '\u{200C}', '\u{200D}', '\u{2060}', '\u{FEFF}',
+    ] {
+        for text in [format!("ราคาต่อ{gap}ข้อ ๑๒"), format!("ที่{gap}page 12")]
+        {
+            assert_eq!(ordinal_figures(&text), 1, "{text:?}");
+        }
+    }
+}
+
+#[test]
+fn a_combining_mark_continues_the_word_before_a_marker() {
+    for text in ["ราคาที่ข้อ 12", "ที่page 12"] {
+        assert_eq!(ordinal_figures(text), 1, "{text:?}");
+    }
+}
+
+#[test]
+fn thai_positions_accept_unspaced_markers_and_digits() {
+    for text in [
+        "ตามข้อ 3",
+        "ตามวาระที่ 2",
+        "เป็นครั้งที่ 2",
+        "ข้อ12",
+        "ข้อ๓",
+        "วาระที่๓",
+        "ข้อ\u{200B}๓",
+    ] {
+        assert_eq!(ordinal_figures(text), 0, "{text:?}");
+    }
+}
+
+#[test]
+fn price_context_keeps_ordinals_as_amounts() {
+    for (text, expected) in [
+        ("Price per page 12", 1),
+        ("Per page 12", 1),
+        ("page 12 dollars", 1),
+        ("page 12 (€)", 1),
+        ("ราคา ข้อ ๑๒", 1),
+        ("ต่อข้อ ๑๒", 1),
+        ("Price: No. 12", 1),
+        ("No. 12 EUR", 1),
+        ("See page 12. Price per page 34", 1),
+        ("See page 12; the price is listed separately", 0),
+        ("See page 12. The price is listed separately", 0),
+        ("See page 12", 0),
+        ("See No. 12", 0),
+        ("See No.\u{A0}12", 0),
+        ("See No.\u{200B}12", 0),
+        ("See section 12 for the price", 0),
+        ("See page 12 for the pricing preview", 0),
+    ] {
+        assert_eq!(ordinal_figures(text), expected, "{text:?}");
+    }
+}
+
+fn ordinal_figures(text: &str) -> usize {
+    texts(&doc(vec![ContentBlock::Paragraph {
+        text: vec![Inline::Text(text.into())],
+    }]))
+    .len()
+}
+
+#[test]
+fn short_ordinals_stay_positional_in_large_inputs() {
+    for count in [4_000, 16_000] {
+        assert_eq!(ordinal_figures(&"ข้อ 1 ".repeat(count)), 0);
+    }
+}
+
+/// Characters the currency look-ahead inspected while scanning `text`.
+fn lookahead_work(text: &str) -> usize {
+    LOOKAHEAD_INSPECTED.with(|count| count.set(0));
+    ordinal_figures(text);
+    LOOKAHEAD_INSPECTED.with(std::cell::Cell::get)
+}
+
+/// Replaces the dropped wall-clock scaling test: the work must grow linearly, with no timing.
+#[test]
+fn ordinal_lookahead_work_grows_linearly() {
+    for unit in ["ข้อ1", "ข้อ 1 ", "No.1"] {
+        let small = lookahead_work(&unit.repeat(1_000));
+        let large = lookahead_work(&unit.repeat(4_000));
+        assert!(small > 0, "{unit:?}: the look-ahead never ran");
+        assert!(
+            large <= small * 5,
+            "{unit:?}: 4x input inspected {large} characters vs {small}"
+        );
+    }
+}
+
+#[test]
+fn attached_hash_is_an_uncited_amount() {
+    let content = doc(vec![ContentBlock::Paragraph {
+        text: vec![Inline::Text("#12".into())],
+    }]);
+    assert_eq!(texts(&content).len(), 1, "#12");
+}
+
+#[test]
+fn page_marker_suffix_is_an_uncited_amount() {
+    for text in ["ราคาต่อpage 12", "page 12 บาท"] {
+        let content = doc(vec![ContentBlock::Paragraph {
+            text: vec![Inline::Text(text.into())],
+        }]);
+        assert_eq!(texts(&content).len(), 1, "{text}");
+    }
+}
+
+#[test]
+#[ignore = "manual release timing"]
+fn time_short_ordinals() {
+    let mut text = "ข้อ 1 ".repeat(MAX_CHARS / 6);
+    text.push_str("  ");
+    assert_eq!(text.chars().count(), MAX_CHARS);
+    let content = doc(vec![ContentBlock::Paragraph {
+        text: vec![Inline::Text(text)],
+    }]);
+    let start = std::time::Instant::now();
+    let figures = uncited_claims(&content).unwrap();
+    eprintln!("{MAX_CHARS} code points in {:?}", start.elapsed());
+    assert!(figures.is_empty());
+}
+
+#[test]
+fn price_cues_survive_abbreviation_periods() {
+    for text in [
+        "Printing: page 12 U.S. dollars",
+        "Rate per impression (incl. tax): page 12",
+        "Price (excl. tax): No. 12",
+    ] {
+        assert_eq!(ordinal_figures(text), 1, "{text}");
+    }
+}
+
+#[test]
+fn all_ordinal_nouns_can_introduce_a_price() {
+    for text in [
+        "Price per item 12",
+        "Fee per item 12",
+        "Price per section 12",
+        "Price: agenda 12",
+        "Price: # 12",
+        "ราคา วาระที่ 12",
+        "ราคา ครั้งที่ 12",
+        "ราคา ลำดับที่ 12",
+    ] {
+        assert_eq!(ordinal_figures(text), 1, "{text}");
+    }
+}
+
+#[test]
+fn format_characters_and_normalization_do_not_hide_amounts() {
+    for (text, written_number) in [
+        ("ที่\u{200e}page 12", "12"),
+        ("ที่\u{2061}item 12", "12"),
+        ("ที่\u{2066}page 12", "12"),
+        ("ที่\u{0600}page 12", "12"),
+        ("ค่าต่\u{200b}อข้อ ๑๒", "๑๒"),
+        ("ค่าต่อ\u{2062}ข้อ ๑๒", "๑๒"),
+        ("ต่อ\u{200e}วาระที่ ๓", "๓"),
+    ] {
+        let spans = figures(text).unwrap();
+        assert_eq!(spans.len(), 1, "{text:?}");
+        let (start, end, ..) = &spans[0];
+        let raw = text
+            .chars()
+            .skip(*start as usize)
+            .take((end - start) as usize)
+            .collect::<String>();
+        assert_eq!(raw, written_number, "{text:?}");
+    }
+}
+
+#[test]
+fn formatted_thai_nouns_still_name_positions() {
+    for text in ["ตามข้\u{200b}อ ๓", "ดูวา\u{200b}ระที่ ๓"] {
+        assert_eq!(ordinal_figures(text), 0, "{text:?}");
+    }
+}
+
+#[test]
+fn reference_words_keep_ordinals_positional_near_prices() {
+    for (text, expected) in [
+        ("See page 12 for the price", 0),
+        ("See No. 12 for the price", 0),
+        ("See item 12 for the price", 0),
+        ("See page 12 for the price list", 0),
+        ("as per page 12", 0),
+        ("See page 12 per the agenda", 0),
+        ("Price: see page 12", 0),
+        ("ตรวจราคาตามข้อ ๑๒", 0),
+        ("ตามข้อ 3 ให้ชำระ 500 บาท", 1),
+        ("ข้อ 3 ให้ชำระ 500 บาท", 1),
+        ("อ่านต่อข้อ 5", 0),
+    ] {
+        assert_eq!(ordinal_figures(text), expected, "{text:?}");
+    }
+}
+
+#[test]
+fn thai_per_unit_and_count_prefixes_keep_amounts() {
+    for text in ["คะแนนแต่ละข้อ 12", "ค่าตรวจรายข้อ 12", "จำนวนข้อ 12"]
+    {
+        assert_eq!(ordinal_figures(text), 1, "{text}");
+    }
+}

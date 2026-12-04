@@ -37,9 +37,11 @@ use katwork::{
     tenancy::Tenant,
     types::SideEffect,
 };
+use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection, PgPool};
 use support::{Fixture, assert_pool_clean, cancel_sql};
+use syn::{LitStr, Meta, Token, ext::IdentExt, parse::Parser, punctuated::Punctuated};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -2227,17 +2229,24 @@ fn is_self(relative: &std::path::Path) -> bool {
 
 /// Every Rust file under `dir` (inside the repository `root`), but this one.
 ///
-/// The guard reads `.rs` files only. Code pulled in from another kind of file (`include!` of a
-/// `.txt`, `#[path = "x.txt"]`) or from outside the scanned folders is left to clippy's
-/// `disallowed-methods`, which CI runs on every target with `-D warnings`.
+/// The guard reads `.rs` files only and rejects source imports that would escape this scan.
 fn rust_files(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap().flatten() {
         let path = entry.path();
         let relative = path.strip_prefix(root).unwrap_or(&path);
+        if skipped(relative) {
+            continue;
+        }
+        if entry.file_type().unwrap().is_symlink() {
+            assert!(
+                !path.is_dir() && !path.extension().is_some_and(|ext| ext == "rs"),
+                "{} is a symlink in the Rust source scan",
+                relative.display()
+            );
+            continue;
+        }
         if path.is_dir() {
-            if !skipped(relative) {
-                rust_files(root, &path, out);
-            }
+            rust_files(root, &path, out);
         } else if path.extension().is_some_and(|e| e == "rs") && !is_self(relative) {
             out.push(path);
         }
@@ -2282,15 +2291,6 @@ const DOCX_RS_READERS: &[&str] = &[
 /// `source` with every comment removed and every string and character literal emptied, so a
 /// name inside one is neither found nor hidden.
 fn code_only(source: &str) -> String {
-    lex(source, false)
-}
-
-/// `source` with every comment removed, its literals kept.
-fn without_comments(source: &str) -> String {
-    lex(source, true)
-}
-
-fn lex(source: &str, keep_strings: bool) -> String {
     let chars: Vec<char> = source.chars().collect();
     let ident = |c: char| c.is_alphanumeric() || c == '_';
     let mut out = String::with_capacity(source.len());
@@ -2350,24 +2350,15 @@ fn lex(source: &str, keep_strings: bool) -> String {
                 }
                 j += 1;
             }
-            if keep_strings {
-                out.extend(&chars[i..j.min(chars.len())]);
-            } else {
-                out.push_str("\"\"");
-            }
+            out.push_str("\"\"");
             i = j;
         } else if c == '"' {
-            let start = i;
             i += 1;
             while i < chars.len() && chars[i] != '"' {
                 i += if chars[i] == '\\' { 2 } else { 1 };
             }
             i += 1;
-            if keep_strings {
-                out.extend(&chars[start..i.min(chars.len())]);
-            } else {
-                out.push_str("\"\"");
-            }
+            out.push_str("\"\"");
         } else if c == '\'' && (next == Some('\\') || chars.get(i + 2) == Some(&'\'')) {
             // A character literal; `'a` alone is a lifetime.
             i += 1;
@@ -2454,25 +2445,8 @@ fn katwork_never_reads_with_docx_rs() {
             .unwrap_or(&path)
             .to_string_lossy()
             .replace('\\', "/");
-        let compact: String = without_comments(&source)
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect();
-        for target in include_targets(&compact).unwrap_or_default() {
-            assert!(
-                lands_in_scan(&root, &path, &target),
-                "{relative} pulls in `{target}`, outside the scanned folders"
-            );
-        }
-        if let Some(why) = waiver_or_foreign_include(&without_comments(&source)) {
-            assert!(
-                why.starts_with("a `allow(") || why.starts_with("a `expect("),
-                "{relative}: {why}"
-            );
-            assert!(
-                DISALLOWED_METHODS_WAIVERS.contains(&relative.as_str()),
-                "{relative}: {why}, outside the reviewed exceptions"
-            );
+        if let Some(why) = source_guard_violation(&root, &path, &source) {
+            panic!("{relative}: {why}");
         }
         let code = code_only(&source);
         for reader in DOCX_RS_READERS {
@@ -2734,14 +2708,10 @@ fn the_docx_rs_guard_refuses_lint_waivers_and_non_rust_includes() {
             "#[path = \"../tests/support/cancel.rs\"] mod cancel;",
             false,
         ),
-        ("include!(\"gen.rs\");", false),
+        ("include!(\"docs/write_docx.rs\");", false),
         ("#[allow(clippy::disallowed_types)]", false),
     ] {
-        assert_eq!(
-            waiver_or_foreign_include(&without_comments(code)).is_some(),
-            caught,
-            "{code}"
-        );
+        assert_eq!(fixture_source_violation(code).is_some(), caught, "{code}");
     }
 }
 
@@ -2799,30 +2769,49 @@ const DISALLOWED_METHODS_WAIVERS: &[&str] = &[
     "crates/katwork/tests/support/mod.rs",
 ];
 
-/// Why `code` (comments removed, literals kept) switches off the clippy layer or pulls in a
-/// file the guard does not read, if it does: an `allow` or `expect` naming
-/// `clippy::disallowed_methods`, a `#[path]` naming a file that does not end in `.rs`, or an
-/// `include!` of anything but a literal `.rs` path.
-fn waiver_or_foreign_include(code: &str) -> Option<String> {
-    let compact: String = code.chars().filter(|c| !c.is_whitespace()).collect();
-    match include_targets(&compact) {
-        Err(why) => return Some(why),
-        Ok(targets) => {
-            if let Some(target) = targets.iter().find(|t| !t.ends_with(".rs")) {
-                return Some(format!("an include of `{target}`, not a `.rs` file"));
-            }
+/// A Rust source dependency outside the scan or an unreviewed Clippy waiver.
+fn source_guard_violation(
+    root: &std::path::Path,
+    file: &std::path::Path,
+    code: &str,
+) -> Option<String> {
+    let relative = file.strip_prefix(root).unwrap_or(file).to_string_lossy();
+    let check_waivers = !DISALLOWED_METHODS_WAIVERS.contains(&relative.replace('\\', "/").as_str());
+    match include_targets(code, check_waivers) {
+        Err(why) => Some(why),
+        Ok(targets) => targets
+            .into_iter()
+            .find(|target| !lands_in_scan(root, file, target))
+            .map(|target| format!("pulls in `{target}`, outside the scanned folders")),
+    }
+}
+
+fn check_lint_waiver(list: &syn::MetaList) -> Result<(), String> {
+    let args = list
+        .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+        .map_err(|err| format!("cannot check a lint waiver: {err}"))?;
+    for arg in args {
+        let name = arg
+            .path()
+            .segments
+            .iter()
+            .map(|part| part.ident.unraw().to_string())
+            .collect::<Vec<_>>()
+            .join("::");
+        if matches!(
+            name.as_str(),
+            "clippy::disallowed_methods"
+                | "clippy::disallowed_method"
+                | "clippy::style"
+                | "clippy::all"
+                | "warnings"
+        ) {
+            return Err(format!(
+                "a `{name}` waiver of the DOCX reader ban outside the reviewed exceptions"
+            ));
         }
     }
-    for lint in ["allow(", "expect("] {
-        for (at, _) in compact.match_indices(lint) {
-            let args = &compact[at + lint.len()..];
-            let args = &args[..args.find(')').unwrap_or(args.len())];
-            if args.split(',').any(|a| a == "clippy::disallowed_methods") {
-                return Some(format!("a `{lint}..)` waiving clippy::disallowed_methods"));
-            }
-        }
-    }
-    None
+    Ok(())
 }
 
 #[sqlx::test]
@@ -2868,13 +2857,13 @@ fn the_docx_rs_guard_resolves_every_include() {
         "include![\"zzg/a.txt\"]",
         "#[cfg_attr(all(), path = \"zzg/b.txt\")] pub mod zzb;",
     ] {
-        assert!(
-            waiver_or_foreign_include(&without_comments(code)).is_some(),
-            "{code}"
-        );
+        assert!(fixture_source_violation(code).is_some(), "{code}");
     }
     // A `.rs` target must land inside a scanned folder.
-    let root = Path::new("/repo");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
     let lib = root.join("crates/katwork/src/lib.rs");
     for (target, inside) in [
         ("../../../docs/zzr.rs", false),
@@ -2883,68 +2872,448 @@ fn the_docx_rs_guard_resolves_every_include() {
         ("../../../fuzz/corpus/x.rs", false),
         ("../../../target/x.rs", false),
     ] {
-        assert_eq!(lands_in_scan(root, &lib, target), inside, "{target}");
+        assert_eq!(lands_in_scan(&root, &lib, target), inside, "{target}");
     }
 }
 
-/// Every file `compact` (code without comments or whitespace, literals kept) pulls in: the
-/// literal of each `path = ".."` attribute (`#[path = ..]`, or inside a `cfg_attr`) and of each
-/// `include!` (with `(`, `[` or `{`). An `include!` of anything but a literal is an error, since
-/// its target cannot be checked.
-fn include_targets(compact: &str) -> Result<Vec<String>, String> {
-    let literal = |rest: &str| -> Option<String> {
-        let rest = rest.strip_prefix('"')?;
-        Some(rest[..rest.find('"')?].to_owned())
+/// Literal source paths in the file, including in disabled code and macro bodies.
+fn include_targets(code: &str, check_waivers: bool) -> Result<Vec<String>, String> {
+    let tokens = code
+        .parse::<TokenStream>()
+        .map_err(|err| format!("cannot tokenize source: {err}"))?;
+    let mut targets = Vec::new();
+    collect_include_targets(tokens, &mut targets, false, check_waivers)?;
+    Ok(targets)
+}
+
+fn collect_include_targets(
+    tokens: TokenStream,
+    targets: &mut Vec<String>,
+    nested: bool,
+    check_waivers: bool,
+) -> Result<(), String> {
+    let tokens: Vec<_> = tokens.into_iter().collect();
+    for (at, token) in tokens.iter().enumerate() {
+        let rest = &tokens[at + 1..];
+        // `#` or `#!` followed by a fragment, or a `path`/lint bracket group with no visible `#`
+        // (the `#` may arrive through a `tt` fragment): refuse rather than miss.
+        if let TokenTree::Punct(hash) = token
+            && hash.as_char() == '#'
+        {
+            let after_hash = match rest {
+                [TokenTree::Punct(bang), rest @ ..] if bang.as_char() == '!' => rest,
+                _ => rest,
+            };
+            if matches!(after_hash, [TokenTree::Punct(p), ..] if p.as_char() == '$') {
+                return Err(FRAGMENT_ATTRIBUTE.into());
+            }
+        }
+        // A lone `#` can be bound to a `tt` fragment, and a bracket group can be built from
+        // fragments: refuse `#` not followed by a bracket group, `$name` before a bracket
+        // group, and a bracket group that starts with `$name` (shortcut: also refuses `v[$i]`).
+        if let TokenTree::Punct(hash) = token
+            && hash.as_char() == '#'
+            && source_attribute(&tokens[at..]).is_none()
+        {
+            return Err(FRAGMENT_ATTRIBUTE.into());
+        }
+        if let TokenTree::Group(group) = token
+            && group.delimiter() == Delimiter::Bracket
+            && (matches!(group.stream().into_iter().take(2).collect::<Vec<_>>().as_slice(),
+                [TokenTree::Punct(p), TokenTree::Ident(_)] if p.as_char() == '$')
+                || matches!(tokens[..at], [.., TokenTree::Punct(ref d), TokenTree::Ident(_)] if d.as_char() == '$'))
+        {
+            return Err(FRAGMENT_ATTRIBUTE.into());
+        }
+        if let TokenTree::Group(group) = token
+            && group.delimiter() == Delimiter::Bracket
+            && !follows_hash(&tokens[..at])
+            && matches!(group.stream().into_iter().next(), Some(TokenTree::Ident(name))
+                if matches!(name.unraw().to_string().as_str(), "path" | "cfg_attr" | "allow" | "expect"))
+        {
+            return Err(FRAGMENT_ATTRIBUTE.into());
+        }
+        if let Some((inner, attr, mut after)) = source_attribute(&tokens[at..]) {
+            let before = targets.len();
+            match attr.stream().into_iter().next() {
+                Some(TokenTree::Punct(p)) if p.as_char() == '$' => {
+                    return Err(FRAGMENT_ATTRIBUTE.into());
+                }
+                Some(TokenTree::Ident(name))
+                    if matches!(
+                        name.unraw().to_string().as_str(),
+                        "path" | "cfg_attr" | "allow" | "expect"
+                    ) =>
+                {
+                    let meta = syn::parse2(attr.stream()).map_err(|err| err.to_string())?;
+                    collect_source_attribute(meta, targets, check_waivers)?;
+                }
+                _ => {}
+            }
+            if targets.len() != before {
+                // A nested group can be an inline module or expand into one.
+                if nested {
+                    return Err("a nested `path` attribute".into());
+                }
+                while let Some((false, _, rest)) = source_attribute(after) {
+                    after = rest;
+                }
+                if let [TokenTree::Ident(vis), rest @ ..] = after
+                    && vis == "pub"
+                {
+                    after = match rest {
+                        [TokenTree::Group(scope), rest @ ..]
+                            if scope.delimiter() == Delimiter::Parenthesis =>
+                        {
+                            rest
+                        }
+                        _ => rest,
+                    };
+                }
+                if inner
+                    || !matches!(after, [TokenTree::Ident(kw), TokenTree::Ident(_), TokenTree::Punct(end), ..]
+                    if kw == "mod" && end.as_char() == ';')
+                {
+                    return Err(
+                        "a `path` attribute on something other than an external module".into(),
+                    );
+                }
+            }
+        }
+        if matches!(token, TokenTree::Ident(ident) if ident == "use")
+            && rest
+                .iter()
+                .take_while(|token| !matches!(token, TokenTree::Punct(p) if p.as_char() == ';'))
+                .any(contains_include_name)
+        {
+            return Err("an import of `include`".into());
+        }
+        if matches!(token, TokenTree::Ident(ident) if ident == "include" || ident == "r#include") {
+            let [TokenTree::Punct(bang), TokenTree::Group(args), ..] = rest else {
+                return Err("a bare `include` identifier".into());
+            };
+            if bang.as_char() != '!' {
+                return Err("a bare `include` identifier".into());
+            }
+            let parse_literal = |input: syn::parse::ParseStream| {
+                let literal: LitStr = input.parse()?;
+                input.parse::<Option<Token![,]>>()?;
+                Ok(literal.value())
+            };
+            let target = parse_literal
+                .parse2(args.stream())
+                .map_err(|_| "an `include!` of anything but a literal file")?;
+            targets.push(target);
+        }
+        if let TokenTree::Group(group) = token {
+            collect_include_targets(group.stream(), targets, true, check_waivers)?;
+        }
+    }
+    Ok(())
+}
+
+const FRAGMENT_ATTRIBUTE: &str = "a macro attribute fragment: a macro-built attribute can carry `path` or a lint waiver the guard cannot read";
+
+/// Whether the tokens end in `#` or `#!`.
+fn follows_hash(before: &[TokenTree]) -> bool {
+    let hash = |t: Option<&TokenTree>| matches!(t, Some(TokenTree::Punct(p)) if p.as_char() == '#');
+    match before {
+        [.., TokenTree::Punct(bang)] if bang.as_char() == '!' => hash(before.iter().rev().nth(1)),
+        _ => hash(before.last()),
+    }
+}
+
+fn source_attribute(tokens: &[TokenTree]) -> Option<(bool, &Group, &[TokenTree])> {
+    let [TokenTree::Punct(hash), rest @ ..] = tokens else {
+        return None;
     };
-    let ident = |c: char| c.is_alphanumeric() || c == '_';
-    let mut out = Vec::new();
-    for (at, _) in compact.match_indices("path=") {
-        // An attribute argument: `#[path = ..]`, or `path = ..` inside `cfg_attr(..)`.
-        if !matches!(compact[..at].chars().next_back(), Some('[' | '(' | ',')) {
-            continue;
+    if hash.as_char() != '#' {
+        return None;
+    }
+    let (inner, rest) = match rest {
+        [TokenTree::Punct(bang), rest @ ..] if bang.as_char() == '!' => (true, rest),
+        _ => (false, rest),
+    };
+    match rest {
+        [TokenTree::Group(group), rest @ ..] if group.delimiter() == Delimiter::Bracket => {
+            Some((inner, group, rest))
         }
-        match literal(&compact[at + "path=".len()..]) {
-            Some(file) => out.push(file),
-            None => return Err("a `path` attribute without a literal".into()),
+        _ => None,
+    }
+}
+
+fn collect_source_attribute(
+    meta: Meta,
+    targets: &mut Vec<String>,
+    check_waivers: bool,
+) -> Result<(), String> {
+    let Some(name) = meta.path().get_ident() else {
+        return Ok(());
+    };
+    if name == "r#path" {
+        return Err("a raw `r#path` attribute".into());
+    }
+    if name == "path" {
+        if let Meta::NameValue(attr) = meta
+            && let syn::Expr::Lit(value) = attr.value
+            && let syn::Lit::Str(literal) = value.lit
+        {
+            targets.push(literal.value());
+        } else {
+            return Err("a `path` attribute without a string literal".into());
+        }
+    } else if let Meta::List(list) = &meta {
+        match name.unraw().to_string().as_str() {
+            "cfg_attr" => {
+                let attrs = list
+                    .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+                    .map_err(|err| format!("cannot check `cfg_attr`: {err}"))?;
+                for attr in attrs.into_iter().skip(1) {
+                    collect_source_attribute(attr, targets, check_waivers)?;
+                }
+            }
+            "allow" | "expect" if check_waivers => check_lint_waiver(list)?,
+            _ => {}
         }
     }
-    for (at, _) in compact.match_indices("include!") {
-        if compact[..at].chars().next_back().is_some_and(ident) {
-            continue;
-        }
-        let rest = &compact[at + "include!".len()..];
-        let Some(rest) = rest.strip_prefix(['(', '[', '{']) else {
-            continue;
-        };
-        match literal(rest) {
-            Some(file) => out.push(file),
-            None => return Err("an `include!` of anything but a literal file".into()),
-        }
+    Ok(())
+}
+
+fn contains_include_name(token: &TokenTree) -> bool {
+    match token {
+        TokenTree::Ident(ident) => ident == "include" || ident == "r#include",
+        TokenTree::Group(group) => group
+            .stream()
+            .into_iter()
+            .any(|token| contains_include_name(&token)),
+        _ => false,
     }
-    Ok(out)
 }
 
 /// Whether `target`, named by `#[path]` or `include!` in `file`, resolves (relative to that
 /// file's folder) to a `.rs` file inside a scanned, non-skipped folder of `root`.
 fn lands_in_scan(root: &std::path::Path, file: &std::path::Path, target: &str) -> bool {
-    use std::path::{Component, PathBuf};
-    let joined = file.parent().unwrap_or(root).join(target);
-    let mut resolved = PathBuf::new();
-    for part in joined.components() {
-        match part {
-            Component::ParentDir => {
-                resolved.pop();
-            }
-            Component::CurDir => {}
-            other => resolved.push(other),
-        }
+    let target = std::path::Path::new(target);
+    if target.extension().is_none_or(|ext| ext != "rs") {
+        return false;
     }
+    let Ok(resolved) = file.parent().unwrap_or(root).join(target).canonicalize() else {
+        return false;
+    };
     let Ok(relative) = resolved.strip_prefix(root) else {
         return false;
     };
     let scanned = matches!(
         relative.components().next(),
-        Some(Component::Normal(first)) if first == "crates" || first == "fuzz"
+        Some(std::path::Component::Normal(first)) if first == "crates" || first == "fuzz"
     );
-    scanned && relative.extension().is_some_and(|e| e == "rs") && !relative.ancestors().any(skipped)
+    scanned
+        && resolved.is_file()
+        && relative.extension().is_some_and(|e| e == "rs")
+        && !is_self(relative)
+        && !relative.ancestors().any(skipped)
+}
+
+#[test]
+fn the_docx_rs_guard_checks_decoded_paths() {
+    use std::path::Path;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let lib = root.join("crates/katwork/src/lib.rs");
+    for code in [
+        r#"#[path = "..\x2f..\x2f..\x2fdocs/zzr.rs"] mod zzr;"#,
+        r#"include!("..\u{2f}..\u{2f}..\u{2f}docs/zzr.rs");"#,
+        "include!(\"../..\\\n  /../docs/zzr.rs\");",
+    ] {
+        let targets = include_targets(code, false).unwrap();
+        assert_eq!(targets, ["../../../docs/zzr.rs"], "{code}");
+        assert!(!lands_in_scan(&root, &lib, &targets[0]), "{code}");
+    }
+}
+
+#[test]
+fn the_docx_rs_guard_refuses_include_imports() {
+    for code in [
+        r#"use std::include as inc; inc!{"zzg/a.txt"}"#,
+        r#"use ::core::{include, concat};"#,
+        r#"pub use std::{r#include as other};"#,
+    ] {
+        assert!(fixture_source_violation(code).is_some(), "{code}");
+    }
+}
+
+#[test]
+fn the_docx_rs_guard_refuses_raw_path() {
+    for code in [
+        r#"#[r#path = "docs/write_docx.rs"] pub mod zzb;"#,
+        r#"#[r#cfg_attr(all(), r#path = "docs/write_docx.rs")] pub mod zzb;"#,
+    ] {
+        assert!(
+            include_targets(code, false).is_err_and(|why| why.contains("raw")),
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn the_docx_rs_guard_refuses_path_on_inline_modules() {
+    let code = r#"#[path = "docs/write_docx.rs"] mod probe {}"#;
+    assert!(
+        fixture_source_violation(code).is_some_and(|why| why.contains("external module")),
+        "{code}"
+    );
+    for code in [
+        r#"#[path = "../../x.rs"] mod xx { #[path = "../../docs/zzd.rs"] pub mod m; }"#,
+        r#"#[cfg_attr(all(), path = "../../x.rs")] #[cfg(all())] pub(crate) mod xx {}"#,
+        r#"mod xx { #![path = "../../x.rs"] #[path = "../../docs/zzd.rs"] pub mod m; }"#,
+    ] {
+        assert!(fixture_source_violation(code).is_some(), "{code}");
+    }
+}
+
+#[test]
+fn the_docx_rs_guard_refuses_paths_inside_inline_modules() {
+    for code in [
+        r#"mod corpus { #[path = "canary.rs"] pub mod m; }"#,
+        r#"mod nested { pub mod corpus { #[cfg_attr(all(), path = "canary.rs")] pub mod m; } }"#,
+    ] {
+        let root = std::path::Path::new("/repo");
+        let build = root.join("fuzz/build.rs");
+        assert!(
+            source_guard_violation(root, &build, code).is_some_and(|why| why.contains("nested")),
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn the_docx_rs_guard_refuses_include_macro_fragments() {
+    for (fragment, name) in [
+        ("ident", "include"),
+        ("ident", "r#include"),
+        ("path", "std::include"),
+    ] {
+        let code = format!(
+            "macro_rules! call {{ ($m:{fragment}, $p:literal) => {{ $m!($p) }} }}
+             call!({name}, \"outside.txt\");"
+        );
+        assert!(include_targets(&code, false).is_err(), "{code}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_docx_rs_guard_resolves_symlinks_before_parent_components() {
+    let dir = TestDir::new();
+    let root = dir.0.canonicalize().unwrap();
+    let src = root.join("crates/a/src");
+    let outside = root.join("docs");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::create_dir_all(outside.join("nested")).unwrap();
+    std::fs::write(src.join("canary.rs"), "").unwrap();
+    std::fs::write(outside.join("canary.rs"), "").unwrap();
+    std::os::unix::fs::symlink(outside.join("nested"), src.join("shared")).unwrap();
+    assert!(
+        source_guard_violation(
+            &root,
+            &src.join("lib.rs"),
+            r#"include!("shared/../canary.rs");"#,
+        )
+        .is_some_and(|why| why.contains("outside the scanned folders"))
+    );
+}
+
+#[test]
+fn the_docx_rs_guard_refuses_lint_groups_that_waive_the_reader_ban() {
+    for (attribute, group) in [
+        ("allow", "clippy::style"),
+        ("allow", "clippy::all"),
+        ("expect", "warnings"),
+    ] {
+        let code = format!("#![{attribute}({group})]");
+        assert!(
+            fixture_source_violation(&code).is_some_and(|why| why.contains(group)),
+            "{code}"
+        );
+    }
+}
+
+fn fixture_source_violation(code: &str) -> Option<String> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    source_guard_violation(&root, &root.join("crates/katwork/src/lib.rs"), code)
+}
+
+#[test]
+fn the_docx_rs_guard_refuses_attribute_macro_fragments() {
+    for code in [
+        r#"macro_rules! module { ($a:meta) => { #[$a] mod probe; } }
+           module!(path = "../../../docs/canary.rs");"#,
+        r#"macro_rules! module { ($n:ident) => { #[$n = "../../../docs/canary.rs"] mod probe; } }
+           module!(path);"#,
+        r#"macro_rules! module { ($a:meta) => { #![$a] } }
+           module!(r#path = "../../../docs/canary.rs");"#,
+        // The `#` or the bracket group arrives through a `tt` fragment.
+        r#"macro_rules! m { ($a:tt) => { # $a mod zz; } }
+           m!([path = "../../../docs/canary.rs"]);"#,
+        r#"macro_rules! h { ($h:tt) => { $h [path = "../../../docs/canary.rs"] mod yy; } }
+           h!(#);"#,
+        r#"macro_rules! w { ($a:tt) => { # $a fn f() {} } }
+           w!([allow(clippy::all)]);"#,
+        // The bracket group is built from fragments after a `#` passed as a `tt`.
+        r#"macro_rules! a { ($h:tt, $p:ident, $v:tt) => { $h [$p = $v] mod yy; } }
+           a!(#, path, "../../outside.rs");"#,
+        r#"macro_rules! e { ($h:tt $($t:tt)*) => { $h [$($t)*] mod zz; } }
+           e!(# path = "../../outside.rs");"#,
+        r#"macro_rules! w { ($h:tt, $l:ident) => { $h [$l(clippy::all)] fn f() {} } }
+           w!(#, allow);"#,
+    ] {
+        assert!(
+            fixture_source_violation(code).is_some_and(|why| why.contains("attribute fragment")),
+            "{code}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_docx_rs_guard_skips_symlinked_build_output() {
+    let dir = TestDir::new();
+    let fuzz = dir.0.join("fuzz");
+    let build = dir.0.join("build");
+    std::fs::create_dir(&fuzz).unwrap();
+    std::fs::create_dir(&build).unwrap();
+    std::fs::write(build.join("probe.rs"), "").unwrap();
+    std::os::unix::fs::symlink(&build, fuzz.join("target")).unwrap();
+    let mut sources = Vec::new();
+    rust_files(&dir.0, &fuzz, &mut sources);
+    assert!(sources.is_empty());
+}
+
+#[test]
+fn the_docx_rs_guard_checks_applied_waivers() {
+    for (code, caught) in [
+        (
+            r#"const DESCRIPTION: &str = "allow(warnings) and #[allow(clippy::all)]";"#,
+            false,
+        ),
+        (
+            "#[allow(renamed_and_removed_lints, clippy::disallowed_method)] fn probe() {}",
+            true,
+        ),
+        (
+            "#[cfg_attr(all(), expect(clippy::style))] fn probe() {}",
+            true,
+        ),
+        (
+            r#"macro_rules! w { ($l:path) => { #[allow($l)] mod probe {} } } w!(clippy::style);"#,
+            true,
+        ),
+    ] {
+        assert_eq!(fixture_source_violation(code).is_some(), caught, "{code}");
+    }
 }
