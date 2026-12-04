@@ -387,50 +387,54 @@ async fn heartbeat_cannot_revive_lease_that_expires_during_policy_read(pool: PgP
     setup(&pool).await;
     let core = core(&pool);
     let c = claim(&core, "a").await.unwrap();
-    sqlx::query(
-        "UPDATE task_leases SET expires_at=clock_timestamp()+interval '1 second' WHERE task_id=$1",
-    )
-    .bind(c.task_id)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let mut tx = pool.begin().await.unwrap();
+    let mut task_gate = pool.begin().await.unwrap();
+    let task_pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *task_gate)
+        .await
+        .unwrap();
+    sqlx::query("SELECT id FROM tasks WHERE id=$1 FOR NO KEY UPDATE")
+        .bind(c.task_id)
+        .execute(&mut *task_gate)
+        .await
+        .unwrap();
+    let mut policy_gate = pool.begin().await.unwrap();
+    let policy_pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *policy_gate)
+        .await
+        .unwrap();
     // A concurrent schema operation can block a plain SELECT after both row locks were acquired.
     sqlx::query("LOCK TABLE workspaces IN ACCESS EXCLUSIVE MODE")
-        .execute(&mut *tx)
+        .execute(&mut *policy_gate)
         .await
         .unwrap();
     let other = pool.clone();
     let task = c.task_id;
     let epoch = c.lease_epoch;
     let renewal = tokio::spawn(async move {
-        lease::heartbeat(
-            &other,
-            task,
-            "a",
-            epoch,
-            TTL,
-            std::time::Duration::from_secs(5),
-        )
-        .await
+        lease::heartbeat(&other, task, "a", epoch, TTL, Duration::from_secs(120)).await
     });
-    waiting(&pool, "SELECT w.paused").await;
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        let expired: bool = sqlx::query_scalar(
-            "SELECT expires_at<=clock_timestamp() FROM task_leases WHERE task_id=$1",
-        )
-        .bind(task)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        if expired {
-            break;
-        }
-        assert!(std::time::Instant::now() < deadline);
-        tokio::task::yield_now().await;
-    }
-    tx.commit().await.unwrap();
+    // Start the expiry window only once the heartbeat is at its first task lock.
+    support::locks::wait_until_blocked_on(&pool, task_pid, "tasks").await;
+    sqlx::query(
+        "UPDATE task_leases SET expires_at=clock_timestamp()+interval '5 seconds' WHERE task_id=$1",
+    )
+    .bind(task)
+    .execute(&pool)
+    .await
+    .unwrap();
+    task_gate.commit().await.unwrap();
+    // Reaching the policy read proves both earlier lease checks passed.
+    support::locks::wait_until_blocked_on(&pool, policy_pid, "workspaces").await;
+    timeout(
+        Duration::from_secs(60),
+        sqlx::query("SELECT pg_sleep_until(expires_at) FROM task_leases WHERE task_id=$1")
+            .bind(task)
+            .execute(&pool),
+    )
+    .await
+    .expect("lease did not expire while the policy read waited")
+    .unwrap();
+    policy_gate.commit().await.unwrap();
     assert!(matches!(renewal.await.unwrap(), Err(KatError::LeaseLost)));
 }
 
