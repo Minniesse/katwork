@@ -449,6 +449,15 @@ def snippet(body):
 
 
 CASES = [
+    ('a later binding of the same name in another fn does not hide a short wait', {'crates/x/tests/t.rs':
+        'fn short() { let delay = 50; sleep(Duration::from_millis(delay)); }\n'
+        'fn long() { let delay = 5000; sleep(Duration::from_millis(delay)); }\n'}, 1),
+    ('a long binding alone is not a hit', {'crates/x/tests/t.rs':
+        'fn long() { let delay = 5000; sleep(Duration::from_millis(delay)); }\n'}, 0),
+    ('a mutable binding is unresolved', snippet('let mut delay = 5000; delay = 50; sleep(Duration::from_millis(delay));'), 1),
+    ('a shadowing binding wins', snippet('let d = 5000; let d = 50; sleep(Duration::from_millis(d));'), 1),
+    ('a binding of another fn does not resolve a parameter', {'crates/x/tests/t.rs':
+        'fn a() { let d = 5000; }\nfn b(d: u64) { sleep(Duration::from_millis(d)); }\n'}, 1),
     ('named const argument', {'crates/x/tests/t.rs':
         'const MS: u64 = 50;\nfn t() {\n    sleep(Duration::from_millis(MS)).await;\n}\n'}, 1),
     ('let-bound argument', snippet('let ms = 50; sleep(Duration::from_millis(ms)).await;'), 1),
