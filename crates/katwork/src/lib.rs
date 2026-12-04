@@ -1,3 +1,8 @@
+#![deny(clippy::allow_attributes, clippy::allow_attributes_without_reason)]
+// Clippy can skip assembled attribute spans. Forbid the reader-type lint as well,
+// so rustc rejects expanded waivers of lint groups that contain it.
+#![forbid(clippy::disallowed_types)]
+
 pub mod agent;
 pub mod artifacts;
 pub mod auth;

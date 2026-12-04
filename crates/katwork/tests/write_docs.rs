@@ -8,7 +8,12 @@ mod files;
 #[allow(dead_code)]
 mod support;
 
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::BTreeSet,
+    fs, io,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
 
 use async_trait::async_trait;
 use files::*;
@@ -2277,10 +2282,44 @@ fn the_docx_rs_guard_scans_source_folders_named_like_output() {
     );
 }
 
+/// Rustc writes an empty rule for each input after the output
+/// rules. Reading those rules also preserves spaces in paths and ignores Cargo's
+/// flattened artifact dep-info, which has no empty input rules.
+fn compiled_inputs(root: &Path, target: &Path) -> io::Result<BTreeSet<PathBuf>> {
+    fn visit(root: &Path, dir: &Path, inputs: &mut BTreeSet<PathBuf>) -> io::Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_type()?.is_dir() {
+                visit(root, &path, inputs)?;
+            } else if path.extension().is_some_and(|ext| ext == "d") {
+                let info = fs::read_to_string(&path)?;
+                let deps: Vec<_> = info
+                    .lines()
+                    .filter(|line| !line.starts_with("# env-dep:"))
+                    .filter_map(|line| line.strip_suffix(':'))
+                    .map(|file| root.join(file.replace(r"\ ", " ")))
+                    .collect();
+                // A workspace input identifies the unit even when Clippy lists
+                // its configuration before the crate root.
+                if deps
+                    .iter()
+                    .any(|file| file.starts_with(root.join("crates")))
+                {
+                    inputs.extend(deps);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    let mut inputs = BTreeSet::new();
+    visit(root, target, &mut inputs)?;
+    Ok(inputs)
+}
+
 #[test]
 fn compiled_docx_guard_uses_workspace_dep_info_inputs() {
-    use std::{collections::BTreeSet, fs, path::Path};
-
     let dir = TestDir::new();
     let target = dir.0.join("target");
     fs::create_dir_all(target.join("debug/build/core/out")).unwrap();
@@ -2463,9 +2502,36 @@ fn docx_rs_misuse(code: &str) -> Option<String> {
     None
 }
 
+/// Returns whether this source uses the DOCX builder. All other uses fail.
+fn check_docx_rs_names(relative: &Path, source: &str) -> bool {
+    let code = code_only(source);
+    for reader in DOCX_RS_READERS {
+        assert!(
+            word_at(&code, reader).is_empty(),
+            "{} names docx-rs's reader `{reader}`",
+            relative.display()
+        );
+    }
+    if word_at(&code, "docx_rs").is_empty() {
+        return false;
+    }
+    if let Some(why) = docx_rs_misuse(&code) {
+        panic!(
+            "{} uses docx-rs beyond its builder: {why}",
+            relative.display()
+        );
+    }
+    assert_eq!(
+        relative,
+        Path::new("crates/katwork/src/docs/write_docx.rs"),
+        "only the DOCX writer may use docx-rs"
+    );
+    true
+}
+
 #[test]
 fn katwork_never_reads_with_docx_rs() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .canonicalize()
         .unwrap();
@@ -2473,38 +2539,55 @@ fn katwork_never_reads_with_docx_rs() {
     rust_files(&root, &root.join("crates"), &mut files);
     rust_files(&root, &root.join("fuzz"), &mut files);
     assert!(files.len() > 50, "the scan found the workspace's sources");
-    let mut users = Vec::new();
+    let mut saw_writer = false;
     for path in files {
-        let source = std::fs::read_to_string(&path).unwrap();
-        let relative = path
-            .strip_prefix(&root)
-            .unwrap_or(&path)
-            .to_string_lossy()
-            .replace('\\', "/");
+        let source = fs::read_to_string(&path).unwrap();
+        let relative = path.strip_prefix(&root).unwrap_or(&path);
         if let Some(why) = source_guard_violation(&root, &path, &source) {
-            panic!("{relative}: {why}");
+            panic!("{}: {why}", relative.display());
         }
-        let code = code_only(&source);
-        for reader in DOCX_RS_READERS {
-            assert!(
-                word_at(&code, reader).is_empty(),
-                "{} names docx-rs's reader `{reader}`",
-                path.display()
-            );
-        }
-        if word_at(&code, "docx_rs").is_empty() {
+        saw_writer |= check_docx_rs_names(relative, &source);
+    }
+    assert!(saw_writer, "the DOCX writer uses docx-rs");
+}
+
+#[test]
+#[ignore = "requires dep-info from a full workspace build"]
+fn katwork_compiled_sources_never_read_with_docx_rs() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map_or_else(|| root.join("target"), |dir| root.join(dir));
+    let inputs = compiled_inputs(&root, &target)
+        .unwrap_or_else(|err| panic!("cannot read dep-info in {}: {err}", target.display()));
+    for krate in ["katbench", "katwork", "katwork-server", "katwork-thai"] {
+        assert!(
+            inputs.contains(&root.join("crates").join(krate).join("src/lib.rs")),
+            "no dep-info for {krate}; build the full workspace first"
+        );
+    }
+
+    let mut saw_writer = false;
+    let mut scanned = BTreeSet::new();
+    for path in inputs {
+        let path = path
+            .canonicalize()
+            .unwrap_or_else(|err| panic!("dep-info input {}: {err}", path.display()));
+        let relative = path.strip_prefix(&root).unwrap_or(&path);
+        if !scanned.insert(path.clone()) {
             continue;
         }
-        if let Some(why) = docx_rs_misuse(&code) {
-            panic!("{} uses docx-rs beyond its builder: {why}", path.display());
+        let bytes = fs::read(&path)
+            .unwrap_or_else(|err| panic!("dep-info input {}: {err}", relative.display()));
+        // Dep-info also lists data read through include_bytes! and include_str!.
+        // Rust modules must be UTF-8 and can have any extension.
+        if let Ok(source) = std::str::from_utf8(&bytes) {
+            saw_writer |= check_docx_rs_names(relative, source);
         }
-        users.push(path);
     }
-    assert!(
-        users.iter().all(|p| p.ends_with("src/docs/write_docx.rs")),
-        "only the DOCX writer may use docx-rs: {users:?}"
-    );
-    assert_eq!(users.len(), 1, "the DOCX writer uses docx-rs");
+    assert!(saw_writer, "dep-info includes the DOCX writer");
 }
 
 #[test]
@@ -3350,17 +3433,4 @@ fn the_docx_rs_guard_checks_applied_waivers() {
     ] {
         assert_eq!(fixture_source_violation(code).is_some(), caught, "{code}");
     }
-}
-
-fn compiled_inputs(
-    root: &std::path::Path,
-    _: &std::path::Path,
-) -> std::io::Result<std::collections::BTreeSet<std::path::PathBuf>> {
-    let mut sources = Vec::new();
-    for folder in ["crates", "fuzz"] {
-        if root.join(folder).is_dir() {
-            rust_files(root, &root.join(folder), &mut sources);
-        }
-    }
-    Ok(sources.into_iter().collect())
 }

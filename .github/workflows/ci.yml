@@ -73,6 +73,8 @@ jobs:
       - run: cargo test -p katwork --locked --features smoke-fixtures --test smoke_fixtures
         env:
           DATABASE_URL: ${{ steps.postgres.outputs.database_url }}
+      - name: Check DOCX reader ban across compiled sources
+        run: cargo test --workspace --locked --test write_docs katwork_compiled_sources_never_read_with_docx_rs -- --exact --ignored
       - name: Check Compose configuration and build the release image
         env:
           CARGO_FEATURES: smoke-fixtures
