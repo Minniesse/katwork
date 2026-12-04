@@ -24,11 +24,11 @@ class TestFirst(unittest.TestCase):
         self.write(SOURCE, PRODUCTION)
         self.base = self.commit("Base")
 
-    def git(self, *args):
+    def git(self, *args, check=True):
         return subprocess.run(
             ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
              "-c", "commit.gpgSign=false", "-c", "core.hooksPath=/dev/null", *args],
-            cwd=self.root, check=True, capture_output=True, text=True,
+            cwd=self.root, check=check, capture_output=True, text=True,
         ).stdout.strip()
 
     def write(self, path, content):
@@ -132,8 +132,7 @@ class TestFirst(unittest.TestCase):
 
     def conflict(self, other):
         """Start a merge of `other` that stops on conflicts, as a builder's merge does."""
-        subprocess.run(["git", "merge", "--no-ff", "--no-commit", other], cwd=self.root,
-                       capture_output=True, text=True)
+        self.git("merge", "--no-ff", "--no-commit", other, check=False)
 
     def test_conflicting_tests_kept_by_a_merge_are_not_new(self):
         self.write(SOURCE, self.MODULE)
