@@ -96,6 +96,16 @@ class TestFirst(unittest.TestCase):
         self.git("merge", "--no-ff", "--no-edit", "main")
         self.expect(0, base=current_base)
 
+    def test_clean_merge_of_base_work_with_tests_and_code_passes(self):
+        self.git("branch", "side")
+        self.mixed("Base work with its own test (waived upstream)\n\ntest-first: n/a (Fixture.)")
+        current_base = self.git("rev-parse", "HEAD")
+        self.git("switch", "-q", "side")
+        self.write("notes.md", "Side branch\n")
+        self.commit("Advance the PR branch")
+        self.git("merge", "--no-ff", "--no-edit", "main")
+        self.expect(0, base=current_base)
+
     def test_merge_that_adds_a_test_and_code_fails(self):
         current_base = self.diverge()
         self.git("merge", "--no-ff", "--no-commit", "main")
@@ -133,6 +143,14 @@ class TestFirst(unittest.TestCase):
         self.write("src/b.rs", test)
         self.write(SOURCE, "mod a;\nmod b;\n")
         self.commit("Split the tests out of module a")
+        self.expect(0, base=base)
+
+    def test_renamed_nameless_test_file_is_not_a_new_test(self):
+        self.write("tests/data.json", "{}\n")
+        base = self.commit("Add test data")
+        self.git("mv", "tests/data.json", "tests/moved.json")
+        self.write(SOURCE, FIX)
+        self.commit("Move the test data and change the code")
         self.expect(0, base=base)
 
     def test_new_test_in_a_new_module_still_fails(self):
@@ -210,12 +228,13 @@ class TestFirst(unittest.TestCase):
         self.expect(1, violation=mixed, path=TEST_PATH)
 
     def test_cfg_test_file_with_helper_and_test_is_test_only(self):
-        self.write("src/support.rs", "#![cfg(test)]\npub fn fixture() {}\n" + TEST)
+        support = "#![cfg(test)]\nuse std::fmt;\npub fn fixture() {}\n" + TEST
+        self.write("src/support.rs", support)
         self.write(SOURCE, FIX)
         mixed = self.commit("Add test-only module and change code")
         self.expect(1, violation=mixed, path="src/support.rs")
         self.git("reset", "-q", "--hard", "HEAD~1")
-        self.write("src/support.rs", "#![cfg(test)]\npub fn fixture() {}\n" + TEST)
+        self.write("src/support.rs", support)
         self.commit("Add test-only module")
         self.expect(0)
 
