@@ -74,9 +74,9 @@ check() {
         if ($4 != "-" || $5 != "-" || $6 != "-" || $7 != "-" || $8 != "-" || $9 != "-")
           fail("the bridge must use - for its build inputs")
       } else {
-        if ($4 == "-" || $4 !~ /^[a-z0-9_-]+$/) fail("invalid cli_package")
-        if ($5 == "-" || $5 !~ /^[a-z0-9_-]+$/) fail("invalid cli_bin")
-        if ($7 !~ /^apps\/[a-z0-9_-]+$/) fail("invalid web_dir")
+        if ($4 != app "-cli") fail("cli_package must be " app "-cli")
+        if ($5 != app "-cli") fail("cli_bin must be " app "-cli")
+        if ($7 != "apps/" app "-web") fail("web_dir must be apps/" app "-web")
         if ($9 != "-" && $9 !~ /^[a-z0-9_-]+::[A-Za-z0-9_]+$/) fail("invalid thai_gate")
         if ((app in needthai) && $9 == "-") fail(app " needs its thai_gate")
         check_features($6, "features"); check_features($8, "web_features")
