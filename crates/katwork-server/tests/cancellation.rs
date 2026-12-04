@@ -2,6 +2,8 @@
     clippy::disallowed_methods,
     reason = "Test fixtures drain SQL; cancellation probes deliberately drop futures"
 )]
+#[path = "support/auth_clock.rs"]
+mod auth_clock;
 #[path = "../../katwork/tests/support/cancel.rs"]
 mod cancel;
 #[allow(dead_code, reason = "Shared HTTP fixture helpers")]
@@ -83,7 +85,10 @@ async fn cancelled_auth_transaction_closes_connection(pool: PgPool) {
         .execute(&mut *blocker)
         .await
         .unwrap();
-    drop_waiting(&pool, pid, login(&app, &password)).await;
+    {
+        let _clock = auth_clock::pause_during_io();
+        drop_waiting(&pool, pid, login(&app, &password)).await;
+    }
     blocker.rollback().await.unwrap();
     assert_closed(&pool, &single, pid).await;
     let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions")
@@ -273,12 +278,16 @@ async fn cancelled_member_change(pool: PgPool, operation: &str) {
         .await
         .unwrap();
     let (method, path, body) = member_change(&workspace, operation);
-    drop_waiting(
-        &pool,
-        pid,
-        request(&app, method, &path, body, Some(&cookie)),
-    )
-    .await;
+    {
+        // An invite waits for an Argon2 slot before it reaches the lock.
+        let _clock = auth_clock::pause_during_io();
+        drop_waiting(
+            &pool,
+            pid,
+            request(&app, method, &path, body, Some(&cookie)),
+        )
+        .await;
+    }
     blocker.rollback().await.unwrap();
     assert_closed(&pool, &single, pid).await;
 }
@@ -420,8 +429,17 @@ async fn workspace_change_barrier(pool: PgPool, operation: &str, cancel_request:
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn cancelled_kat_update_closes_connection(pool: PgPool) {
-    workspace_change_barrier(pool, "update", true).await;
+async fn cancelled_kat_update_closes_connection(
+    opts: PgPoolOptions,
+    conn: sqlx::postgres::PgConnectOptions,
+) {
+    let pool = opts
+        .acquire_timeout(Duration::from_secs(120))
+        .connect_with(conn)
+        .await
+        .unwrap();
+    workspace_change_barrier(pool.clone(), "update", true).await;
+    pool.close().await;
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
 async fn cancelled_team_add_member_closes_connection(pool: PgPool) {
