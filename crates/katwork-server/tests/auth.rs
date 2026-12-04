@@ -142,6 +142,7 @@ async fn reset_token_expires_after_30_minutes(pool: PgPool) {
 
 #[sqlx::test(migrations = "../katwork/migrations")]
 async fn reset_revokes_existing_sessions(pool: PgPool) {
+    let _clock = auth_clock::pause_during_io();
     let (id, password) = user(&pool).await;
     let app = app(&pool, None);
     let first = cookie(&login(&app, &password).await);
@@ -163,6 +164,7 @@ async fn reset_revokes_existing_sessions(pool: PgPool) {
 
 #[sqlx::test(migrations = "../katwork/migrations")]
 async fn logout_revokes_cookie_and_expired_sessions_fail(pool: PgPool) {
+    let _clock = auth_clock::pause_during_io();
     let (_, password) = user(&pool).await;
     let app = app(&pool, None);
     let token = cookie(&login(&app, &password).await);
@@ -322,6 +324,7 @@ async fn auth_rejects_invalid_json_and_oversized_bodies(pool: PgPool) {
 
 #[sqlx::test(migrations = "../katwork/migrations")]
 async fn weak_or_oversized_password_does_not_consume_reset_token(pool: PgPool) {
+    let _clock = auth_clock::pause_during_io();
     let (id, _) = user(&pool).await;
     let token = reset_token(&pool, id).await;
     let app = app(&pool, None);
@@ -415,6 +418,7 @@ async fn duplicate_session_cookies_fail_closed(pool: PgPool) {
 
 #[sqlx::test(migrations = false)]
 async fn migration_normalizes_existing_email_and_login_accepts_any_case(pool: PgPool) {
+    let _clock = auth_clock::pause_during_io();
     let mut old = sqlx::migrate!("../katwork/migrations");
     old.migrations = old
         .iter()
@@ -563,6 +567,7 @@ async fn concurrent_invite_accept_consumes_once(pool: PgPool) {
 
 #[sqlx::test(migrations = "../katwork/migrations")]
 async fn weak_password_does_not_consume_invite_token(pool: PgPool) {
+    let _clock = auth_clock::pause_during_io();
     let (id, _) = user(&pool).await;
     let token = issued(&pool, id, "invite").await;
     let app = app(&pool, None);
@@ -592,6 +597,7 @@ async fn weak_password_does_not_consume_invite_token(pool: PgPool) {
 
 #[sqlx::test(migrations = "../katwork/migrations")]
 async fn successful_logins_never_lock_out(pool: PgPool) {
+    let _clock = auth_clock::pause_during_io();
     let (_, password) = user(&pool).await;
     let app = app(&pool, None);
     for _ in 0..30 {
@@ -617,6 +623,7 @@ async fn a_successful_login_clears_the_failure_count(pool: PgPool) {
 
 #[sqlx::test(migrations = "../katwork/migrations")]
 async fn reset_confirm_clears_login_lockout(pool: PgPool) {
+    let _clock = auth_clock::pause_during_io();
     let (id, password) = user(&pool).await;
     let app = app(&pool, None);
     let wrong = Uuid::now_v7().to_string();
@@ -720,6 +727,7 @@ fn local_space() -> Option<katwork::types::SpacePolicy> {
 
 #[sqlx::test(migrations = "../katwork/migrations")]
 async fn concurrent_create_user_creates_one_new_workspace(pool: PgPool) {
+    let _clock = auth_clock::pause_during_io();
     use katwork::{
         auth::accounts::{WorkspaceRef, create_user},
         tenancy::Role,
@@ -765,6 +773,7 @@ async fn concurrent_create_user_creates_one_new_workspace(pool: PgPool) {
 
 #[sqlx::test(migrations = "../katwork/migrations")]
 async fn concurrent_create_user_for_one_email_creates_one_account(pool: PgPool) {
+    let _clock = auth_clock::pause_during_io();
     use katwork::{
         auth::accounts::{WorkspaceRef, create_user},
         tenancy::Role,
