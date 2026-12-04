@@ -2352,6 +2352,81 @@ docs/compiled\ module.txt:
     );
 }
 
+#[test]
+fn compiled_docx_guard_does_not_use_debug_inputs_for_release() {
+    let dir = TestDir::new();
+    let debug = dir.0.join("target/debug");
+    let release = dir.0.join("target/release");
+    fs::create_dir_all(&debug).unwrap();
+    fs::create_dir_all(&release).unwrap();
+    fs::write(
+        debug.join("server.d"),
+        "server.d: crates/katwork-server/src/main.rs\n\ncrates/katwork-server/src/main.rs:\n",
+    )
+    .unwrap();
+
+    let inputs = compiled_inputs_for_build(&dir.0, &dir.0, &release).unwrap();
+    assert!(inputs.is_empty(), "release saw debug inputs: {inputs:?}");
+}
+
+#[test]
+fn compiled_docx_guard_resolves_the_fuzz_build_inputs() {
+    let dir = TestDir::new();
+    let fuzz = dir.0.join("fuzz");
+    let out = fuzz.join("target/example-linux/release/deps");
+    fs::create_dir(dir.0.join("target")).unwrap();
+    fs::create_dir_all(&out).unwrap();
+    fs::write(
+        out.join("docx.d"),
+        r"docx.d: fuzz_targets/docx.rs ../docs/compiled\ module.txt
+
+fuzz_targets/docx.rs:
+../docs/compiled\ module.txt:
+",
+    )
+    .unwrap();
+
+    assert_eq!(
+        compiled_inputs_for_build(&dir.0, &fuzz, &fuzz.join("target")).unwrap(),
+        BTreeSet::from([
+            fuzz.join("fuzz_targets/docx.rs"),
+            fuzz.join("../docs/compiled module.txt"),
+        ])
+    );
+}
+
+fn compiled_inputs_for_build(root: &Path, _: &Path, _: &Path) -> io::Result<BTreeSet<PathBuf>> {
+    compiled_inputs(root, &root.join("target"))
+}
+
+#[test]
+fn only_the_docx_builder_depends_directly_on_docx_rs() {
+    let output = std::process::Command::new(env!("CARGO"))
+        .args(["metadata", "--locked", "--no-deps", "--format-version", "1"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let metadata: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let users: Vec<_> = metadata["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|package| {
+            package["dependencies"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|dependency| dependency["name"] == "docx-rs")
+        })
+        .map(|package| package["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(users, ["katwork-docx-builder"]);
+}
+
 /// docx-rs's reader functions, which no KatWork source may name in any form (clippy's
 /// `disallowed-methods` also bans them, following renames and re-exports).
 const DOCX_RS_READERS: &[&str] = &[
