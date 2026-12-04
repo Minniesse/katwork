@@ -3206,6 +3206,13 @@ fn the_docx_rs_guard_refuses_attribute_macro_fragments() {
            module!(path);"#,
         r#"macro_rules! module { ($a:meta) => { #![$a] } }
            module!(r#path = "../../../docs/canary.rs");"#,
+        // The `#` or the bracket group arrives through a `tt` fragment.
+        r#"macro_rules! m { ($a:tt) => { # $a mod zz; } }
+           m!([path = "../../../docs/canary.rs"]);"#,
+        r#"macro_rules! h { ($h:tt) => { $h [path = "../../../docs/canary.rs"] mod yy; } }
+           h!(#);"#,
+        r#"macro_rules! w { ($a:tt) => { # $a fn f() {} } }
+           w!([allow(clippy::all)]);"#,
     ] {
         assert!(
             fixture_source_violation(code).is_some_and(|why| why.contains("attribute fragment")),
