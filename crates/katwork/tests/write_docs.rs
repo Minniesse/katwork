@@ -2277,6 +2277,40 @@ fn the_docx_rs_guard_scans_source_folders_named_like_output() {
     );
 }
 
+#[test]
+fn compiled_docx_guard_uses_workspace_dep_info_inputs() {
+    use std::{collections::BTreeSet, fs, path::Path};
+
+    let dir = TestDir::new();
+    let target = dir.0.join("target");
+    fs::create_dir_all(target.join("debug/build/core/out")).unwrap();
+    let dep = target.join("debug/build/core/out/core.d");
+    fs::write(
+        dep,
+        r"target/debug/build/core/out/core.d: crates/katwork/src/lib.rs docs/compiled\ module.txt
+
+crates/katwork/src/lib.rs:
+docs/compiled\ module.txt:
+
+# env-dep:EXAMPLE
+",
+    )
+    .unwrap();
+    fs::write(
+        target.join("debug/external.d"),
+        "external.d: /registry/other/src/lib.rs /registry/other/module.rs\n\n/registry/other/src/lib.rs:\n/registry/other/module.rs:\n",
+    )
+    .unwrap();
+
+    assert_eq!(
+        compiled_inputs(&dir.0, &target).unwrap(),
+        BTreeSet::from([
+            dir.0.join(Path::new("crates/katwork/src/lib.rs")),
+            dir.0.join(Path::new("docs/compiled module.txt")),
+        ])
+    );
+}
+
 /// docx-rs's reader functions, which no KatWork source may name in any form (clippy's
 /// `disallowed-methods` also bans them, following renames and re-exports).
 const DOCX_RS_READERS: &[&str] = &[
@@ -3314,4 +3348,17 @@ fn the_docx_rs_guard_checks_applied_waivers() {
     ] {
         assert_eq!(fixture_source_violation(code).is_some(), caught, "{code}");
     }
+}
+
+fn compiled_inputs(
+    root: &std::path::Path,
+    _: &std::path::Path,
+) -> std::io::Result<std::collections::BTreeSet<std::path::PathBuf>> {
+    let mut sources = Vec::new();
+    for folder in ["crates", "fuzz"] {
+        if root.join(folder).is_dir() {
+            rust_files(root, &root.join(folder), &mut sources);
+        }
+    }
+    Ok(sources.into_iter().collect())
 }
