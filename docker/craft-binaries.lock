@@ -1,7 +1,7 @@
 # The Craft forks KatWork builds (plan Task 13, R28), checked by scripts/check-craft-lock.sh.
 # app repo commit cli_package cli_bin features web_dir web_features thai_gate
 # features and web_features follow --no-default-features ("-" for none); thai_gate is <package>::<test> or "-".
-# One row pins each fork's merged commit. The KatWork build also sets FIGCRAFT_DEFAULT_SERVER to empty
+# Rows are added with each fork's merged commit. The KatWork build also sets FIGCRAFT_DEFAULT_SERVER to empty
 # for FigCraft (no default sharing server; the collab gate is off, so nothing reads it).
 gridcraft https://github.com/Minniesse/gridcraft 9c5df5a1d271b47a3eeb22dd1f74a258622c44a0 gridcraft-cli gridcraft-cli - apps/gridcraft-web - -
 deckcraft https://github.com/Minniesse/deckcraft ff39c833e6e8b7d51be329f372e8766add75b9ea deckcraft-cli deckcraft-cli - apps/deckcraft-web - -
