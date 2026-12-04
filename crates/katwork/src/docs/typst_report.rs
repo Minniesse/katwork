@@ -100,7 +100,12 @@ pub fn check_pdf_content(content: &DocContent) -> Result<(), String> {
         }),
     );
     for text in texts {
-        if let Some(c) = text.chars().find(|&c| !typst_world::covers(c)) {
+        // A soft hyphen is in the fonts but Typst may draw it as a hyphen at a line break,
+        // which would put a hyphen inside a cited figure.
+        if let Some(c) = text
+            .chars()
+            .find(|&c| c == '\u{00AD}' || !typst_world::covers(c))
+        {
             return Err(format!("unsupported_character U+{:04X}", c as u32));
         }
     }
@@ -121,11 +126,30 @@ fn ends_run(c: char) -> bool {
 /// unbreakable run wider than its line runs off the page, where the reader hides it. The
 /// zero-width space is invisible to `match_key`, so a claim still reads back whole.
 fn soften(text: &str, fit: usize) -> String {
+    soften_runs(text, fit, false)
+}
+
+/// Whether `run` is a figure: digits with the signs, separators and percent sign of a number.
+fn is_figure(run: &[&str]) -> bool {
+    run.iter().any(|c| c.chars().all(|c| c.is_ascii_digit()))
+        && run
+            .iter()
+            .all(|c| c.chars().all(|c| c.is_ascii_digit() || ",.-+%".contains(c)))
+}
+
+/// `soften`, but with `keep_figures` a figure is never given a break, however long: a table
+/// cell must not split a number into two. A figure wider than the page then runs off it, and
+/// the overflow check after the export refuses the report.
+fn soften_runs(text: &str, fit: usize, keep_figures: bool) -> String {
     use unicode_segmentation::UnicodeSegmentation;
     let mut out = String::with_capacity(text.len());
     let mut run: Vec<&str> = Vec::new();
     let flush = |run: &mut Vec<&str>, out: &mut String| {
-        let join = if run.len() > fit { "\u{200B}" } else { "" };
+        let join = if run.len() > fit && !(keep_figures && is_figure(run)) {
+            "\u{200B}"
+        } else {
+            ""
+        };
         out.push_str(&run.join(join));
         run.clear();
     };
@@ -202,13 +226,13 @@ const CELL_INSET_PT: f64 = 2.0;
 /// Average glyph width of a wide-ish Latin character, in ems.
 const GLYPH_EMS: f64 = 1.0;
 
-fn inlines_value(inlines: &[Inline], fit: usize) -> Value {
+fn inlines_value(inlines: &[Inline], fit: usize, keep_figures: bool) -> Value {
     inlines
         .iter()
         .map(|inline| match inline {
-            Inline::Text(text) => json!(soften(text, fit)),
+            Inline::Text(text) => json!(soften_runs(text, fit, keep_figures)),
             Inline::Claim(c) => {
-                json!({"claim": {"text": soften(&c.claim.text, fit), "cite": c.claim.cite}})
+                json!({"claim": {"text": soften_runs(&c.claim.text, fit, keep_figures), "cite": c.claim.cite}})
             }
         })
         .collect()
@@ -231,13 +255,18 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
     for block in &content.blocks {
         match block {
             ContentBlock::Heading { level, text } => {
-                blocks.push(json!({"type": "heading", "level": level, "text": inlines_value(text, HEADING_FIT)}));
+                blocks.push(json!({"type": "heading", "level": level, "text": inlines_value(text, HEADING_FIT, false)}));
             }
             ContentBlock::Paragraph { text } => {
-                blocks.push(json!({"type": "paragraph", "text": inlines_value(text, BODY_FIT)}));
+                blocks.push(
+                    json!({"type": "paragraph", "text": inlines_value(text, BODY_FIT, false)}),
+                );
             }
             ContentBlock::List { ordered, items } => {
-                let items: Vec<Value> = items.iter().map(|i| inlines_value(i, BODY_FIT)).collect();
+                let items: Vec<Value> = items
+                    .iter()
+                    .map(|i| inlines_value(i, BODY_FIT, false))
+                    .collect();
                 blocks.push(json!({"type": "list", "ordered": ordered, "items": items}));
             }
             ContentBlock::Table { header, rows } => {
@@ -275,7 +304,7 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
                         for c in first..last {
                             match row.get(c).zip(starts[r].get(c)) {
                                 Some((cell, &at)) => {
-                                    cells.push(inlines_value(cell, fit));
+                                    cells.push(inlines_value(cell, fit, true));
                                     order.extend(at..at + claims_in(cell));
                                 }
                                 None => cells.push(json!([])),

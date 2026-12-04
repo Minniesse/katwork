@@ -1,6 +1,8 @@
 // KatWork's PDF report. Every string comes from /data.json and is inserted as a value, never
 // parsed as markup or code, so a Kat's text is always literal.
 #let data = json("/data.json")
+// One `set page`, no page breaks: layout must stay on the calling thread for the deadline and
+// memory budget.
 #set page(paper: "a4", margin: 2.5cm)
 #set text(font: ("Sarabun", "Noto Sans Thai"), lang: "th", size: 11pt)
 #set par(justify: false, linebreaks: "simple")
@@ -22,7 +24,7 @@
   } else if b.type == "table" {
     // The header is an ordinary first row, so it is never repeated on a later page.
     let cell(i, c) = if b.head and i == 0 { strong[#inl(c)] } else { [#inl(c)] }
-    text(size: b.size * 1pt, table(columns: (1fr,) * b.rows.at(0).len(), inset: 2pt,
+    text(size: b.size * 1pt, table(columns: (auto,) * b.rows.at(0).len(), inset: 2pt,
       ..b.rows.enumerate().map(((i, r)) => r.map(c => cell(i, c))).flatten()))
   }
 }
