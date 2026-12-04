@@ -143,7 +143,8 @@ one year (HSTS); the policy does not preload the domain or cover subdomains.
 
 The override trusts only Caddy at `172.31.250.2`, on subnet `172.31.250.0/29`.
 The app uses `172.31.250.3`, so it cannot take Caddy's address during startup.
-That subnet must be free on your host. Keep `KATWORK_TRUSTED_PROXIES` limited to
+That subnet must be free on your host; if it is not, set `KATWORK_EDGE_PREFIX` to the
+first three octets of a free /29 (default `172.31.250`). Keep `KATWORK_TRUSTED_PROXIES` limited to
 proxies you operate. Caddy keeps event streams uncompressed and flushes them
 immediately. It bounds header and idle waits and enables TCP keepalive on the
 browser connection. The app still limits total connections and authenticated
