@@ -53,11 +53,12 @@ check() {
       while ((status = (getline line < file)) > 0) {
         if (line ~ /^[ \t]*(#|$)/) continue
         if (split(line, fields) == 5 && fields[1] == package && fields[2] == target) {
-          if (fields[3] != features) { close(file); return 0 }
+          if ((fields[3] "") != (features "")) { close(file); return 0 }
           matched = 1
         }
       }
       close(file)
+      # A read error can follow a matching row, so require EOF.
       return status == 0 && matched
     }
     /\r/ { fail("CR in line"); next }
