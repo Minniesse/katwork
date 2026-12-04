@@ -98,8 +98,15 @@ async fn double_reclaim_closes_one_run_and_grants_one_epoch(pool: PgPool) {
 async fn heartbeat_rechecks_expiry_after_waiting_for_lease_row(pool: PgPool) {
     setup(&pool).await;
     let core = core(&pool);
-    let c = claim(&core, "a").await.unwrap();
+    let c = lease::claim(&core, "a", Duration::from_secs(3600), &Limits::default())
+        .await
+        .unwrap()
+        .unwrap();
     let mut tx = pool.begin().await.unwrap();
+    let holder_pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
     sqlx::query("SELECT task_id FROM task_leases WHERE task_id=$1 FOR NO KEY UPDATE")
         .bind(c.task_id)
         .execute(&mut *tx)
@@ -109,17 +116,9 @@ async fn heartbeat_rechecks_expiry_after_waiting_for_lease_row(pool: PgPool) {
     let task = c.task_id;
     let epoch = c.lease_epoch;
     let renewal = tokio::spawn(async move {
-        lease::heartbeat(
-            &other,
-            task,
-            "a",
-            epoch,
-            TTL,
-            std::time::Duration::from_secs(5),
-        )
-        .await
+        lease::heartbeat(&other, task, "a", epoch, TTL, Duration::from_secs(120)).await
     });
-    waiting(&pool, "SELECT task_id FROM task_leases").await;
+    support::locks::wait_until_blocked_on(&pool, holder_pid, "task_leases").await;
     sqlx::query(
         "UPDATE task_leases SET expires_at=clock_timestamp()-interval '1 second' WHERE task_id=$1",
     )
