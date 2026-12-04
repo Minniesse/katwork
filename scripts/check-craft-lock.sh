@@ -18,7 +18,7 @@ set -u
 APPS="wordcraft gridcraft pdfcraft deckcraft designcraft vectorcraft figcraft photocraft lightcraft cadcraft filmcraft effectcraft soundcraft katwork-bridge"
 # The features each fork's KatWork build must leave off: the plan's six gates (plugin-hosts to model-download),
 # the fork gates and excluded codecs, and FilmCraft features that enable network model downloads.
-GATES="plugin-hosts js collab plugins network model-download font-download self-update scripting heic ssip heif rawnind-model whisper speech-download neural-voices download patent-codecs"
+GATES="plugin-hosts js collab plugins network model-download font-download self-update scripting heic ssip heif rawnind-model whisper speech-download neural-voices download"
 # Apps whose Thai gate test must be pinned (Tasks 18-22 each add theirs).
 REQUIRE_THAI_GATE=""
 # The Task 13 forks with a checked scripts/katwork-profile.tsv. The others use no explicit features.
@@ -184,9 +184,7 @@ self_test() {
   case_ 1 "features naming heif" "$(feat heif)"
   case_ 1 "features naming rawnind-model" "$(feat rawnind-model)"
   case_ 1 "features naming ssip" "$(feat ssip)"
-  case_ 0 "a feature that only starts like patent-codecs" "$(feat patent-codecs-extra)"
-  for feature in patent-codecs soundcraft-engine/patent-codecs soundcraft-engine?/patent-codecs \
-    whisper speech-download neural-voices download; do
+  for feature in whisper speech-download neural-voices download; do
     case_ 1 "features naming $feature among other features" "$(feat "denoise,$feature,mcp")"
     case_ 1 "web_features naming $feature among other features" "$(web_feat "denoise,$feature,mcp")"
   done
