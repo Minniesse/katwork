@@ -553,10 +553,13 @@ fn first_run_and_profile_configuration() {
                 config["services"]["caddy"]["depends_on"]["katwork"]["condition"],
                 "service_healthy"
             );
-            assert_eq!(app["networks"]["edge"]["ipv4_address"], "172.31.250.3");
+            assert_eq!(
+                app["networks"]["edge"]["ipv4_address"],
+                format!("{}.3", stack.edge)
+            );
             assert_eq!(
                 app["environment"]["KATWORK_TRUSTED_PROXIES"],
-                "172.31.250.2"
+                format!("{}.2", stack.edge)
             );
             assert_eq!(
                 app["environment"]["KATWORK_PUBLIC_URL"],
