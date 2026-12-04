@@ -123,6 +123,153 @@ class TestFirst(unittest.TestCase):
         self.commit("Merge nested branch")
         self.expect(1, violation=mixed, path="tests/second.rs", base=current_base)
 
+    MODULE = ("pub fn f() -> u8 { 1 }\n#[cfg(test)]\nmod tests {\n    #[test]\n"
+              "    fn base() {\n        assert_eq!(1, 1);\n    }\n}\npub fn after() -> u8 { 0 }\n")
+
+    def add_test(self, name):
+        body = f"    #[test]\n    fn {name}() {{\n        assert!(true);\n    }}\n"
+        return self.MODULE.replace("}\npub fn after", body + "}\npub fn after")
+
+    def conflict(self, other):
+        """Start a merge of `other` that stops on conflicts, as a builder's merge does."""
+        subprocess.run(["git", "merge", "--no-ff", "--no-commit", other], cwd=self.root,
+                       capture_output=True, text=True)
+
+    def test_conflicting_tests_kept_by_a_merge_are_not_new(self):
+        self.write(SOURCE, self.MODULE)
+        base = self.commit("Add module with a test")
+        self.git("branch", "side")
+        self.write(SOURCE, self.add_test("main_t"))
+        current_base = self.commit("Main adds a test")
+        self.git("switch", "-q", "side")
+        self.write(SOURCE, self.add_test("pr_t"))
+        self.commit("PR adds a test")
+        self.conflict("main")
+        self.write(SOURCE, self.add_test("main_t").replace("}\npub fn after", "    #[test]\n"
+                   "    fn pr_t() {\n        assert!(true);\n    }\n}\npub fn after"))
+        self.commit("Merge main")
+        self.expect(0, base=current_base)
+
+    def test_conflicting_test_files_and_code_resolved_from_parents_pass(self):
+        self.write(SOURCE, PRODUCTION)
+        self.write("tests/it.rs", "#[test]\nfn base() {}\n")
+        base = self.commit("Add test file")
+        self.git("branch", "side")
+        self.write("tests/it.rs", "#[test]\nfn base() {}\n#[test]\nfn main_t() {}\n")
+        self.write(SOURCE, "pub fn value() -> u8 { 5 }\n")
+        current_base = self.commit("Main adds a test and edits the code")
+        self.git("switch", "-q", "side")
+        self.write("tests/it.rs", "#[test]\nfn base() {}\n#[test]\nfn pr_t() {}\n")
+        self.write(SOURCE, "pub fn value() -> u8 { 6 }\n")
+        self.commit("PR adds a test and edits the code")
+        self.conflict("main")
+        self.write("tests/it.rs", "#[test]\nfn base() {}\n#[test]\nfn main_t() {}\n"
+                   "#[test]\nfn pr_t() {}\n")
+        self.write(SOURCE, "pub fn value() -> u8 { 5 }\n")
+        self.commit("Merge main")
+        self.expect(0, base=current_base)
+
+    def test_conflicted_merge_that_adds_a_test_and_new_code_fails(self):
+        base = self.base
+        self.git("branch", "side")
+        self.write(SOURCE, "pub fn value() -> u8 { 5 }\n")
+        current_base = self.commit("Main edits the code")
+        self.git("switch", "-q", "side")
+        self.write(SOURCE, "pub fn value() -> u8 { 6 }\n")
+        self.commit("PR edits the code")
+        self.conflict("main")
+        self.write(SOURCE, "pub fn value() -> u8 { 9 }\n")
+        self.write("tests/v.rs", "#[test]\nfn v() {}\n")
+        merge = self.commit("Merge main with a new test and new code")
+        self.expect(1, violation=merge, path="tests/v.rs", base=current_base)
+
+    def test_mixed_merge_is_repaired_against_the_automatic_merge(self):
+        self.git("branch", "side")
+        self.write("src/other.rs", "pub fn other() -> u8 { 1 }\n")
+        current_base = self.commit("Main adds a module")
+        self.git("switch", "-q", "side")
+        self.write("notes.md", "Side branch\n")
+        self.commit("Advance the PR branch")
+        self.git("merge", "--no-ff", "--no-commit", "main")
+        self.write("src/other.rs", "pub fn other() -> u8 { 2 }\n")
+        self.write(TEST_PATH, TEST)
+        self.commit("Merge main with hand edits")
+        self.write("src/other.rs", "pub fn other() -> u8 { 1 }\n")
+        (self.root / TEST_PATH).unlink()
+        self.commit("Undo the hand edits of the merge")
+        self.write(TEST_PATH, TEST)
+        self.commit("Add failing test")
+        self.write("src/other.rs", "pub fn other() -> u8 { 2 }\n")
+        self.commit("Fix return value")
+        self.expect(0, base=current_base)
+
+    def test_revert_of_a_test_swap_with_code_is_clean(self):
+        self.write(TEST_PATH, "#[test]\nfn old_one() {}\n")
+        base = self.commit("Add test")
+        self.write(TEST_PATH, "#[test]\nfn new_one() {}\n")
+        self.write(SOURCE, FIX)
+        mixed = self.commit("Swap the test and change the code")
+        self.git("revert", "--no-edit", mixed)
+        self.expect(0, base=base)
+
+    def test_lock_bump_hidden_behind_a_dev_dependency_fails(self):
+        manifest = '[package]\nname = "x"\n\n[dev-dependencies]\n'
+        lock = '[[package]]\nname = "serde"\nversion = "1.0.1"\n'
+        self.write("Cargo.toml", manifest)
+        self.write("Cargo.lock", lock)
+        base = self.commit("Add manifest")
+        self.write("Cargo.toml", manifest + 'helper = "1"\n')
+        self.write("Cargo.lock", lock.replace("1.0.1", "1.0.9") + '[[package]]\nname = "helper"\nversion = "1.0.0"\n')
+        self.write(TEST_PATH, TEST)
+        mixed = self.commit("Add a test, a dev-dependency and a serde bump")
+        self.expect(1, violation=mixed, path="Cargo.lock", base=base)
+
+    def test_lock_change_without_a_manifest_change_is_code(self):
+        self.write("Cargo.lock", '[[package]]\nname = "serde"\nversion = "1.0.1"\n')
+        base = self.commit("Add lock")
+        self.write("Cargo.lock", '[[package]]\nname = "serde"\nversion = "1.0.9"\n')
+        self.write(TEST_PATH, TEST)
+        mixed = self.commit("Add a test and bump the lock")
+        self.expect(1, violation=mixed, path="Cargo.lock", base=base)
+
+    def test_comment_in_a_script_is_not_code(self):
+        original = "def check():\n    return 1\n\nCASES = [\n]\n"
+        self.write("scripts/check.py", original)
+        base = self.commit("Install checker")
+        self.write("scripts/check.py", "# Fixtures for the first review round.\n" + original.replace(
+            "CASES = [\n", "CASES = [\n    ('empty input', 0),\n"))
+        self.commit("Add a fixture and a comment")
+        self.expect(0, base=base)
+
+    def test_helper_code_in_a_script_still_counts(self):
+        original = "def check():\n    return 1\n\nCASES = [\n]\n"
+        self.write("scripts/check.py", original)
+        base = self.commit("Install checker")
+        self.write("scripts/check.py", "def helper():\n    return 2\n\n" + original.replace(
+            "CASES = [\n", "CASES = [\n    ('empty input', 0),\n"))
+        mixed = self.commit("Add a fixture and a helper")
+        self.expect(1, violation=mixed, path="scripts/check.py", base=base)
+
+    def test_new_each_case_in_a_web_test_is_a_new_test(self):
+        suite = "it.each([[1, 2]])('adds %i', (a, b) => {});\n"
+        self.write("web/src/value.test.ts", suite)
+        self.write("web/src/value.ts", "export const value = 1;\n")
+        base = self.commit("Add web table test")
+        self.write("web/src/value.test.ts", suite.replace("[[1, 2]]", "[[1, 2], [3, 4]]"))
+        self.write("web/src/value.ts", "export const value = 2;\n")
+        mixed = self.commit("Add a table row with a code edit")
+        self.expect(1, violation=mixed, path="web/src/value.test.ts", base=base)
+
+    def test_regex_test_call_in_a_web_test_is_not_a_case(self):
+        suite = "it('one', () => { expect(1); });\n"
+        self.write("web/src/value.test.ts", suite)
+        self.write("web/src/value.ts", "export const value = 1;\n")
+        base = self.commit("Add web test")
+        self.write("web/src/value.test.ts", suite.replace("expect(1);", "expect(/a/.test('abc'));"))
+        self.write("web/src/value.ts", "export const value = 2;\n")
+        self.commit("Add a regex check and edit the code")
+        self.expect(0, base=base)
+
     def test_moving_a_file_with_a_test_module_is_not_a_new_test(self):
         self.write("src/a.rs", "pub fn a() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n"
                    "    fn t_a() {}\n}\n")
