@@ -88,11 +88,12 @@ self_test() {
   # case_ <want 0|1> <name> <rows>; FILL=0 leaves the other apps out, MODE=--allow-missing runs that mode.
   case_() {
     { echo '# lock'; [ "${FILL:-1}" = 1 ] && fill "$3"; printf '%s\n' "$3"; } > "$dir/lock"
-    REQUIRE_THAI_GATE=${THAI:-} check "$dir/lock" "${MODE:-}" > "$dir/out" 2>&1; got=$?
+    REQUIRE_THAI_GATE=${THAI:-} check "$dir/lock" "${MODE:-}" "${PROFILE_DIR:-}" > "$dir/out" 2>&1; got=$?
     if [ "$got" != "$1" ]; then
       echo "self-test FAIL: $2 (want $1, got $got)"; sed 's/^/  /' "$dir/out"; failed=1
     fi
   }
+  web_feat() { echo "$ok" | sed "s|apps/soundcraft-web - -|apps/soundcraft-web $1 -|"; }
   feat() { echo "$ok" | sed "s| soundcraft-cli - | soundcraft-cli $1 |"; }
   case_ 0 "a good row" "$ok"
   case_ 0 "a good row with a trailing tab-separated layout" "$(printf '%s' "$ok" | tr ' ' '\t')"
@@ -103,6 +104,7 @@ self_test() {
   case_ 1 "eight columns" "$(echo "$ok" | sed 's/ -$//')"
   case_ 1 "ten columns" "$ok extra"
   case_ 1 "a 39-character commit" "$(echo "$ok" | sed "s/$c/$(echo $c | cut -c1-39)/")"
+  case_ 1 "a 41-character commit" "$(echo "$ok" | sed "s/$c/${c}0/")"
   case_ 1 "an upper-case commit" "$(echo "$ok" | sed "s/$c/$(echo $c | tr a-f A-F)/")"
   case_ 1 "web_features naming plugins" "$(echo "$ok" | sed 's|apps/soundcraft-web - -|apps/soundcraft-web plugins -|')"
   case_ 1 "a gate among several features" "$(feat denoise,network)"
@@ -136,12 +138,59 @@ self_test() {
   case_ 1 "a gate through a dependency" "$(feat soundcraft-engine/plugin-hosts)"
   case_ 1 "a gate through an optional dependency" "$(feat soundcraft-engine?/plugin-hosts)"
   case_ 1 "web_features naming a gate through a dependency" "$(echo "$ok" | sed 's|apps/soundcraft-web - -|apps/soundcraft-web soundcraft-engine/plugins -|')"
-  case_ 1 "an unknown app" "$(echo "$ok" | sed 's/^soundcraft /noisecraft /')"
+  case_ 1 "an unknown app with its matching fork" "$(echo "$ok" | sed 's/^soundcraft /noisecraft /;s|Minniesse/soundcraft|Minniesse/noisecraft|')"
+  case_ 1 "another app's fork" "$(echo "$ok" | sed 's|Minniesse/soundcraft|Minniesse/gridcraft|')"
   case_ 1 "the upstream repo" "$(echo "$ok" | sed 's|Minniesse/soundcraft|storytold/soundcraft|')"
   case_ 1 "a duplicate app" "$(printf '%s\n%s' "$ok" "$ok")"
   case_ 1 "an empty feature item" "$(feat denoise,,)"
   THAI=soundcraft case_ 1 "a - thai_gate for an app on the test list" "$ok"
   THAI=soundcraft case_ 0 "a thai_gate for an app on the test list" "$(echo "$ok" | sed 's/ -$/ soundcraft-text::thai_gate/')"
+  nbsp=$(printf '\302\240')
+  case_ 1 "nonbreaking space in features" "$(feat "plugin-hosts$nbsp")"
+  case_ 1 "nonbreaking space in web_features" "$(web_feat "plugins$nbsp")"
+  case_ 1 "a noncanonical dependency name" "$(feat 'SoundCraft-engine/networking')"
+  case_ 1 "a noncanonical dependency feature" "$(web_feat 'soundcraft-engine?/NetWorking')"
+  case_ 0 "a canonical weak dependency feature" "$(feat 'soundcraft-engine?/networking')"
+  case_ 1 "FilmCraft CLI whisper" "filmcraft https://github.com/Minniesse/filmcraft $c filmcraft-cli filmcraft-cli whisper apps/filmcraft-web - -"
+  case_ 1 "a dependency enabling speech-download" "$(feat 'filmcraft-engine/speech-download')"
+  case_ 1 "web_features enabling neural-voices" "$(web_feat 'filmcraft-engine?/neural-voices')"
+  case_ 1 "a dependency enabling the HTTPS downloader" "$(feat 'filmcraft-speech/download')"
+  case_ 1 "an invalid cli_package" "$(echo "$ok" | sed 's/ soundcraft-cli / Bad.package /')"
+  case_ 1 "an invalid cli_bin" "$(echo "$ok" | sed 's| soundcraft-cli - | ../soundcraft-cli - |')"
+  case_ 1 "an invalid web_dir" "$(echo "$ok" | sed 's| apps/soundcraft-web | ../../etc |')"
+  case_ 1 "an invalid optional thai_gate" "$(echo "$ok" | sed 's/ -$/ soundcraft-text:thai_gate/')"
+  THAI=soundcraft case_ 1 "a malformed required thai_gate" "$(echo "$ok" | sed 's/ -$/ soundcraft-text:thai_gate/')"
+  THAI=soundcraft case_ 1 "a CRLF row with a missing required thai_gate" "$(printf '%s\r' "$ok")"
+  case_ 1 "a CRLF row" "$(printf '%s\r' "$ok")"
+  case_ 1 "a CRLF comment" "$(printf '%s\r' '# comment')"
+  case_ 1 "a missing cli_package" "$(echo "$ok" | sed 's/ soundcraft-cli / - /')"
+  case_ 1 "a missing cli_bin" "$(echo "$ok" | sed 's/ soundcraft-cli - / - - /')"
+  case_ 0 "a canonical dep feature" "$(feat dep:networking)"
+  case_ 1 "a gate through dep syntax" "$(feat dep:plugins)"
+  case_ 1 "a bridge row naming build inputs" "katwork-bridge https://github.com/Minniesse/katwork-bridge $c - - - apps/bridge - -"
+
+  complete_apps="wordcraft gridcraft pdfcraft deckcraft designcraft vectorcraft figcraft photocraft lightcraft cadcraft filmcraft effectcraft soundcraft"
+  complete=$(
+    for a in $complete_apps; do
+      echo "$a https://github.com/Minniesse/$a $c $a-cli $a-cli - apps/$a-web - -"
+    done
+  )
+  for a in $complete_apps; do
+    FILL=0 case_ 1 "a lock missing only $a" "$(printf '%s\n' "$complete" | awk -v app="$a" '$1 != app')"
+  done
+
+  mkdir "$dir/profiles"
+  printf '%s\n' 'pdfcraft-cli native mcp pdfcraft-js present' 'pdfcraft-web wasm32 - pdfcraft-js present' > "$dir/profiles/pdfcraft.tsv"
+  pdf="pdfcraft https://github.com/Minniesse/pdfcraft $c pdfcraft-cli pdfcraft-cli mcp apps/pdfcraft-web - -"
+  PROFILE_APPS=pdfcraft PROFILE_DIR="$dir/profiles" case_ 0 "the pinned CLI and web profile" "$pdf"
+  PROFILE_APPS=pdfcraft PROFILE_DIR="$dir/profiles" case_ 1 "CLI features drifting from the pinned profile" "$(echo "$pdf" | sed 's/ mcp / mcp,speech /')"
+  PROFILE_APPS=pdfcraft PROFILE_DIR="$dir/profiles" case_ 1 "web features drifting from the pinned profile" "$(echo "$pdf" | sed 's|- -$|speech -|')"
+  PROFILE_APPS=pdfcraft PROFILE_DIR="$dir/profiles" case_ 1 "features in an app without a pinned profile" "$(printf '%s\n%s' "$pdf" "$(feat denoise)")"
+  PROFILE_APPS=pdfcraft PROFILE_DIR="$dir/profiles" case_ 1 "web features in an app without a pinned profile" "$(printf '%s\n%s' "$pdf" "$(web_feat denoise)")"
+  mkdir "$dir/incomplete"
+  printf '%s\n' 'pdfcraft-cli native mcp pdfcraft-js present' > "$dir/incomplete/pdfcraft.tsv"
+  PROFILE_APPS=pdfcraft PROFILE_DIR="$dir/incomplete" case_ 1 "a missing required profile row" "$pdf"
+  PROFILE_APPS=pdfcraft PROFILE_DIR="$dir/absent" case_ 1 "an unavailable required profile" "$pdf"
   FILL=0 case_ 1 "a lock missing twelve apps" "$ok"
   FILL=0 case_ 1 "the empty lock" ""
   FILL=0 MODE=--allow-missing case_ 0 "the empty lock, missing rows allowed" ""
