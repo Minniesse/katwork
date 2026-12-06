@@ -469,6 +469,25 @@ async fn a_pass_deadline_that_has_passed_is_unavailable_and_stores_nothing(pool:
     assert_eq!(env.rows("evidence_reports").await, 1);
 }
 
+#[sqlx::test(migrations = "./migrations")]
+async fn check_only_with_a_passed_deadline_is_unavailable_and_stores_nothing(pool: PgPool) {
+    let env = Env::new(pool).await;
+    // No claims: no source is read and no claim is compared, so only the deadline around the
+    // call itself can refuse it.
+    let version = env.write_docx_without_claims("plain").await;
+    let ex = fake(&[]);
+    let late = pass::PassEnv {
+        deadline: Some(tokio::time::Instant::now()),
+        ..env.env(&ex)
+    };
+    let error = pass::check_only(&late, version).await.err().unwrap();
+    assert_eq!(error.code(), "verification_unavailable");
+    assert_eq!(env.rows("evidence_reports").await, 0);
+    // The same call with no deadline succeeds, so the refusal was the deadline's.
+    assert!(pass::check_only(&env.env(&ex), version).await.is_ok());
+    assert_eq!(env.rows("evidence_reports").await, 0);
+}
+
 fn gate() -> pass::test_hooks::Gate {
     pass::test_hooks::Gate {
         reached: Arc::new(tokio::sync::Notify::new()),

@@ -391,9 +391,14 @@ async fn a_deadline_spent_after_the_final_answer_still_ends_ready_with_unavailab
         .unwrap();
         sqlx::query("ROLLBACK").execute(&mut holder).await.unwrap();
     };
-    let (status, _) = s
-        .run_alongside(fake_over_real(&[&s.src]), Driven::new(steps), beside)
-        .await;
+    // Far above the slow path (the job's 25 s): if the run ends before the final answer, the
+    // hold is never reached and the test must fail here, not hang.
+    let (status, _) = tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        s.run_alongside(fake_over_real(&[&s.src]), Driven::new(steps), beside),
+    )
+    .await
+    .expect("the run never reached its final answer, or the held table was never released");
     assert_eq!(status, "ready");
     let outcomes: Vec<(String, bool)> =
         sqlx::query_as("SELECT outcome, report IS NULL FROM evidence_reports ORDER BY outcome")

@@ -234,6 +234,22 @@ impl Env {
     ) -> (ArtifactVersionId, ArtifactId) {
         let mut inlines = vec![json!("งบประมาณ 3,450 บาท ")];
         inlines.extend(claims.as_array().cloned().unwrap_or_default());
+        self.write_docx_inlines(ctx, name, inlines).await
+    }
+
+    /// An output with no figures, so it has no claims at all.
+    pub async fn write_docx_without_claims(&self, name: &str) -> ArtifactVersionId {
+        self.write_docx_inlines(&self.ctx(), name, vec![json!("ไม่มีตัวเลขในรายงานนี้")])
+            .await
+            .0
+    }
+
+    async fn write_docx_inlines(
+        &self,
+        ctx: &ToolCtx,
+        name: &str,
+        inlines: Vec<Value>,
+    ) -> (ArtifactVersionId, ArtifactId) {
         let args = json!({"name": name, "content": {"title": "รายงาน",
             "blocks": [{"type": "paragraph", "text": inlines}]}});
         let ToolOutput::Text(text) = WriteDocx::new(self.deps()).call(ctx, args).await.unwrap()

@@ -609,3 +609,46 @@ async fn claim_text_is_charged_against_the_byte_bound(pool: PgPool) {
     );
     pass::verify_version(&env.env(&ex), version).await.unwrap();
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn claim_text_over_the_bound_is_refused_before_any_claim_row_is_read(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (src, cite) = env.cited(THAI).await;
+    let text = THAI.repeat(20);
+    let version = env
+        .write_docx_claims("out", json!([claim(&text, "number", &[cite])]))
+        .await;
+    let ex = fake(&[&src]);
+    let tight = pass::PassEnv {
+        bound_bytes: 1024,
+        ..env.env(&ex)
+    };
+    // Reading the claim rows needs `claim_refs` (their ref counts). Held exclusively, it stalls
+    // any load that gets that far; the early text check refuses without touching it.
+    let (mut holder, _pid) = lock_table(&env, "claim_refs").await;
+    let work = pass::verify_version(&tight, version);
+    tokio::pin!(work);
+    let outcome = {
+        tokio::select! {
+            biased;
+            done = &mut work => done,
+            () = async {
+                // A condition, not a clock: some other backend is queued on a lock.
+                loop {
+                    let waiting: i64 = sqlx::query_scalar(
+                        "SELECT count(*) FROM pg_locks WHERE NOT granted AND pid <> pg_backend_pid()",
+                    )
+                    .fetch_one(&env.pool)
+                    .await
+                    .unwrap();
+                    if waiting > 0 {
+                        return;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            } => panic!("the load queued on a lock: the claim text was not refused first"),
+        }
+    };
+    assert_eq!(outcome.unwrap_err().code(), "verification_unavailable");
+    sqlx::query("ROLLBACK").execute(&mut holder).await.unwrap();
+}
