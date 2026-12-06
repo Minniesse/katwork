@@ -50,9 +50,6 @@ pub const MAX_NUMBER_CHARS: usize = 64;
 /// A number with more significant digits than this is written as text: an `f64` holds it no
 /// more.
 pub const MAX_NUMBER_DIGITS: usize = 15;
-/// Claims, cited and uncited, one version may record: a workbook's 50,000 number cells are each
-/// an uncited claim, and each claim is a row the verification pass checks.
-pub const MAX_CLAIMS: usize = 60_000;
 // The figure scan refuses a text over `MAX_SCAN_CODE_POINTS`; no content can reach it, so
 // `uncited_claims` never fails on checked content and the `TooLong` mappings of the renderers
 // and of `scan_uncited` are a defence only.

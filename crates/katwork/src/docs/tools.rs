@@ -17,8 +17,8 @@ use tokio_util::sync::CancellationToken;
 use super::{
     Rendered,
     content::{
-        ClaimSpec, MAX_CLAIMS, PlacedClaim, WrittenContent, cited_ordinals, claim_cells,
-        claim_specs, number_uncited,
+        ClaimSpec, PlacedClaim, WrittenContent, cited_ordinals, claim_cells, claim_specs,
+        number_uncited,
     },
     write_docx::bookmark_name,
 };
@@ -314,7 +314,7 @@ pub async fn commit_document(
     let (content, uncited) = req.scanned.into_parts();
     let specs = claim_specs(&content);
     // `Scanned` already holds the cap; one comparison keeps `commit_document` from relying on it.
-    if specs.len() + uncited.len() > MAX_CLAIMS {
+    if specs.len() + uncited.len() > deps.docs.limits().max_claims {
         return Err(ToolError::InvalidArgs("too_many_claims".into()));
     }
     let ordinals = cited_ordinals(specs.len(), &uncited);

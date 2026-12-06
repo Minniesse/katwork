@@ -4,10 +4,10 @@ use std::sync::Arc;
 
 use super::{ToolCtx, ToolDeps, ToolError, from_doc};
 use crate::docs::content::{
-    MAX_CLAIMS, ScanStop, UncitedFigure, WrittenContent, claim_specs, uncited_claims_within,
+    ScanStop, UncitedFigure, WrittenContent, claim_specs, uncited_claims_within,
 };
 
-/// Content with its uncited figures, counted under `MAX_CLAIMS` together with its claims. Only
+/// Content with its uncited figures, counted under `DocLimits::max_claims` together with its claims. Only
 /// `scan_uncited` builds one, so a writer cannot hand `commit_document` figures it did not scan
 /// or skip the cap.
 pub struct Scanned {
@@ -27,7 +27,7 @@ impl Scanned {
 
 /// The figure scan of `content` and the claim cap, before anything renders. It counts the
 /// claims first, then scans block by block in the pool and refuses (`too_many_claims`) as soon
-/// as claims and figures pass `MAX_CLAIMS`, so a document past the cap costs a fraction of its
+/// as claims and figures pass `max_claims`, so a document past the cap costs a fraction of its
 /// full scan, and polls the deadline between blocks. Cost is linear in the text, about 35
 /// microseconds a figure in a debug build.
 pub async fn scan_uncited(
@@ -36,7 +36,10 @@ pub async fn scan_uncited(
     content: Arc<WrittenContent>,
 ) -> Result<Scanned, ToolError> {
     let too_many = || ToolError::InvalidArgs("too_many_claims".into());
-    let budget = MAX_CLAIMS
+    let budget = deps
+        .docs
+        .limits()
+        .max_claims
         .checked_sub(claim_specs(&content).len())
         .ok_or_else(too_many)?;
     let scan = content.clone();
