@@ -1,3 +1,5 @@
+#[path = "support/auth_clock.rs"]
+mod auth_clock;
 #[path = "team/concurrency.rs"]
 mod concurrency;
 #[path = "team/coverage.rs"]
@@ -41,7 +43,12 @@ impl Fixture {
         .unwrap();
         let space = space(pool, workspace).await;
         let app = app(pool, None);
-        let cookie = cookie(&login(&app, &password).await);
+        // Login waits for an Argon2 slot shared by every test thread; a paused clock keeps a
+        // loaded runner from turning that wait into `auth_busy`.
+        let cookie = {
+            let _clock = auth_clock::pause_during_io();
+            cookie(&login(&app, &password).await)
+        };
         Self {
             app,
             cookie,
@@ -114,6 +121,8 @@ fn id(value: &Value) -> &str {
 
 #[sqlx::test(migrations = "../katwork/migrations")]
 async fn default_team_has_one_lead_and_five_specialists(pool: PgPool) {
+    // Seeding hashes with production parameters behind a shared Argon2 slot pool.
+    let _clock = auth_clock::pause_during_io();
     let mut config = config(None);
     config.demo = true;
     auth::seed_demo(&pool, &config, false).await.unwrap();
@@ -142,6 +151,8 @@ async fn default_team_has_one_lead_and_five_specialists(pool: PgPool) {
 
 #[sqlx::test(migrations = "../katwork/migrations")]
 async fn default_roster_avatars_are_distinct(pool: PgPool) {
+    // Seeding hashes with production parameters behind a shared Argon2 slot pool.
+    let _clock = auth_clock::pause_during_io();
     let mut config = config(None);
     config.demo = true;
     auth::seed_demo(&pool, &config, false).await.unwrap();

@@ -318,12 +318,17 @@ async fn normal_member_busy_reuses_connection(pool: PgPool) {
         .unwrap();
     for operation in ["invite", "role", "remove"] {
         let (method, path, body) = member_change(&workspace, operation);
-        let response = tokio::time::timeout(
-            cancel::DEADLINE,
-            request(&app, method, &path, body, Some(&cookie)),
-        )
-        .await
-        .expect("unbounded membership lock");
+        let response = {
+            // An invite waits for an Argon2 slot before it reaches the lock; the paused clock keeps
+            // that wait from reading as `auth_busy`. The lock timeout is PostgreSQL's own.
+            let _clock = auth_clock::pause_during_io();
+            tokio::time::timeout(
+                cancel::DEADLINE,
+                request(&app, method, &path, body, Some(&cookie)),
+            )
+            .await
+            .expect("unbounded membership lock")
+        };
         assert_eq!(response.headers().get("retry-after").unwrap(), "1");
         assert_code(response, 503, "busy").await;
         assert_eq!(cancel::backend_pid(&single).await, pid);
@@ -498,7 +503,11 @@ async fn auth_barrier(pool: PgPool, operation: &str, cancel_request: bool) {
         .unwrap();
     let pending = request(&app, "POST", &path, Some(body), None);
     if cancel_request {
-        drop_waiting(&pool, pid, pending).await;
+        {
+            // Hashing waits for an Argon2 slot before the request reaches the lock.
+            let _clock = auth_clock::pause_during_io();
+            drop_waiting(&pool, pid, pending).await;
+        }
         blocker.rollback().await.unwrap();
         assert_closed(&pool, &single, pid).await;
         let consumed: i64 =
@@ -508,9 +517,14 @@ async fn auth_barrier(pool: PgPool, operation: &str, cancel_request: bool) {
                 .unwrap();
         assert_eq!(consumed, 0);
     } else {
-        let response = tokio::time::timeout(cancel::DEADLINE, pending)
-            .await
-            .expect("user lock ignored configured timeout");
+        let response = {
+            // Login and the token routes pass an Argon2 slot before the user lock; the paused
+            // clock keeps that wait from reading as `auth_busy`. The lock timeout is PostgreSQL's.
+            let _clock = auth_clock::pause_during_io();
+            tokio::time::timeout(cancel::DEADLINE, pending)
+                .await
+                .expect("user lock ignored configured timeout")
+        };
         assert_eq!(response.headers().get("retry-after").unwrap(), "1");
         assert_code(response, 503, "busy").await;
         assert_eq!(cancel::backend_pid(&single).await, pid);
