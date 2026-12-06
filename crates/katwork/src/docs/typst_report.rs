@@ -359,6 +359,28 @@ pub fn report_data(content: &DocContent, sources: &[CitationRow]) -> Result<Vec<
     data(content, sources).map(|(bytes, _)| bytes)
 }
 
+/// Whether two text lines on one page, on the same baseline, overlap horizontally: a figure the
+/// table squeezed past its cell is drawn over the next cell's words, which the right-margin
+/// check does not see. Cells and words that merely touch do not count.
+fn lines_overlap(blocks: &[Block]) -> bool {
+    // (page, baseline rounded to a point, left, right)
+    let mut lines: Vec<(u32, i32, f32, f32)> = blocks
+        .iter()
+        .flat_map(|b| &b.lines)
+        .map(|l| (l.page, l.rect[1].round() as i32, l.rect[0], l.rect[2]))
+        .collect();
+    lines.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)).then(a.2.total_cmp(&b.2)));
+    let mut reach: Option<((u32, i32), f32)> = None;
+    for (page, base, left, right) in lines {
+        match reach {
+            Some((at, far)) if at == (page, base) && left < far - 1.0 => return true,
+            Some((at, far)) if at == (page, base) => reach = Some((at, far.max(right))),
+            _ => reach = Some(((page, base), right)),
+        }
+    }
+    false
+}
+
 /// Renders `content` as an A4 PDF/A-2b report, with each citation a footnote after its claim.
 /// In order: refuses more than `MAX_FOOTNOTES` citation references and an estimate far past
 /// `limits.max_output_pages`; compiles (the World's font hook is the deadline's backstop);
@@ -426,6 +448,9 @@ pub fn render_pdf_report(
             .find(|page| matches!(block.locator, Locator::PdfPage { page: n } if n == page.page))
             .is_none_or(|page| overflows(page, block))
     }) {
+        return Err(DocError::TooComplex("overflow"));
+    }
+    if lines_overlap(&extracted.blocks) {
         return Err(DocError::TooComplex("overflow"));
     }
     let pages = PdfPages::new(&extracted, true)?;
