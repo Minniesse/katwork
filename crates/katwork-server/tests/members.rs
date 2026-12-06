@@ -2,6 +2,8 @@
     clippy::disallowed_methods,
     reason = "Test fixtures drain SQL; cancellation probes deliberately drop futures"
 )]
+#[path = "support/auth_clock.rs"]
+mod auth_clock;
 #[allow(dead_code)]
 #[path = "support/mod.rs"]
 mod support;
@@ -229,6 +231,7 @@ async fn member_cannot_list_invite_or_change_roles(pool: PgPool) {
 
 #[sqlx::test(migrations = "../katwork/migrations")]
 async fn invite_new_email_by_link_returns_a_single_use_link(pool: PgPool) {
+    let _clock = auth_clock::pause_during_io();
     let app = plain_app(&pool);
     let ws = workspace(&pool, "Office").await;
     let owner = person(&pool, "owner@example.test", "en").await;
@@ -286,6 +289,7 @@ async fn invite_new_email_by_link_returns_a_single_use_link(pool: PgPool) {
 
 #[sqlx::test(migrations = "../katwork/migrations")]
 async fn invite_by_email_sends_a_bilingual_invite_mail(pool: PgPool) {
+    let _clock = auth_clock::pause_during_io();
     let (app, capture) = app_with(&pool, smtp_config());
     let ws = workspace(&pool, "สำนักงานใหญ่").await;
     let owner = person(&pool, "owner@example.test", "th").await;
@@ -391,6 +395,7 @@ async fn invite_by_email_without_smtp_is_422_and_writes_nothing(pool: PgPool) {
 
 #[sqlx::test(migrations = "../katwork/migrations")]
 async fn invite_of_an_existing_account_adds_membership_without_a_link(pool: PgPool) {
+    let _clock = auth_clock::pause_during_io();
     let (app, capture) = app_with(&pool, smtp_config());
     let ws = workspace(&pool, "Office").await;
     let elsewhere = workspace(&pool, "Elsewhere").await;
@@ -464,6 +469,7 @@ async fn invite_of_an_existing_account_adds_membership_without_a_link(pool: PgPo
 
 #[sqlx::test(migrations = "../katwork/migrations")]
 async fn invite_of_an_existing_member_is_409(pool: PgPool) {
+    let _clock = auth_clock::pause_during_io();
     let app = plain_app(&pool);
     let ws = workspace(&pool, "Office").await;
     let owner = person(&pool, "owner@example.test", "en").await;
@@ -493,6 +499,7 @@ async fn invite_of_an_existing_member_is_409(pool: PgPool) {
 
 #[sqlx::test(migrations = "../katwork/migrations")]
 async fn only_an_owner_can_invite_or_promote_an_owner(pool: PgPool) {
+    let _clock = auth_clock::pause_during_io();
     let app = plain_app(&pool);
     let ws = workspace(&pool, "Office").await;
     let owner = person(&pool, "owner@example.test", "en").await;
@@ -696,6 +703,7 @@ async fn role_change_applies_on_the_next_request(pool: PgPool) {
 
 #[sqlx::test(migrations = "../katwork/migrations")]
 async fn concurrent_invites_for_one_email_create_one_account(pool: PgPool) {
+    let _clock = auth_clock::pause_during_io();
     let app = plain_app(&pool);
     let ws = workspace(&pool, "Office").await;
     let other = workspace(&pool, "Other").await;
@@ -834,6 +842,7 @@ fn subscriber(logs: &Logs) -> impl tracing::Subscriber + Send + Sync + 'static {
 
 #[sqlx::test(migrations = "../katwork/migrations")]
 async fn invite_tokens_never_reach_logs(pool: PgPool) {
+    let _clock = auth_clock::pause_during_io();
     let (app, capture) = app_with(&pool, smtp_config());
     let ws = workspace(&pool, "Office").await;
     let owner = person(&pool, "owner@example.test", "en").await;
@@ -1031,6 +1040,7 @@ async fn invite_options_say_whether_email_invites_work(pool: PgPool) {
 
 #[sqlx::test(migrations = "../katwork/migrations")]
 async fn stale_admin_tenant_is_refused_behind_the_lock(pool: PgPool) {
+    let _clock = auth_clock::pause_during_io();
     let ws = workspace(&pool, "Office").await;
     let owner = person(&pool, "owner@example.test", "en").await;
     let admin = person(&pool, "admin@example.test", "en").await;
@@ -1082,6 +1092,7 @@ async fn stale_admin_tenant_is_refused_behind_the_lock(pool: PgPool) {
 
 #[sqlx::test(migrations = "../katwork/migrations")]
 async fn demotion_racing_an_invite_blocks_it(pool: PgPool) {
+    let _clock = auth_clock::pause_during_io();
     let ws = workspace(&pool, "Office").await;
     let owner = person(&pool, "owner@example.test", "en").await;
     let admin = person(&pool, "admin@example.test", "en").await;

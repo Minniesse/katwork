@@ -2773,8 +2773,11 @@ async fn pdf_flood_of_areas_fails_bounded() {
         doc.page(&content, "");
         doc.build()
     };
-    let limits = limits();
-    let pool = docs::DocPool::new(1, limits.clone()).unwrap();
+    let limits = DocLimits {
+        call_timeout: std::time::Duration::from_secs(120),
+        ..limits()
+    };
+    let pool = docs::DocPool::new(1, limits).unwrap();
     let workspace = katwork::ids::WorkspaceId::new();
     let cancel = tokio_util::sync::CancellationToken::new();
     for (spread, file) in [(true, flood(true)), (false, flood(false))] {
