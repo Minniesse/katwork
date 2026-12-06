@@ -158,3 +158,4 @@ crates/katwork-server/tests/auth.rs::login_with_correct_password_sets_cookie:+ i
 crates/katwork-server/tests/team/concurrency.rs::wait_for_blocked_writers:assert!( start.elapsed() < Duration::from_secs(600), );	hang guard of 600 s of real time on a database-state wait; far above any loaded runner, it only turns a hang into a message
 crates/katwork/tests/leases/races.rs::heartbeat_across_expiry:Duration::from_secs(u64::from(window) + 60)	hang guard on the expiry wait: the lease's own window plus a minute; the lease expiry is the clock under test
 crates/katwork/tests/support/cancel.rs::check_real_deadline:assert!(start.elapsed() < DEADLINE, );	hang guard of 120 s of real time, because a paused Tokio clock never fires a Tokio timeout; it only turns a hang into a message
+crates/katwork-server/tests/team/concurrency.rs::wait_for_blocked_writers:Duration::from_millis(10)	short pause between polls or to yield, not a deadline an assertion depends on

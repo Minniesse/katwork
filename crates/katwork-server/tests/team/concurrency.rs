@@ -32,7 +32,11 @@ pub(super) async fn wait_for_blocked_writers(pool: &PgPool, expected: i64) {
             start.elapsed() < Duration::from_secs(600),
             "writers must overlap at database locks"
         );
-        tokio::task::yield_now().await;
+        // A blocking sleep: no Tokio timer (a paused clock would never fire it), and no spinning,
+        // which on a loaded runner would take CPU from the hashing the writers wait for.
+        tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(10)))
+            .await
+            .unwrap();
     }
 }
 

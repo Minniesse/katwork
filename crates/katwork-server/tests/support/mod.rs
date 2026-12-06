@@ -44,6 +44,10 @@ pub fn config(public_url: Option<&str>) -> Config {
         "DATABASE_URL" => Some("postgres://localhost/katwork".into()),
         "KATWORK_SECRET" => Some(Uuid::now_v7().to_string()),
         "KATWORK_PUBLIC_URL" => public_url.map(str::to_owned),
+        // Setup waits for locks held by the test itself (a barrier it releases once its writers
+        // block), so the default of 5 s would turn a loaded runner into 503. A test of the busy
+        // path sets its own short timeout on the config it gets from here.
+        "KATWORK_LOCK_TIMEOUT_MS" => Some("120000".into()),
         _ => None,
     })
     .unwrap()
