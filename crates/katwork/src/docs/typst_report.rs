@@ -193,23 +193,6 @@ pub(crate) fn is_figure_char(c: char) -> bool {
         )
 }
 
-/// A character between two figures that is no part of either: a non-ASCII dash, arrow or other
-/// symbol (`–`, `→`, `°`) or an ellipsis or bullet. U+2212, a minus, belongs to its figure.
-fn is_joiner(cluster: &str) -> bool {
-    use unicode_properties::{GeneralCategory as G, UnicodeGeneralCategory};
-    let mut chars = cluster.chars();
-    let (Some(c), None) = (chars.next(), chars.next()) else {
-        return false;
-    };
-    !c.is_ascii()
-        && c != '\u{2212}'
-        && (matches!(c, '\u{2026}' | '\u{2022}')
-            || matches!(
-                c.general_category(),
-                G::DashPunctuation | G::MathSymbol | G::OtherSymbol
-            ))
-}
-
 /// Whether `run` (grapheme clusters) is a figure: figure characters only, with a numeral.
 fn is_figure(run: &[&str]) -> bool {
     run.iter().any(|c| c.chars().any(|c| c.is_numeric()))
@@ -266,13 +249,23 @@ fn soften_runs(text: &str, fit: usize, keep_figures: bool) -> String {
     };
     let flush = |run: &mut Vec<&str>, out: &mut String| {
         if run.len() > fit && keep_figures && is_figure(run) {
-            // A figure stays whole, but a long run of figures joined by a dash, an arrow, an
-            // ellipsis or a degree sign is several: it may break after each joiner.
-            for (i, cluster) in run.iter().enumerate() {
-                out.push_str(cluster);
-                if i > 0 && i + 1 < run.len() && is_joiner(cluster) {
+            // A figure stays whole, but a long run of figures the scanner reads as separate ones
+            // (`12.5%–15.0%–17.5%`) may break where one ends and the next starts, never inside one
+            // (`1920×1080`, `12.5±0.3`).
+            let starts = super::content::figure_starts(&run.concat());
+            let mut at = 0u32;
+            let mut next = starts.iter().peekable();
+            for cluster in run.iter() {
+                // A start inside a cluster breaks before the cluster, not inside it.
+                let mut breaks = false;
+                while next.next_if(|&&start| start <= at).is_some() {
+                    breaks = true;
+                }
+                if breaks {
                     out.push('\u{200B}');
                 }
+                out.push_str(cluster);
+                at += cluster.chars().count() as u32;
             }
         } else {
             let join = if run.len() > fit { "\u{200B}" } else { "" };
@@ -297,8 +290,7 @@ fn soften_runs(text: &str, fit: usize, keep_figures: bool) -> String {
 /// than 1% of it on a page makes its text layer suspect).
 fn display_text(display: &str) -> String {
     // A mark with no consonant under it makes the page's text layer suspect, and a file name is
-    // not the Kat's to change: it is drawn on U+25CC DOTTED CIRCLE, as Thai typography draws a
-    // mark alone.
+    // not the Kat's to change: the footnote shows `?` for it, as for a character no font has.
     let mut marks = StrayMarks::default();
     let mut out = String::with_capacity(display.len());
     for c in clean_text(display).chars() {
@@ -307,10 +299,7 @@ fn display_text(display: &str) -> String {
         } else {
             c
         };
-        if marks.push(c).is_some() {
-            out.push('\u{25CC}');
-        }
-        out.push(c);
+        out.push(if marks.push(c).is_some() { '?' } else { c });
     }
     out
 }

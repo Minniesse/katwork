@@ -875,6 +875,25 @@ fn spans(
     Ok(found)
 }
 
+/// Where the scanner splits `run` into separate figures: the code-point offset at which each
+/// figure after the first starts, for a figure that starts after the previous one ended. A
+/// renderer may break a line there and never inside a figure. Empty when the scan is too long.
+pub(crate) fn figure_starts(run: &str) -> Vec<u32> {
+    // The parts of a date are inside the date's own span, not figures of their own.
+    let Ok(found) = spans(run, |role, _| role != NumberRole::DatePart) else {
+        return Vec::new();
+    };
+    let mut starts = Vec::new();
+    let mut end = 0u32;
+    for (i, &(start, stop, _)) in found.iter().enumerate() {
+        if i > 0 && start >= end {
+            starts.push(start);
+        }
+        end = end.max(stop);
+    }
+    starts
+}
+
 /// Runs of numerals the scanners do not read, outside every figure they found: digits that
 /// `fold_digit` does not map (math, superscript and other scripts' digits), fractions such as
 /// `½`, circled and Roman numerals, and digits carrying a combining mark (`5\u{301}000`). A
