@@ -1,0 +1,578 @@
+//! PDF reports through Typst, with a Thai profile (SP2a Task 32).
+//!
+//! `render_pdf_report` turns a Kat's `DocContent` into an A4 PDF/A-2b file with KatWork's own
+//! template (`report.typ`) and World (`typst_world`): the content reaches Typst as data, never
+//! as markup, so a Kat's text is always literal. It then reads the PDF back with the PDF
+//! reader to find the page each cited claim is on. Trust core: the witness `OwnPdf` lets
+//! read-back accept Typst's `/ActualText` Thai blocks for exactly the bytes exported here.
+use std::collections::HashMap;
+
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use typst::foundations::Datetime;
+use typst_layout::PagedDocument;
+use typst_pdf::{PdfOptions, PdfStandard, PdfStandards, Timestamp};
+
+use super::{
+    Block, DocError, DocLimits, Locator, MediaKind, PageInfo, Rendered,
+    content::{
+        ContentBlock, DocContent, Inline, PlacedClaim, WrittenContent, block_runs, cited_ordinals,
+        claim_specs, clean_text, is_bidi_control, uncited_claims,
+    },
+    deadline,
+    tools::PdfPages,
+    typst_world::{self, DeadlineStop, ReportWorld},
+};
+use crate::{evidence::citation::CitationRow, ids::CitationId};
+
+/// Proof that a PDF's bytes are the ones `render_pdf_report` exported from KatWork's own
+/// template and bundled fonts. Only this module can make one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnPdf {
+    sha256: [u8; 32],
+}
+
+impl OwnPdf {
+    fn of(bytes: &[u8]) -> OwnPdf {
+        OwnPdf {
+            sha256: Sha256::digest(bytes).into(),
+        }
+    }
+
+    /// Whether `bytes` are exactly the bytes this witness was made for.
+    pub(crate) fn vouches_for(&self, bytes: &[u8]) -> bool {
+        self.sha256 == <[u8; 32]>::from(Sha256::digest(bytes))
+    }
+}
+
+/// A witness for tests of read-back inside this crate.
+#[cfg(test)]
+pub(crate) fn own_pdf_for_test(bytes: &[u8]) -> OwnPdf {
+    OwnPdf::of(bytes)
+}
+
+/// Citation references one report may hold: each is a footnote, and Typst lays footnotes out in
+/// up to five passes.
+pub const MAX_FOOTNOTES: usize = 2_000;
+
+// Generous: the estimate is a lower bound of the real page count (test
+// `page_estimate_never_exceeds_the_real_page_count`), so it refuses only content far past the
+// cap.
+const CHARS_PER_PAGE: usize = 4_000;
+const ROWS_PER_PAGE: usize = 60;
+const FOOTNOTES_PER_PAGE: usize = 60;
+
+/// A lower bound of the pages `content` lays out to, from its characters, table rows and
+/// footnotes (floor division, so it never passes the real count).
+pub fn page_estimate(content: &DocContent) -> usize {
+    let mut chars = content.title.as_ref().map_or(0, |t| t.chars().count());
+    let mut rows = 0usize;
+    let mut footnotes = 0usize;
+    for block in &content.blocks {
+        if let ContentBlock::Table { header, rows: body } = block {
+            rows += body.len() + usize::from(!header.is_empty());
+        }
+        for inlines in block_runs(block) {
+            for inline in inlines {
+                match inline {
+                    Inline::Text(text) => chars += text.chars().count(),
+                    Inline::Claim(c) => {
+                        chars += c.claim.text.chars().count();
+                        footnotes += c.claim.cite.len();
+                    }
+                }
+            }
+        }
+    }
+    chars / CHARS_PER_PAGE + rows / ROWS_PER_PAGE + footnotes / FOOTNOTES_PER_PAGE
+}
+
+/// Refuses content the bundled fonts cannot show: the first character no font has a glyph for
+/// is the error, `unsupported_character U+XXXX`, never the text itself. Run by the tool after
+/// `check_doc`.
+pub fn check_pdf_content(content: &DocContent) -> Result<(), String> {
+    let texts = content.title.iter().map(String::as_str).chain(
+        content.blocks.iter().flat_map(block_runs).flat_map(|run| {
+            run.iter().map(|inline| match inline {
+                Inline::Text(text) => text.as_str(),
+                Inline::Claim(c) => c.claim.text.as_str(),
+            })
+        }),
+    );
+    for text in texts {
+        // A soft hyphen is in the fonts but Typst may draw it as a hyphen at a line break,
+        // which would put a hyphen inside a cited figure.
+        if let Some(c) = text
+            .chars()
+            .find(|&c| c == '\u{00AD}' || !typst_world::covers(c))
+        {
+            return Err(format!("unsupported_character U+{:04X}", c as u32));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `c` ends a run for `soften`: white space (but not a no-break space), a zero-width
+/// space (already a break) and Thai script, whose words the line breaker already finds.
+fn ends_run(c: char) -> bool {
+    (c.is_whitespace() && c != '\u{00A0}')
+        || c == '\u{200B}'
+        || ('\u{0E00}'..='\u{0E7F}').contains(&c)
+}
+
+/// `text` with a zero-width space between the characters of every run of more than `fit` of
+/// them outside Thai script and white space, so a long link or a long word breaks onto the next
+/// line at any character. Typst only breaks at a space or where Unicode allows, and an
+/// unbreakable run wider than its line runs off the page, where the reader hides it. The
+/// zero-width space is invisible to `match_key`, so a claim still reads back whole.
+fn soften(text: &str, fit: usize) -> String {
+    soften_runs(text, fit, false)
+}
+
+/// Whether `run` is a figure: digits with the signs, separators and percent sign of a number.
+fn is_figure(run: &[&str]) -> bool {
+    run.iter().any(|c| c.chars().all(|c| c.is_ascii_digit()))
+        && run
+            .iter()
+            .all(|c| c.chars().all(|c| c.is_ascii_digit() || ",.-+%".contains(c)))
+}
+
+/// `soften`, but with `keep_figures` a figure is never given a break, however long: a table
+/// cell must not split a number into two. A figure wider than the page then runs off it, and
+/// the overflow check after the export refuses the report.
+fn soften_runs(text: &str, fit: usize, keep_figures: bool) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut out = String::with_capacity(text.len());
+    let mut run: Vec<&str> = Vec::new();
+    let flush = |run: &mut Vec<&str>, out: &mut String| {
+        let join = if run.len() > fit && !(keep_figures && is_figure(run)) {
+            "\u{200B}"
+        } else {
+            ""
+        };
+        out.push_str(&run.join(join));
+        run.clear();
+    };
+    for cluster in text.graphemes(true) {
+        if cluster.chars().next().is_some_and(ends_run) {
+            flush(&mut run, &mut out);
+            out.push_str(cluster);
+        } else {
+            run.push(cluster);
+        }
+    }
+    flush(&mut run, &mut out);
+    out
+}
+
+/// A citation's `display` as the footnote shows it: cleaned, with every right-to-left or bidi
+/// control character, and every character the fonts lack, replaced by `?` (not U+FFFD: more
+/// than 1% of it on a page makes its text layer suspect).
+fn display_text(display: &str) -> String {
+    clean_text(display)
+        .chars()
+        .map(|c| {
+            if is_bidi_control(c) || !typst_world::covers(c) {
+                '?'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// Clears Typst's process-wide memoization cache after every render, failed ones included, so a
+/// long-lived server does not grow.
+struct EvictOnDrop;
+
+impl Drop for EvictOnDrop {
+    fn drop(&mut self) {
+        comemo::evict(0);
+    }
+}
+
+/// The wall clock in UTC, as the PDF/A creation date (the standard requires one).
+fn now_utc() -> Option<Timestamp> {
+    use chrono::{Datelike, Timelike};
+    let now = chrono::Utc::now();
+    let date = Datetime::from_ymd_hms(
+        now.year(),
+        now.month() as u8,
+        now.day() as u8,
+        now.hour() as u8,
+        now.minute() as u8,
+        now.second() as u8,
+    )?;
+    Some(Timestamp::new_utc(date))
+}
+
+/// Runs of more than this many characters (outside Thai script) in running text may break at
+/// any character: about half a line of 11 pt Latin text.
+const BODY_FIT: usize = 40;
+/// The same for the title and headings, which are set larger.
+const HEADING_FIT: usize = 30;
+/// Text width of an A4 page less its 2.5 cm margins, in points.
+const TEXT_WIDTH_PT: f64 = 453.0;
+const BODY_PT: f64 = 11.0;
+/// The page margin of `report.typ` (2.5 cm), in points.
+const PAGE_MARGIN_PT: f32 = 70.9;
+/// A table with more columns than this at `BODY_PT` shrinks its font, down to `TABLE_FLOOR_PT`.
+const FULL_SIZE_COLUMNS: f64 = 6.0;
+const TABLE_FLOOR_PT: f64 = 7.0;
+/// Columns one table may hold at the floor size: a wider one is split into side-by-side column
+/// groups drawn one under the other, each cell once.
+const MAX_GROUP_COLUMNS: usize = 9;
+const CELL_INSET_PT: f64 = 2.0;
+/// Average glyph width of a wide-ish Latin character, in ems.
+const GLYPH_EMS: f64 = 1.0;
+
+fn inlines_value(inlines: &[Inline], fit: usize, keep_figures: bool) -> Value {
+    inlines
+        .iter()
+        .map(|inline| match inline {
+            Inline::Text(text) => json!(soften_runs(text, fit, keep_figures)),
+            Inline::Claim(c) => {
+                json!({"claim": {"text": soften_runs(&c.claim.text, fit, keep_figures), "cite": c.claim.cite}})
+            }
+        })
+        .collect()
+}
+
+fn claims_in(inlines: &[Inline]) -> usize {
+    inlines
+        .iter()
+        .filter(|inline| matches!(inline, Inline::Claim(_)))
+        .count()
+}
+
+/// The blocks as the template reads them, and the claims' indexes (in `claim_specs` order) in
+/// the order the template draws them: a table too wide for its page is split into column
+/// groups, so its cells are drawn group by group, not row by row.
+fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
+    let mut blocks = Vec::with_capacity(content.blocks.len());
+    let mut order = Vec::new();
+    let mut next = 0usize;
+    for block in &content.blocks {
+        match block {
+            ContentBlock::Heading { level, text } => {
+                blocks.push(json!({"type": "heading", "level": level, "text": inlines_value(text, HEADING_FIT, false)}));
+            }
+            ContentBlock::Paragraph { text } => {
+                blocks.push(
+                    json!({"type": "paragraph", "text": inlines_value(text, BODY_FIT, false)}),
+                );
+            }
+            ContentBlock::List { ordered, items } => {
+                let items: Vec<Value> = items
+                    .iter()
+                    .map(|i| inlines_value(i, BODY_FIT, false))
+                    .collect();
+                blocks.push(json!({"type": "list", "ordered": ordered, "items": items}));
+            }
+            ContentBlock::Table { header, rows } => {
+                let grid: Vec<&Vec<Vec<Inline>>> = std::iter::once(header)
+                    .filter(|h| !h.is_empty())
+                    .chain(rows.iter())
+                    .collect();
+                let width = grid.iter().map(|row| row.len()).max().unwrap_or(0);
+                // The first claim index of each cell, in row-major (`claim_specs`) order.
+                let mut starts: Vec<Vec<usize>> = Vec::with_capacity(grid.len());
+                for row in &grid {
+                    let mut at = Vec::with_capacity(row.len());
+                    for cell in row.iter() {
+                        at.push(next);
+                        next += claims_in(cell);
+                    }
+                    starts.push(at);
+                }
+                if width == 0 {
+                    continue;
+                }
+                let size =
+                    (BODY_PT * FULL_SIZE_COLUMNS / width as f64).clamp(TABLE_FLOOR_PT, BODY_PT);
+                let groups = width.div_ceil(MAX_GROUP_COLUMNS);
+                let per_group = width.div_ceil(groups);
+                let fit = ((TEXT_WIDTH_PT / per_group as f64 - 2.0 * CELL_INSET_PT)
+                    / (GLYPH_EMS * size))
+                    .floor()
+                    .max(1.0) as usize;
+                for first in (0..width).step_by(per_group) {
+                    let last = (first + per_group).min(width);
+                    let mut shown = Vec::with_capacity(grid.len());
+                    for (r, row) in grid.iter().enumerate() {
+                        let mut cells = Vec::with_capacity(last - first);
+                        for c in first..last {
+                            match row.get(c).zip(starts[r].get(c)) {
+                                Some((cell, &at)) => {
+                                    cells.push(inlines_value(cell, fit, true));
+                                    order.extend(at..at + claims_in(cell));
+                                }
+                                None => cells.push(json!([])),
+                            }
+                        }
+                        shown.push(Value::Array(cells));
+                    }
+                    blocks.push(json!({
+                        "type": "table",
+                        "size": size,
+                        "head": !header.is_empty(),
+                        "rows": shown,
+                    }));
+                }
+                continue;
+            }
+        }
+        // Not a table: its claims are drawn in their own order.
+        let count: usize = block_runs(block).iter().map(|run| claims_in(run)).sum();
+        order.extend(next..next + count);
+        next += count;
+    }
+    (blocks, order)
+}
+
+/// The JSON the template reads: the title (always present, `null` when none), the laid-out
+/// blocks and, for each cited id in first-use order, its footnote text; and the claims'
+/// indexes in the order they are drawn.
+fn data(content: &DocContent, sources: &[CitationRow]) -> Result<(Vec<u8>, Vec<usize>), DocError> {
+    let by_id: HashMap<CitationId, &CitationRow> =
+        sources.iter().map(|row| (row.id, row)).collect();
+    let written = WrittenContent::Doc(content.clone());
+    let mut listed: Vec<Value> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for id in claim_specs(&written).iter().flat_map(|spec| &spec.cite) {
+        if seen.insert(*id) {
+            let row = by_id.get(id).ok_or(DocError::Internal)?;
+            let display = soften(&display_text(&row.display), BODY_FIT);
+            listed.push(json!({"citation_id": id, "display": display}));
+        }
+    }
+    let (blocks, order) = lay_out(content);
+    let title = content.title.as_deref().map(|t| soften(t, HEADING_FIT));
+    let bytes = serde_json::to_vec(&json!({"title": title, "blocks": blocks, "sources": listed}))
+        .map_err(|_| DocError::Internal)?;
+    Ok((bytes, order))
+}
+
+/// `data`'s JSON, for tests that build a World of their own.
+#[doc(hidden)]
+pub fn report_data(content: &DocContent, sources: &[CitationRow]) -> Result<Vec<u8>, DocError> {
+    data(content, sources).map(|(bytes, _)| bytes)
+}
+
+/// What follows the compile. The refusal comes first: a report over the limit is
+/// `file_too_complex` on a slow host too, not `doc_timeout`.
+fn after_compile(pages: usize, limits: &DocLimits) -> Result<(), DocError> {
+    if pages > limits.max_output_pages as usize {
+        return Err(DocError::TooComplex("pages"));
+    }
+    deadline::check()
+}
+
+/// Whether two text lines on one page overlap: their boxes share more than half the smaller
+/// height vertically and more than a point horizontally. A backstop to the template, which gives
+/// a figure's column its width: a figure drawn over the next cell's words is refused. Boxes
+/// that merely touch do not count.
+fn lines_overlap(blocks: &[Block]) -> bool {
+    let mut lines: Vec<&super::LineBox> = blocks.iter().flat_map(|b| &b.lines).collect();
+    lines.sort_by(|a, b| a.page.cmp(&b.page).then(a.rect[0].total_cmp(&b.rect[0])));
+    // The boxes to the left that still reach the current one, on the current page.
+    let mut active: Vec<&super::LineBox> = Vec::new();
+    for line in lines {
+        active.retain(|a| a.page == line.page && a.rect[2] > line.rect[0] + 1.0);
+        let overlaps = |a: &&super::LineBox| {
+            let shared = a.rect[3].min(line.rect[3]) - a.rect[1].max(line.rect[1]);
+            let smaller = (a.rect[3] - a.rect[1]).min(line.rect[3] - line.rect[1]);
+            shared > smaller / 2.0
+        };
+        if active.iter().any(overlaps) {
+            return true;
+        }
+        active.push(line);
+    }
+    false
+}
+
+/// Renders `content` as an A4 PDF/A-2b report, with each citation a footnote after its claim.
+/// In order: refuses more than `MAX_FOOTNOTES` citation references and an estimate far past
+/// `limits.max_output_pages`; compiles (the World's font hook is the deadline's backstop);
+/// refuses more than `limits.max_output_pages` pages before exporting; exports PDF/A-2b and
+/// refuses a file over `limits.max_input_bytes`; reads the PDF back with the PDF reader and puts
+/// each cited claim on the first page, from the previous claim's, that holds its text and
+/// footnote markers. The result carries the `OwnPdf` witness for those bytes.
+pub fn render_pdf_report(
+    content: &DocContent,
+    sources: &[CitationRow],
+    limits: &DocLimits,
+) -> Result<Rendered, DocError> {
+    let written = WrittenContent::Doc(content.clone());
+    let specs = claim_specs(&written);
+    let uncited = uncited_claims(&written).map_err(|_| DocError::TooComplex("text"))?;
+    let ordinals = cited_ordinals(specs.len(), &uncited);
+    let footnotes: usize = specs.iter().map(|s| s.cite.len()).sum();
+    if footnotes > MAX_FOOTNOTES {
+        return Err(DocError::TooComplex("footnotes"));
+    }
+    if page_estimate(content) > limits.max_output_pages as usize * 3 / 2 {
+        return Err(DocError::TooComplex("pages"));
+    }
+    let (data, order) = data(content, sources)?;
+    let world = ReportWorld::new(data);
+    let _evict = EvictOnDrop;
+    let compiled = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        typst::compile::<PagedDocument>(&world)
+    })) {
+        Ok(compiled) => compiled,
+        Err(payload) => match world.failed() {
+            Some(error) if payload.is::<DeadlineStop>() => return Err(error),
+            _ => std::panic::resume_unwind(payload),
+        },
+    };
+    // Warnings are dropped: they can quote content.
+    let document = compiled.output.map_err(|_| DocError::Internal)?;
+    after_compile(document.pages().len(), limits)?;
+    let options = PdfOptions {
+        timestamp: now_utc(),
+        standards: PdfStandards::new(&[PdfStandard::A_2b]).map_err(|_| DocError::Internal)?,
+        ..PdfOptions::default()
+    };
+    let bytes = typst_pdf::pdf(&document, &options).map_err(|_| DocError::Internal)?;
+    if bytes.len() as u64 > limits.max_input_bytes {
+        return Err(DocError::TooLarge("output"));
+    }
+    let extracted = super::extract(MediaKind::Pdf, &bytes, limits)?;
+    // Text that still runs off the page (a Thai run the line breaker cannot break) is refused:
+    // the reader hides it, and a report never leaves text out.
+    let overflows = |page: &PageInfo, block: &Block| {
+        block.hidden.is_some()
+            || block.lines.iter().any(|line| {
+                line.page == page.page && line.rect[2] > page.media_box[2] - PAGE_MARGIN_PT + 2.0
+            })
+    };
+    if extracted.blocks.iter().any(|block| {
+        extracted
+            .pages
+            .iter()
+            .find(|page| matches!(block.locator, Locator::PdfPage { page: n } if n == page.page))
+            .is_none_or(|page| overflows(page, block))
+    }) {
+        return Err(DocError::TooComplex("overflow"));
+    }
+    if lines_overlap(&extracted.blocks) {
+        return Err(DocError::TooComplex("overflow"));
+    }
+    let pages = PdfPages::new(&extracted, true)?;
+    let last = extracted.pages.len() as u32;
+    let mut claims: Vec<Option<PlacedClaim>> = vec![None; specs.len()];
+    let mut page = 1u32;
+    let mut footnote = 0usize;
+    // In the order the template draws the claims: its footnotes are numbered, and its pages
+    // run, in that order.
+    for &index in &order {
+        deadline::check()?;
+        let (spec, ordinal) = (specs[index], ordinals[index]);
+        let marks: String = (1..=spec.cite.len())
+            .map(|k| format!("[{}]", footnote + k))
+            .collect();
+        footnote += spec.cite.len();
+        let found = (page..=last)
+            .find(|&p| pages.holds(p, &format!("{}{marks}", spec.text)))
+            .or_else(|| (page..=last).find(|&p| pages.holds(p, &spec.text)))
+            .ok_or(DocError::Internal)?;
+        page = found;
+        claims[index] = Some(PlacedClaim {
+            ordinal,
+            kind: spec.kind,
+            text: spec.text.clone(),
+            location: format!("page:{found}"),
+            cite: spec.cite.clone(),
+            derive: spec.derive.clone(),
+            cited: true,
+        });
+    }
+    let claims: Vec<PlacedClaim> = claims
+        .into_iter()
+        .collect::<Option<_>>()
+        .ok_or(DocError::Internal)?;
+    let own_pdf = Some(OwnPdf::of(&bytes));
+    Ok(Rendered {
+        bytes,
+        claims,
+        own_pdf,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_over_limit_page_count_is_refused_before_the_deadline_is_checked() {
+        let limits = DocLimits {
+            max_output_pages: 2,
+            ..DocLimits::default()
+        };
+        let far = std::time::Instant::now() + std::time::Duration::from_secs(3_600);
+        let run = |pages: usize| {
+            deadline::scope(far, None, u64::MAX, || {
+                // Every check from now on fails: only the order decides which error wins.
+                deadline::expire_after_checks(0);
+                after_compile(pages, &limits)
+            })
+        };
+        assert_eq!(run(3), Err(DocError::TooComplex("pages")));
+        assert_eq!(run(2), Err(DocError::Timeout));
+    }
+
+    fn block_of(rects: &[(u32, [f32; 4])]) -> Block {
+        Block {
+            ordinal: 0,
+            piece: 0,
+            text: String::new(),
+            locator: Locator::PdfPage { page: 1 },
+            lines: rects
+                .iter()
+                .map(|&(page, rect)| crate::docs::LineBox {
+                    start: 0,
+                    end: 0,
+                    page,
+                    rect,
+                })
+                .collect(),
+            cell: None,
+            unit_context: None,
+            hidden: None,
+            suspect: None,
+        }
+    }
+
+    #[test]
+    fn lines_overlap_by_their_boxes_not_by_a_rounded_baseline() {
+        let overlap = |rects: &[(u32, [f32; 4])]| lines_overlap(&[block_of(rects)]);
+        // The round-2 repro: baselines 761.60 and 761.48 round to 762 and 761, 11 pt overlap.
+        assert!(overlap(&[
+            (1, [72.9, 761.60, 140.9, 769.85]),
+            (1, [129.6, 761.48, 178.5, 769.73]),
+        ]));
+        // A cell that merely touches, a line below, and the same box on another page are clear.
+        assert!(!overlap(&[
+            (1, [72.0, 700.0, 100.0, 708.0]),
+            (1, [100.5, 700.0, 130.0, 708.0]),
+        ]));
+        assert!(!overlap(&[
+            (1, [72.0, 700.0, 130.0, 708.0]),
+            (1, [80.0, 689.0, 130.0, 697.0]),
+        ]));
+        assert!(!overlap(&[
+            (1, [72.0, 700.0, 130.0, 708.0]),
+            (2, [80.0, 700.0, 130.0, 708.0]),
+        ]));
+    }
+
+    #[test]
+    fn own_pdf_vouches_for_its_bytes_only() {
+        let own = own_pdf_for_test(b"%PDF-1.7 a");
+        assert!(own.vouches_for(b"%PDF-1.7 a"));
+        assert!(!own.vouches_for(b"%PDF-1.7 b"));
+        assert!(!own.vouches_for(b""));
+    }
+}
