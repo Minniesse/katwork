@@ -151,6 +151,13 @@ mod tests {
     }
 
     #[test]
+    fn the_stray_mark_state_is_one_flag_so_it_cannot_hold_a_history_to_walk() {
+        // Counting the pulls does not rule out a checker that keeps its own history and walks it;
+        // a state of one flag cannot.
+        assert_eq!(size_of::<StrayMarks>(), size_of::<bool>());
+    }
+
+    #[test]
     fn replacement_characters_past_one_percent() {
         let clean = "x".repeat(200);
         assert_eq!(

@@ -1664,10 +1664,18 @@ fn a_thai_mark_right_after_a_cited_claim_is_refused_but_after_an_uncited_one_on_
     assert_eq!(check_pdf_content(&uncited), Ok(()));
 }
 
+/// Every page of `bytes` reads back (`TextLayer::Ok`).
+fn all_pages_ok(bytes: &[u8]) -> bool {
+    pdf_text(bytes)
+        .pages
+        .iter()
+        .all(|p| p.text_layer == TextLayer::Ok)
+}
+
 #[test]
-fn a_stray_mark_in_a_footnote_text_is_drawn_on_a_dotted_circle_not_failed() {
-    // A file name the Kat cannot change: the footnote shows the mark on U+25CC, which is how Thai
-    // typography draws a mark alone, and the report is written.
+fn a_stray_mark_in_a_footnote_text_is_replaced_and_the_page_still_reads_back() {
+    // A file name the Kat cannot change: the footnote shows `?` for a mark with no consonant, so
+    // the text layer stays `Ok` and every claim on the page is placed.
     for display in ["\u{0E48}x", "a\u{0E33}\u{0E48}", "ก\u{0E48} \u{0E49}"] {
         let id = CitationId::new();
         let c = content(json!([para(vec![
@@ -1676,21 +1684,114 @@ fn a_stray_mark_in_a_footnote_text_is_drawn_on_a_dotted_circle_not_failed() {
         ])]));
         let rendered = render_pdf_report(&c, &[row(id, display)], &DocLimits::default());
         assert!(rendered.is_ok(), "{display:?}: {:?}", rendered.err());
-        let text = lines_of(&pdf_text(&rendered.unwrap().bytes)).join(" ");
-        assert!(text.contains('\u{25CC}'), "{display:?}: {text}");
+        let bytes = rendered.unwrap().bytes;
+        assert!(
+            all_pages_ok(&bytes),
+            "{display:?}: {:?}",
+            pdf_text(&bytes).pages
+        );
     }
 }
 
 #[test]
-fn a_long_run_of_numbers_joined_by_a_dash_arrow_ellipsis_or_degree_breaks_at_the_joiner() {
-    // Several figures, not one: the row breaks between them instead of being refused, while a real
-    // figure in the same table stays whole (`a_figure_in_a_table_cell_is_never_broken_across_lines`).
-    for joiner in ["\u{2013}", "\u{2192}", "\u{2026}", "\u{00B0}"] {
+fn a_stray_mark_in_a_footnote_does_not_unplace_a_thai_claim_with_marks_on_the_page() {
+    // Footnote 1 holds a stray mark; claim 2 is Thai text with marks. A suspect page drops the
+    // Thai block (its text is written with /ActualText), and the claim was not found: `Internal`.
+    let (a, b) = (CitationId::new(), CitationId::new());
+    let c = content(json!([para(vec![
+        claim("12.5", "number", &[a]),
+        json!(" "),
+        claim("ค่าน้ำ ๓๔ บาท", "fact", &[b]),
+    ])]));
+    let rows = [row(a, "\u{0E48}x"), row(b, "plain")];
+    let rendered = render_pdf_report(&c, &rows, &DocLimits::default());
+    assert!(rendered.is_ok(), "{:?}", rendered.err());
+    let rendered = rendered.unwrap();
+    assert!(all_pages_ok(&rendered.bytes));
+    let placed: Vec<(&str, &str)> = rendered
+        .claims
+        .iter()
+        .map(|c| (c.text.as_str(), c.location.as_str()))
+        .collect();
+    assert_eq!(placed, [("12.5", "page:1"), ("ค่าน้ำ ๓๔ บาท", "page:1")]);
+}
+
+/// `shape` in the first cell of a `width`-column row, the others words: the report is refused as
+/// too complex or drawn with every one of `figures` whole on one line, and a cited claim of it is
+/// placed on its page.
+fn shape_in_a_cell(width: usize, cited: bool, shape: &str, figures: &[&str]) {
+    let id = CitationId::new();
+    let first = if cited {
+        json!([claim(shape, "number", &[id])])
+    } else {
+        json!([shape])
+    };
+    let cells: Vec<Value> = (0..width)
+        .map(|i| {
+            if i == 0 {
+                first.clone()
+            } else {
+                json!(["alpha bravo charlie"])
+            }
+        })
+        .collect();
+    let c = content(json!([{"type": "table", "header": [], "rows": [cells]}]));
+    let rendered = match render_pdf_report(&c, &[row(id, "s")], &DocLimits::default()) {
+        Ok(rendered) => rendered,
+        Err(e) => {
+            assert_eq!(e, DocError::TooComplex("overflow"), "{shape}");
+            return;
+        }
+    };
+    let lines = lines_of(&pdf_text(&rendered.bytes));
+    for figure in figures {
+        assert!(
+            lines.iter().any(|l| l.contains(figure)),
+            "{shape} at {width} columns: {figure} is broken across lines: {lines:?}"
+        );
+    }
+    if cited {
+        assert_eq!(rendered.claims[0].location, "page:1", "{shape}");
+    }
+}
+
+#[test]
+fn a_figure_the_scanner_reads_as_one_is_never_broken_at_a_symbol_inside_it() {
+    // One figure each to the scanner: a break inside it is a figure split across lines.
+    let shapes: [(&str, &[&str]); 8] = [
+        ("1920\u{00D7}1080", &["1920\u{00D7}1080"]),
+        ("12.5\u{00B1}0.3", &["12.5\u{00B1}0.3"]),
+        ("1,234.5\u{00B1}12.25", &["1,234.5\u{00B1}12.25"]),
+        (
+            "25\u{00B0}30\u{2032}15\u{2033}",
+            &["25\u{00B0}30\u{2032}15\u{2033}"],
+        ),
+        ("1,000\u{2026}2,000\u{2026}3,000", &["1,000\u{2026}2,000"]),
+        (
+            "3840\u{00D7}2160\u{00D7}60",
+            &["3840\u{00D7}2160\u{00D7}60"],
+        ),
+        ("\u{00B1}5,000,000", &["\u{00B1}5,000,000"]),
+        ("\u{2013}5,000,000", &["\u{2013}5,000,000"]),
+    ];
+    for (shape, figures) in shapes {
+        for width in [4usize, 6, 8, 10] {
+            for cited in [false, true] {
+                shape_in_a_cell(width, cited, shape, figures);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_long_run_of_separate_figures_breaks_between_them_and_is_accepted() {
+    // The scanner reads each of these as separate figures: the row breaks between them instead of
+    // being refused, and each stays whole.
+    for joiner in ["\u{2013}", "\u{2192}", "-", "\u{2014}"] {
         for width in [6usize, 8, 10] {
-            let run: String = (0..8)
-                .map(|i| format!("{}.5%", 10 + i))
-                .collect::<Vec<_>>()
-                .join(joiner);
+            let figures: Vec<String> = (0..8).map(|i| format!("{}.5%", 10 + i)).collect();
+            let run = figures.join(joiner);
+            let refs: Vec<&str> = figures.iter().map(String::as_str).collect();
             let cells: Vec<Value> = (0..width).map(|_| json!([run.clone()])).collect();
             let c = content(json!([{"type": "table", "header": [], "rows": [cells]}]));
             let rendered = render_pdf_report(&c, &[], &DocLimits::default());
@@ -1699,6 +1800,27 @@ fn a_long_run_of_numbers_joined_by_a_dash_arrow_ellipsis_or_degree_breaks_at_the
                 "{joiner:?} at {width}: {:?}",
                 rendered.err()
             );
+            let lines = lines_of(&pdf_text(&rendered.unwrap().bytes));
+            for figure in &refs {
+                assert!(
+                    lines.iter().any(|l| l.contains(figure)),
+                    "{joiner:?} at {width}: {figure} not whole: {lines:?}"
+                );
+            }
+            // And it did break: no line holds the whole run.
+            assert!(
+                !lines.iter().any(|l| l.contains(&run)),
+                "{joiner:?} at {width}"
+            );
+        }
+    }
+    // 2019-2023 and a dash used as a minus stay readable as figures.
+    for (shape, figures) in [
+        ("2019\u{2013}2023", vec!["2019", "2023"]),
+        ("\u{2013}5\u{2013}6", vec!["5", "6"]),
+    ] {
+        for width in [6usize, 8, 10] {
+            shape_in_a_cell(width, true, shape, &figures);
         }
     }
 }
