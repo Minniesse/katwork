@@ -477,6 +477,10 @@ impl BlobStore for LocalBlobStore {
             .map_err(|error| KatError::Io(io::Error::other(error)))?
             .map_err(|errno| KatError::Io(io::Error::from(errno)))?;
         // POSIX counts available blocks in units of the fragment size, not the block size.
+        #[expect(
+            clippy::allow_attributes,
+            reason = "Whether statvfs needs casts depends on the platform"
+        )]
         #[allow(
             clippy::unnecessary_cast,
             reason = "statvfs field types differ between platforms"

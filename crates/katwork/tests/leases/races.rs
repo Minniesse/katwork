@@ -98,28 +98,36 @@ async fn double_reclaim_closes_one_run_and_grants_one_epoch(pool: PgPool) {
 async fn heartbeat_rechecks_expiry_after_waiting_for_lease_row(pool: PgPool) {
     setup(&pool).await;
     let core = core(&pool);
-    let c = claim(&core, "a").await.unwrap();
+    let c = lease::claim(&core, "a", Duration::from_secs(3600), &Limits::default())
+        .await
+        .unwrap()
+        .unwrap();
     let mut tx = pool.begin().await.unwrap();
+    let holder_pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
     sqlx::query("SELECT task_id FROM task_leases WHERE task_id=$1 FOR NO KEY UPDATE")
         .bind(c.task_id)
         .execute(&mut *tx)
+        .await
+        .unwrap();
+    let mut policy_gate = pool.begin().await.unwrap();
+    let policy_pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *policy_gate)
+        .await
+        .unwrap();
+    sqlx::query("LOCK TABLE workspaces IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *policy_gate)
         .await
         .unwrap();
     let other = pool.clone();
     let task = c.task_id;
     let epoch = c.lease_epoch;
     let renewal = tokio::spawn(async move {
-        lease::heartbeat(
-            &other,
-            task,
-            "a",
-            epoch,
-            TTL,
-            std::time::Duration::from_secs(5),
-        )
-        .await
+        lease::heartbeat(&other, task, "a", epoch, TTL, Duration::from_secs(120)).await
     });
-    waiting(&pool, "SELECT task_id FROM task_leases").await;
+    support::locks::wait_until_blocked_on(&pool, holder_pid, "task_leases").await;
     sqlx::query(
         "UPDATE task_leases SET expires_at=clock_timestamp()-interval '1 second' WHERE task_id=$1",
     )
@@ -128,7 +136,14 @@ async fn heartbeat_rechecks_expiry_after_waiting_for_lease_row(pool: PgPool) {
     .await
     .unwrap();
     tx.commit().await.unwrap();
-    assert!(matches!(renewal.await.unwrap(), Err(KatError::LeaseLost)));
+    let renewed = tokio::select! {
+        result = renewal => result.unwrap(),
+        _ = support::locks::wait_until_blocked_on(&pool, policy_pid, "workspaces") => {
+            panic!("heartbeat read policy after the lease expired under its row lock");
+        }
+    };
+    policy_gate.rollback().await.unwrap();
+    assert!(matches!(renewed, Err(KatError::LeaseLost)));
 }
 #[sqlx::test(migrations = "./migrations")]
 async fn complete_rechecks_expiry_after_thread_lock_wait(pool: PgPool) {
@@ -303,6 +318,12 @@ async fn held_busy_queue_does_not_starve_another_workspace(pool: PgPool) {
     let f = setup(&pool).await;
     let core = core(&pool);
     let active = claim(&core, "active").await.unwrap();
+    // Keep this fixture busy until finish releases the slot, even if building the queue stalls.
+    sqlx::query("UPDATE task_leases SET expires_at='infinity' WHERE task_id=$1")
+        .bind(active.task_id)
+        .execute(&pool)
+        .await
+        .unwrap();
     let oldest = enqueue(&pool, &f, KatId(f.kat)).await;
     for _ in 1..300 {
         enqueue(&pool, &f, KatId(f.kat)).await;
@@ -387,50 +408,54 @@ async fn heartbeat_cannot_revive_lease_that_expires_during_policy_read(pool: PgP
     setup(&pool).await;
     let core = core(&pool);
     let c = claim(&core, "a").await.unwrap();
-    sqlx::query(
-        "UPDATE task_leases SET expires_at=clock_timestamp()+interval '1 second' WHERE task_id=$1",
-    )
-    .bind(c.task_id)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let mut tx = pool.begin().await.unwrap();
+    let mut task_gate = pool.begin().await.unwrap();
+    let task_pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *task_gate)
+        .await
+        .unwrap();
+    sqlx::query("SELECT id FROM tasks WHERE id=$1 FOR NO KEY UPDATE")
+        .bind(c.task_id)
+        .execute(&mut *task_gate)
+        .await
+        .unwrap();
+    let mut policy_gate = pool.begin().await.unwrap();
+    let policy_pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *policy_gate)
+        .await
+        .unwrap();
     // A concurrent schema operation can block a plain SELECT after both row locks were acquired.
     sqlx::query("LOCK TABLE workspaces IN ACCESS EXCLUSIVE MODE")
-        .execute(&mut *tx)
+        .execute(&mut *policy_gate)
         .await
         .unwrap();
     let other = pool.clone();
     let task = c.task_id;
     let epoch = c.lease_epoch;
     let renewal = tokio::spawn(async move {
-        lease::heartbeat(
-            &other,
-            task,
-            "a",
-            epoch,
-            TTL,
-            std::time::Duration::from_secs(5),
-        )
-        .await
+        lease::heartbeat(&other, task, "a", epoch, TTL, Duration::from_secs(120)).await
     });
-    waiting(&pool, "SELECT w.paused").await;
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        let expired: bool = sqlx::query_scalar(
-            "SELECT expires_at<=clock_timestamp() FROM task_leases WHERE task_id=$1",
-        )
-        .bind(task)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        if expired {
-            break;
-        }
-        assert!(std::time::Instant::now() < deadline);
-        tokio::task::yield_now().await;
-    }
-    tx.commit().await.unwrap();
+    // Start the expiry window only once the heartbeat is at its first task lock.
+    support::locks::wait_until_blocked_on(&pool, task_pid, "tasks").await;
+    sqlx::query(
+        "UPDATE task_leases SET expires_at=clock_timestamp()+interval '5 seconds' WHERE task_id=$1",
+    )
+    .bind(task)
+    .execute(&pool)
+    .await
+    .unwrap();
+    task_gate.commit().await.unwrap();
+    // Reaching the policy read proves both earlier lease checks passed.
+    support::locks::wait_until_blocked_on(&pool, policy_pid, "workspaces").await;
+    timeout(
+        Duration::from_secs(60),
+        sqlx::query("SELECT pg_sleep_until(expires_at) FROM task_leases WHERE task_id=$1")
+            .bind(task)
+            .execute(&pool),
+    )
+    .await
+    .expect("lease did not expire while the policy read waited")
+    .unwrap();
+    policy_gate.commit().await.unwrap();
     assert!(matches!(renewal.await.unwrap(), Err(KatError::LeaseLost)));
 }
 
@@ -650,7 +675,7 @@ async fn distinct_threads_serialize_at_kat_capacity(pool: PgPool) {
             enqueue(&pool, &f, KatId(f.kat)).await;
         }
         let mut core = core(&pool);
-        Arc::get_mut(&mut core.config).unwrap().lock_timeout = Duration::from_secs(30);
+        Arc::get_mut(&mut core.config).unwrap().lock_timeout = Duration::from_secs(120);
         let core = Arc::new(core);
         let mut gate = pool.begin().await.unwrap();
         sqlx::query("SELECT id FROM kats WHERE id=$1 FOR NO KEY UPDATE")
@@ -661,26 +686,34 @@ async fn distinct_threads_serialize_at_kat_capacity(pool: PgPool) {
         let mut claims = tokio::task::JoinSet::new();
         for i in 0..=capacity {
             let core = core.clone();
-            claims.spawn(async move { claim(&core, &format!("worker-{i}")).await });
-        }
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            // Statistics snapshots are cached for the observer transaction.
-            sqlx::query("SELECT pg_stat_clear_snapshot()")
-                .execute(&mut *gate)
+            claims.spawn(async move {
+                lease::claim(
+                    &core,
+                    &format!("worker-{i}"),
+                    Duration::from_secs(3600),
+                    &Limits::default(),
+                )
                 .await
-                .unwrap();
-            let waiting: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'SELECT id FROM kats WHERE workspace_id%'")
-                .fetch_one(&mut *gate).await.unwrap();
-            if waiting == i64::from(capacity + 1) {
-                break;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "claimers did not serialize at Kat lock"
-            );
-            tokio::task::yield_now().await;
+                .unwrap()
+            });
         }
+        timeout(Duration::from_secs(60), async {
+            loop {
+                // Statistics snapshots are cached for the observer transaction.
+                sqlx::query("SELECT pg_stat_clear_snapshot()")
+                    .execute(&mut *gate)
+                    .await
+                    .unwrap();
+                let waiting: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'SELECT id FROM kats WHERE workspace_id%'")
+                    .fetch_one(&mut *gate).await.unwrap();
+                if waiting == i64::from(capacity + 1) {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("claimers did not serialize at Kat lock");
         gate.rollback().await.unwrap();
         let mut granted = 0;
         while let Some(result) = claims.join_next().await {

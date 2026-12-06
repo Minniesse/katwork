@@ -50,7 +50,7 @@ impl PgEventSink {
 
 #[async_trait]
 impl EventSink for PgEventSink {
-    #[allow(
+    #[expect(
         clippy::disallowed_methods,
         reason = "The worker drains event-sink SQL on cancellation and shutdown"
     )]
@@ -79,7 +79,7 @@ impl EventSink for PgEventSink {
         Ok(seq)
     }
 
-    #[allow(
+    #[expect(
         clippy::disallowed_methods,
         reason = "The worker drains event-sink SQL on cancellation and shutdown"
     )]

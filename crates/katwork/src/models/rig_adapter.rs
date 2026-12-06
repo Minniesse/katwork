@@ -71,6 +71,10 @@ impl BoundedHttp {
             .map_err(|_| ModelError::ProviderUnavailable)?;
         Ok(Self { client, limits })
     }
+    #[expect(
+        clippy::allow_attributes,
+        reason = "Whether the upstream error triggers result_large_err depends on the Clippy version"
+    )]
     #[allow(
         clippy::result_large_err,
         reason = "Rig fixes the transport error type"

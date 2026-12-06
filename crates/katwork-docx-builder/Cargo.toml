@@ -1,0 +1,11 @@
+[package]
+name = "katwork-docx-builder"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# The writer does not include pictures.
+docx-rs = { version = "=0.4.22", default-features = false }

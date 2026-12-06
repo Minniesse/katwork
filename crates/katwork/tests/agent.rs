@@ -1551,24 +1551,38 @@ async fn tool_timeout_60s_returns_error_result(pool: PgPool) {
         ],
     )
     .await;
-    let n = h.add(
-        Probe::new("probe", SideEffect::Read)
-            .action(|_, _| async { futures::future::pending().await }.boxed()),
-    );
+    let entered = Arc::new(Notify::new());
+    let signal = entered.clone();
+    let n = h.add(Probe::new("probe", SideEffect::Read).action(move |ctx, _| {
+        let signal = signal.clone();
+        async move {
+            assert_eq!(
+                ctx.deadline - tokio::time::Instant::now(),
+                Duration::from_secs(60)
+            );
+            signal.notify_one();
+            futures::future::pending().await
+        }
+        .boxed()
+    }));
     // Let both 60-second Read attempts fit in the run.
     let mut e = entry(&h.fake);
     e.timeouts = ModelTimeouts::LOCAL;
     h.models = Registry::from_entries(vec![(e, Arc::new(h.fake.clone()))]);
     let _clock = Clock::pause();
-    let progress = async {
-        until(|| n.load(Ordering::SeqCst) == 1).await;
+    let mut run = Box::pin(h.run());
+    for attempt in 1..=2 {
+        tokio::select! {
+            result = &mut run => panic!("run ended before tool attempt {attempt}: {result:?}"),
+            () = entered.notified() => {}
+        }
         tokio::time::advance(Duration::from_millis(60_001)).await;
-        until(|| n.load(Ordering::SeqCst) == 2).await;
-        tokio::time::advance(Duration::from_millis(60_001)).await;
-    };
-    let (result, ()) = tokio::join!(h.run(), progress);
-    assert_eq!(result.unwrap().final_text.as_deref(), Some("ok"));
-    assert!(tool_results(&h.fake)[0].3);
+    }
+    assert_eq!(run.await.unwrap().final_text.as_deref(), Some("ok"));
+    assert_eq!(
+        tool_results(&h.fake),
+        vec![("a".into(), "probe".into(), "timeout".into(), true)]
+    );
     assert_eq!(n.load(Ordering::SeqCst), 2);
 }
 async fn timeout_write_case(pool: PgPool, commit_first: bool) {

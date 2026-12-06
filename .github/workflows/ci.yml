@@ -11,10 +11,13 @@ permissions:
 env:
   RUSTUP_TOOLCHAIN: 1.97.1
   CARGO_INCREMENTAL: 0
+  # Line tables keep file:line in backtraces; full debuginfo made test binaries huge on disk-bound runners (link time).
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   fmt:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","agentos"]') || 'ubuntu-latest' }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -28,12 +31,15 @@ jobs:
 
   clippy:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","agentos"]') || 'ubuntu-latest' }}
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           clean: true
       - run: bash scripts/ci-rust.sh --component clippy
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Check DOCX reader ban across Clippy inputs
+        run: bash scripts/check-docx-compiled.sh target/debug . crates/katwork/src/lib.rs crates/katwork-server/src/main.rs
 
   test:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","agentos"]') || 'ubuntu-latest' }}
@@ -57,7 +63,8 @@ jobs:
           docker run --detach --name "$name" --publish 127.0.0.1::5432 \
             --env POSTGRES_USER=katwork --env POSTGRES_DB=katwork --env POSTGRES_PASSWORD \
             --health-cmd 'pg_isready -h 127.0.0.1 -U katwork -d katwork' \
-            --health-interval 1s --health-timeout 5s --health-retries 30 postgres:17
+            --health-interval 1s --health-timeout 5s --health-retries 30 postgres:17 \
+            -c fsync=off -c synchronous_commit=off -c full_page_writes=off
           for attempt in {1..60}; do
             health=$(docker inspect --format '{{.State.Health.Status}}' "$name")
             if [[ "$health" == healthy ]]; then
@@ -77,6 +84,8 @@ jobs:
       - run: cargo test -p katwork --locked --features smoke-fixtures --test smoke_fixtures
         env:
           DATABASE_URL: ${{ steps.postgres.outputs.database_url }}
+      - name: Check DOCX reader ban across compiled sources
+        run: cargo test --workspace --locked --test write_docs katwork_compiled_sources_never_read_with_docx_rs -- --exact --ignored
       - name: Check Compose configuration and build the release image
         env:
           CARGO_FEATURES: smoke-fixtures
@@ -108,6 +117,22 @@ jobs:
         with:
           clean: true
           fetch-depth: 0
+      - name: Check that tests land before their fixes
+        run: |
+          python3 -IB scripts/tests/test-first.py
+          # Checkout supplies the synthetic merge. Its parents are the current base and PR head.
+          # Run the base branch's copy of the guard, so editing the guard scripts does not change the
+          # verdict. This step itself comes from the PR: the reviewer checks any change to it. Until
+          # the guard exists on the base, the PR's own copy runs.
+          guard=scripts
+          if git cat-file -e HEAD^1:scripts/check-test-first.py 2>/dev/null &&
+             git cat-file -e HEAD^1:scripts/rust_test_source.py 2>/dev/null; then
+            guard="$RUNNER_TEMP/test-first-guard"
+            mkdir -p "$guard"
+            git show HEAD^1:scripts/check-test-first.py > "$guard/check-test-first.py"
+            git show HEAD^1:scripts/rust_test_source.py > "$guard/rust_test_source.py"
+          fi
+          python3 -IB "$guard/check-test-first.py" HEAD^1 HEAD^2
       - run: bash scripts/ci-rust.sh
       # Only the test targets whose source files the pull request changes run here (a changed
       # tests/support or manifest selects every target of its crate; a root manifest or lock
@@ -139,7 +164,8 @@ jobs:
           docker run --detach --name "$name" --publish 127.0.0.1::5432 \
             --env POSTGRES_USER=katwork --env POSTGRES_DB=katwork --env POSTGRES_PASSWORD \
             --health-cmd 'pg_isready -h 127.0.0.1 -U katwork -d katwork' \
-            --health-interval 1s --health-timeout 5s --health-retries 30 postgres:17
+            --health-interval 1s --health-timeout 5s --health-retries 30 postgres:17 \
+            -c fsync=off -c synchronous_commit=off -c full_page_writes=off
           for attempt in {1..60}; do
             health=$(docker inspect --format '{{.State.Health.Status}}' "$name")
             if [[ "$health" == healthy ]]; then
@@ -225,15 +251,19 @@ jobs:
 
   msrv:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","agentos"]') || 'ubuntu-latest' }}
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           clean: true
       - run: bash scripts/ci-rust.sh
       - run: cargo check --workspace --locked
+      - name: Check DOCX reader ban across default-feature inputs
+        run: bash scripts/check-docx-compiled.sh target/debug . crates/katwork/src/lib.rs crates/katwork-server/src/main.rs
 
   deny:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","agentos"]') || 'ubuntu-latest' }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -244,6 +274,7 @@ jobs:
 
   web:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","agentos"]') || 'ubuntu-latest' }}
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: web
@@ -274,7 +305,7 @@ jobs:
       RUSTUP_TOOLCHAIN: nightly-2026-10-01
       CARGO_FUZZ_VERSION: 0.13.2
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","agentos"]') || 'ubuntu-latest' }}
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -314,7 +345,7 @@ jobs:
         run: |
           if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             echo "run=true" >> "$GITHUB_OUTPUT"
-          elif git diff --quiet "$BASE" HEAD -- crates/katwork/src/docs fuzz Cargo.lock .github/workflows/ci.yml scripts/ci-rust.sh; then
+          elif git diff --quiet "$BASE" HEAD -- crates/katwork/src/docs fuzz Cargo.lock .github/workflows/ci.yml scripts/ci-rust.sh scripts/check-docx-compiled.* crates/katwork/tests/support/docx_guard.rs; then
             echo 'SKIP fuzz-smoke: readers, fuzz inputs and workflow are unchanged.'
             echo "run=false" >> "$GITHUB_OUTPUT"
           else
@@ -355,6 +386,9 @@ jobs:
             cargo fuzz run "$target" "$RUNNER_TEMP/corpus/$target" "corpus/$target" -a -- \
               -max_total_time=60 -timeout=10 -rss_limit_mb=1024
           done
+      - name: Check DOCX reader ban across fuzz inputs
+        if: steps.changed.outputs.run == 'true'
+        run: bash scripts/check-docx-compiled.sh fuzz/target fuzz fuzz/fuzz_targets/*.rs
       # A package the product gains and the fuzz lock lacks is resolved afresh by the build,
       # which then rewrites the lock: the fuzzed parsers would not be the ones locked.
       - name: The fuzz build left its lock as committed

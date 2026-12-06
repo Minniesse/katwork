@@ -1,3 +1,5 @@
+#[path = "support/auth_clock.rs"]
+mod auth_clock;
 #[allow(dead_code)]
 #[path = "support/mod.rs"]
 mod support;
@@ -482,6 +484,7 @@ fn seed_demo_requires_demo_mode_before_connecting() {
 }
 
 async fn demo_login(app: &axum::Router, password: &str) -> axum::response::Response {
+    let _clock = auth_clock::pause_during_io();
     support::request(
         app,
         "POST",
@@ -583,6 +586,7 @@ async fn create_user_prints_a_single_use_set_password_link(pool: sqlx::PgPool) {
         "{link}"
     );
     let token = link_token(&link);
+    let _clock = auth_clock::pause_during_io();
     let app = support::app(&pool, None);
     let password = uuid::Uuid::now_v7().to_string();
     let accepted = accept_invite(&app, &token, &password).await;
@@ -692,6 +696,7 @@ async fn create_user_new_workspace_has_default_team(pool: sqlx::PgPool) {
         .unwrap();
     assert_eq!(locale, "en");
     // The new owner can start a thread with that team straight away.
+    let _clock = auth_clock::pause_during_io();
     let app = support::app(&pool, None);
     let password = uuid::Uuid::now_v7().to_string();
     let accepted = accept_invite(&app, &link_token(&link), &password).await;
@@ -1033,6 +1038,7 @@ async fn create_user_rejects_an_existing_email(pool: sqlx::PgPool) {
     ] {
         assert_eq!(count(&pool, sql).await, 0, "{sql}");
     }
+    let _clock = auth_clock::pause_during_io();
     let app = support::app(&pool, None);
     assert_eq!(support::login(&app, &password).await.status(), 200);
 }
@@ -1093,6 +1099,7 @@ async fn create_user_link_lasts_72_hours_and_reset_link_30_minutes(pool: sqlx::P
 #[sqlx::test(migrations = "../katwork/migrations")]
 async fn reset_link_prints_a_link_for_an_existing_account(pool: sqlx::PgPool) {
     let (_, password) = support::user(&pool).await;
+    let _clock = auth_clock::pause_during_io();
     let app = support::app(&pool, None);
     let session = support::cookie(&support::login(&app, &password).await);
     let link = printed_link(&operator(
