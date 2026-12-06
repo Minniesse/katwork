@@ -859,6 +859,80 @@ fn a_figure_drawn_over_the_next_cell_refuses_the_report() {
     }
 }
 
+/// A row of `width` cells: `first` in the first, `neighbour` in the others. The report is either
+/// refused as too complex or drawn with no two text boxes overlapping, and the figure is not
+/// joined to the next cell's word.
+fn figure_beside_words(width: usize, cited: bool, figure: &str, neighbour: &str) {
+    let id = CitationId::new();
+    let rows = [row(id, "s")];
+    let first = if cited {
+        json!([claim(figure, "number", &[id])])
+    } else {
+        json!([figure])
+    };
+    let cells: Vec<Value> = (0..width)
+        .map(|i| {
+            if i == 0 {
+                first.clone()
+            } else {
+                json!([neighbour])
+            }
+        })
+        .collect();
+    let c = content(json!([{"type": "table", "header": [], "rows": [cells]}]));
+    let rendered = match render_pdf_report(&c, &rows, &DocLimits::default()) {
+        Ok(rendered) => rendered,
+        Err(e) => {
+            assert_eq!(e, DocError::TooComplex("overflow"), "{figure}");
+            return;
+        }
+    };
+    let extracted = pdf_text(&rendered.bytes);
+    let boxes: Vec<_> = extracted.blocks.iter().flat_map(|b| &b.lines).collect();
+    for (i, a) in boxes.iter().enumerate() {
+        for b in &boxes[i + 1..] {
+            let y = a.rect[3].min(b.rect[3]) - a.rect[1].max(b.rect[1]);
+            let smaller = (a.rect[3] - a.rect[1]).min(b.rect[3] - b.rect[1]);
+            let x = a.rect[2].min(b.rect[2]) - a.rect[0].max(b.rect[0]);
+            assert!(
+                a.page != b.page || y <= smaller / 2.0 || x <= 1.0,
+                "{figure}: {:?} over {:?}",
+                a.rect,
+                b.rect
+            );
+        }
+    }
+    assert!(
+        !lines_of(&extracted)
+            .iter()
+            .any(|l| l.contains(&format!("{figure}alpha"))
+                || l.contains(&format!("{figure}[1]alpha"))),
+        "{figure} runs into the next cell: {:?}",
+        lines_of(&extracted)
+    );
+}
+
+#[test]
+fn a_plain_figure_that_overlaps_a_little_is_never_drawn_over_the_next_cell() {
+    // 2 pt of overlap: the reader joins both into one line.
+    let figure = "-1012,456.890,2";
+    figure_beside_words(9, false, figure, "alpha bravo charlie delta echo foxtrot");
+}
+
+#[test]
+fn a_cited_figure_that_overlaps_a_little_is_never_drawn_over_the_next_cell() {
+    let figure = "-1012,456.890";
+    figure_beside_words(9, true, figure, "alpha bravo charlie delta echo foxtrot");
+}
+
+#[test]
+fn lines_on_one_baseline_that_a_fallback_font_shifts_still_count_as_overlapping() {
+    // The neighbour's first line holds U+25CC, which only the fallback font has: it sits a
+    // fraction of a point lower, and the two baselines round to different points.
+    let figure = "-1012,456.890,234";
+    figure_beside_words(8, false, figure, "\u{25CC} alpha bravo charlie delta echo");
+}
+
 #[test]
 fn split_table_claims_are_placed_in_the_order_the_report_draws_them() {
     // 20 columns split into two groups of 10: the second group's cells come after the first's
