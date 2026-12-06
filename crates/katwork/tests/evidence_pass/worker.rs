@@ -381,19 +381,14 @@ async fn a_deadline_spent_after_the_final_answer_still_ends_ready_with_unavailab
         hold.reached.notified().await;
         let (mut holder, _) = lock_table(&s.env, "artifact_versions").await;
         hold.release.notify_one();
-        loop {
-            let spent: bool = sqlx::query_scalar(
-                "SELECT clock_timestamp() > created_at + interval '600 seconds' FROM jobs WHERE id = $1",
-            )
-            .bind(s.env.f.job)
-            .fetch_one(&s.env.pool)
-            .await
-            .unwrap();
-            if spent {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        // The database sleeps until the job's deadline: a wait on the condition, not a poll.
+        sqlx::query(
+            "SELECT pg_sleep(GREATEST(0, EXTRACT(EPOCH FROM created_at + interval '600 seconds' - clock_timestamp()))) FROM jobs WHERE id = $1",
+        )
+        .bind(s.env.f.job)
+        .fetch_one(&s.env.pool)
+        .await
+        .unwrap();
         sqlx::query("ROLLBACK").execute(&mut holder).await.unwrap();
     };
     let (status, _) = s
