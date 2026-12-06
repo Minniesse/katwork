@@ -62,6 +62,10 @@ pub const MAX_FOOTNOTES: usize = 2_000;
 const CHARS_PER_PAGE: usize = 4_000;
 const ROWS_PER_PAGE: usize = 60;
 const FOOTNOTES_PER_PAGE: usize = 60;
+/// The most characters in one run of figures in a table cell. A run that long fills far more than
+/// a row can hold, and the PDF writer fails on one of tens of thousands (`1–` repeated): it is
+/// refused as `overflow` before the render, as a figure too wide for its cell is after it.
+const MAX_CELL_FIGURE_CHARS: usize = 4_000;
 
 /// A lower bound of the pages `content` lays out to, from its characters, table rows and
 /// footnotes (floor division, so it never passes the real count).
@@ -206,6 +210,7 @@ fn figure_runs(text: &str) -> Vec<String> {
     use unicode_segmentation::UnicodeSegmentation;
     let mut runs = Vec::new();
     let mut run: Vec<&str> = Vec::new();
+    let text = text.replace('\u{2060}', "");
     for cluster in text.graphemes(true).chain(std::iter::once(" ")) {
         if cluster.chars().all(is_figure_char) {
             run.push(cluster);
@@ -251,20 +256,28 @@ fn soften_runs(text: &str, fit: usize, keep_figures: bool) -> String {
         if run.len() > fit && keep_figures && is_figure(run) {
             // A figure stays whole, but a long run of figures the scanner reads as separate ones
             // (`12.5%–15.0%–17.5%`) may break where one ends and the next starts, never inside one
-            // (`1920×1080`, `12.5±0.3`).
-            let starts = super::content::figure_starts(&run.concat());
+            // (`1920×1080`, `12.5±0.3`). Typst may also break after a dash, so a word joiner
+            // (U+2060, which `match_key` drops) ties a leading sign to its digits: `–2,000` is
+            // never left as `–` at the end of one line and `2,000` on the next.
+            let breaks = super::content::figure_breaks(&run.concat());
             let mut at = 0u32;
-            let mut next = starts.iter().peekable();
-            for cluster in run.iter() {
-                // A start inside a cluster breaks before the cluster, not inside it.
-                let mut breaks = false;
+            let mut next = breaks.iter().peekable();
+            // Only a piece after a break needs it: the first has nothing before it to be pulled onto.
+            let mut before_digits = false;
+            for (i, cluster) in run.iter().enumerate() {
+                // A break inside a cluster goes before the cluster, not inside it.
+                let mut split = false;
                 while next.next_if(|&&start| start <= at).is_some() {
-                    breaks = true;
+                    split = true;
                 }
-                if breaks {
+                if split {
                     out.push('\u{200B}');
+                    before_digits = true;
+                } else if before_digits && i > 0 {
+                    out.push('\u{2060}');
                 }
                 out.push_str(cluster);
+                before_digits &= !cluster.chars().any(|c| c.is_numeric());
                 at += cluster.chars().count() as u32;
             }
         } else {
@@ -507,6 +520,31 @@ pub fn report_data(content: &DocContent, sources: &[CitationRow]) -> Result<Vec<
     data(content, sources).map(|(bytes, _)| bytes)
 }
 
+/// Refuses a table cell that holds a run of figures longer than `MAX_CELL_FIGURE_CHARS`.
+fn check_cell_figures(content: &DocContent) -> Result<(), DocError> {
+    for block in &content.blocks {
+        let ContentBlock::Table { header, rows } = block else {
+            continue;
+        };
+        for cell in std::iter::once(header).chain(rows).flatten() {
+            let text: String = cell
+                .iter()
+                .map(|inline| match inline {
+                    Inline::Text(text) => text.as_str(),
+                    Inline::Claim(c) => c.claim.text.as_str(),
+                })
+                .collect();
+            if figure_runs(&text)
+                .iter()
+                .any(|run| run.chars().count() > MAX_CELL_FIGURE_CHARS)
+            {
+                return Err(DocError::TooComplex("overflow"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// What follows the compile. The refusal comes first: a report over the limit is
 /// `file_too_complex` on a slow host too, not `doc_timeout`.
 fn after_compile(pages: usize, limits: &DocLimits) -> Result<(), DocError> {
@@ -563,6 +601,7 @@ pub fn render_pdf_report(
     if page_estimate(content) > limits.max_output_pages as usize * 3 / 2 {
         return Err(DocError::TooComplex("pages"));
     }
+    check_cell_figures(content)?;
     let (data, order) = data(content, sources)?;
     let world = ReportWorld::new(data);
     let _evict = EvictOnDrop;
