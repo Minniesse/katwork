@@ -117,6 +117,23 @@ mod tests {
     }
 
     #[test]
+    fn the_stray_mark_check_is_one_pass_over_the_text() {
+        // `check_doc`'s limit is 200,000 characters: one consonant, then marks only, which the
+        // old rule re-walked from every mark back to the consonant. The checker takes an
+        // iterator, so the pulls count its steps: each character is read exactly once.
+        let text = format!("ก{}", "\u{0E48}".repeat(199_999));
+        let pulled = std::cell::Cell::new(0usize);
+        let steps = text.chars().inspect(|_| pulled.set(pulled.get() + 1));
+        assert_eq!(first_stray_mark_in(steps), None);
+        assert_eq!(pulled.get(), text.chars().count());
+        let stray = format!("\u{0E48}ก{}", "\u{0E48}".repeat(199_998));
+        let pulled = std::cell::Cell::new(0usize);
+        let steps = stray.chars().inspect(|_| pulled.set(pulled.get() + 1));
+        assert_eq!(first_stray_mark_in(steps), Some('\u{0E48}'));
+        assert_eq!(pulled.get(), 1);
+    }
+
+    #[test]
     fn replacement_characters_past_one_percent() {
         let clean = "x".repeat(200);
         assert_eq!(

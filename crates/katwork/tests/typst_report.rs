@@ -1587,3 +1587,118 @@ async fn a_thai_tone_mark_after_sara_am_on_a_consonant_still_renders(pool: PgPoo
     assert!(ok.is_ok(), "{ok:?}");
     assert_eq!(env.output_versions().await, 1);
 }
+
+// ---- Stray Thai marks, refused by name wherever they stand ----
+
+fn stray(blocks: Value, title: Option<&str>) -> Result<(), String> {
+    let c = match title {
+        Some(t) => titled(t, blocks),
+        None => content(blocks),
+    };
+    check_pdf_content(&c)
+}
+
+#[test]
+fn a_stray_thai_mark_is_refused_in_the_title_and_in_every_kind_of_block() {
+    let bad = "\u{0E33}\u{0E48}";
+    let want = Err("stray_thai_mark U+0E48".to_owned());
+    // No claim anywhere: a report with no claims is refused too.
+    assert_eq!(stray(json!([]), Some(bad)), want, "title");
+    assert_eq!(
+        stray(
+            json!([{"type": "heading", "level": 1, "text": [bad]}]),
+            None
+        ),
+        want,
+        "heading"
+    );
+    assert_eq!(
+        stray(
+            json!([{"type": "list", "ordered": false, "items": [[bad]]}]),
+            None
+        ),
+        want,
+        "list"
+    );
+    assert_eq!(
+        stray(
+            json!([{"type": "table", "header": [], "rows": [[[bad], ["x"]]]}]),
+            None
+        ),
+        want,
+        "table cell"
+    );
+    assert_eq!(
+        stray(json!([para(vec![json!(bad)])]), None),
+        want,
+        "paragraph"
+    );
+    // The same text with a base consonant is fine.
+    assert_eq!(
+        stray(
+            json!([para(vec![json!("ก\u{0E33}\u{0E48}")])]),
+            Some("ก\u{0E48}")
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_thai_mark_right_after_a_cited_claim_is_refused_but_after_an_uncited_one_on_a_consonant_is_not()
+{
+    // The drawn footnote marker `[1]` sits between the claim's last consonant and the mark.
+    let id = CitationId::new();
+    let after_cited = content(json!([para(vec![
+        claim("ราคา 12.5 ก", "fact", &[id]),
+        json!("\u{0E48}ต่อ")
+    ])]));
+    assert_eq!(
+        check_pdf_content(&after_cited),
+        Err("stray_thai_mark U+0E48".to_owned())
+    );
+    // With no citation nothing is drawn between them.
+    let uncited = content(json!([para(vec![
+        claim("ราคา 12.5 ก", "fact", &[]),
+        json!("\u{0E48}ต่อ")
+    ])]));
+    assert_eq!(check_pdf_content(&uncited), Ok(()));
+}
+
+#[test]
+fn a_stray_mark_in_a_footnote_text_is_drawn_on_a_dotted_circle_not_failed() {
+    // A file name the Kat cannot change: the footnote shows the mark on U+25CC, which is how Thai
+    // typography draws a mark alone, and the report is written.
+    for display in ["\u{0E48}x", "a\u{0E33}\u{0E48}", "ก\u{0E48} \u{0E49}"] {
+        let id = CitationId::new();
+        let c = content(json!([para(vec![
+            json!("ราคา "),
+            claim("12.5", "number", &[id])
+        ])]));
+        let rendered = render_pdf_report(&c, &[row(id, display)], &DocLimits::default());
+        assert!(rendered.is_ok(), "{display:?}: {:?}", rendered.err());
+        let text = lines_of(&pdf_text(&rendered.unwrap().bytes)).join(" ");
+        assert!(text.contains('\u{25CC}'), "{display:?}: {text}");
+    }
+}
+
+#[test]
+fn a_long_run_of_numbers_joined_by_a_dash_arrow_ellipsis_or_degree_breaks_at_the_joiner() {
+    // Several figures, not one: the row breaks between them instead of being refused, while a real
+    // figure in the same table stays whole (`a_figure_in_a_table_cell_is_never_broken_across_lines`).
+    for joiner in ["\u{2013}", "\u{2192}", "\u{2026}", "\u{00B0}"] {
+        for width in [6usize, 8, 10] {
+            let run: String = (0..8)
+                .map(|i| format!("{}.5%", 10 + i))
+                .collect::<Vec<_>>()
+                .join(joiner);
+            let cells: Vec<Value> = (0..width).map(|_| json!([run.clone()])).collect();
+            let c = content(json!([{"type": "table", "header": [], "rows": [cells]}]));
+            let rendered = render_pdf_report(&c, &[], &DocLimits::default());
+            assert!(
+                rendered.is_ok(),
+                "{joiner:?} at {width}: {:?}",
+                rendered.err()
+            );
+        }
+    }
+}
