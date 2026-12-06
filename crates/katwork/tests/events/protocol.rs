@@ -131,7 +131,7 @@ fn agui_spec_valid_fixtures_roundtrip() {
 fn katwork_payloads_match_their_fixtures() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agui/katwork");
     let fixtures: Vec<_> = fs::read_dir(root).unwrap().collect();
-    assert_eq!(fixtures.len(), 8);
+    assert_eq!(fixtures.len(), 10);
     for file in fixtures {
         let value: Value =
             serde_json::from_slice(&fs::read(file.unwrap().path()).unwrap()).unwrap();

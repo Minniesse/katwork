@@ -188,6 +188,11 @@ async fn api_errors_return_only_stable_codes() {
             "citation_unknown",
         ),
         (
+            KatError::VerificationUnavailable,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "verification_unavailable",
+        ),
+        (
             KatError::BodyTooLarge,
             StatusCode::PAYLOAD_TOO_LARGE,
             "body_too_large",
@@ -256,6 +261,7 @@ async fn api_codes_list_matches_error_codes() {
     }
     // A tool error, never an API code.
     assert!(!katwork::error::API_CODES.contains(&KatError::CitationUnknown.code()));
+    assert!(!katwork::error::API_CODES.contains(&KatError::VerificationUnavailable.code()));
 }
 
 #[tokio::test]
