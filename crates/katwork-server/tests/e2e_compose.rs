@@ -462,6 +462,39 @@ async fn poll(mut ready: impl FnMut() -> bool) {
 
 #[test]
 #[ignore = "Docker Compose CLI; run scripts/smoke.sh"]
+fn https_edge_defaults_without_a_prefix() {
+    let stack = Stack::new(true);
+    let config: Value = serde_json::from_str(&checked(
+        stack
+            .compose()
+            .env(
+                "COMPOSE_FILE",
+                format!("{ROOT}/docker-compose.yml:{ROOT}/docker-compose.https.yml"),
+            )
+            .env("KATWORK_SECRET", "x")
+            .env("POSTGRES_PASSWORD", "x")
+            .env_remove("KATWORK_EDGE_PREFIX")
+            .args(["config", "--format", "json"]),
+    ))
+    .unwrap();
+    let app = &config["services"]["katwork"];
+    assert_eq!(
+        config["networks"]["edge"]["ipam"]["config"][0]["subnet"],
+        "172.31.250.0/29"
+    );
+    assert_eq!(
+        config["services"]["caddy"]["networks"]["edge"]["ipv4_address"],
+        "172.31.250.2"
+    );
+    assert_eq!(app["networks"]["edge"]["ipv4_address"], "172.31.250.3");
+    assert_eq!(
+        app["environment"]["KATWORK_TRUSTED_PROXIES"],
+        "172.31.250.2"
+    );
+}
+
+#[test]
+#[ignore = "Docker Compose CLI; run scripts/smoke.sh"]
 fn first_run_and_profile_configuration() {
     checked(
         Command::new("sh")
@@ -627,6 +660,14 @@ fn first_run_and_profile_configuration() {
             assert_eq!(
                 app["environment"]["KATWORK_TRUSTED_PROXIES"],
                 format!("{}.2", stack.edge)
+            );
+            assert_eq!(
+                config["services"]["caddy"]["networks"]["edge"]["ipv4_address"],
+                app["environment"]["KATWORK_TRUSTED_PROXIES"]
+            );
+            assert_eq!(
+                config["networks"]["edge"]["ipam"]["config"][0]["subnet"],
+                format!("{}.0/29", stack.edge)
             );
             assert_eq!(
                 app["environment"]["KATWORK_PUBLIC_URL"],
