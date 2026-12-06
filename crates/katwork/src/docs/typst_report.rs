@@ -13,6 +13,7 @@ use typst::foundations::Datetime;
 use typst_layout::PagedDocument;
 use typst_pdf::{PdfOptions, PdfStandard, PdfStandards, Timestamp};
 
+use super::pdf_layer::StrayMarks;
 use super::{
     Block, DocError, DocLimits, Locator, MediaKind, PageInfo, Rendered,
     content::{
@@ -113,23 +114,30 @@ pub fn check_pdf_content(content: &DocContent) -> Result<(), String> {
         }
     }
     // The text layer's rule reads a line, so a mark is checked against the whole of its run (a
-    // paragraph, a list item or a cell), whose inlines the reader joins.
-    let runs = content
-        .title
-        .iter()
-        .cloned()
-        .chain(content.blocks.iter().flat_map(block_runs).map(|run| {
-            run.iter()
-                .map(|inline| match inline {
-                    Inline::Text(text) => text.as_str(),
-                    Inline::Claim(c) => c.claim.text.as_str(),
-                })
-                .collect::<String>()
-        }));
-    for run in runs {
-        if let Some(c) = crate::docs::pdf_layer::first_stray_mark(&run) {
-            return Err(format!("stray_thai_mark U+{:04X}", c as u32));
+    // paragraph, a list item or a cell), whose inlines the reader joins. A cited claim is
+    // followed by its footnote marker `[n]`, so a mark right after it stands on `]`.
+    let title = content.title.iter().map(|t| [t.as_str()]);
+    let runs = content.blocks.iter().flat_map(block_runs);
+    let check = |parts: &mut dyn Iterator<Item = (&str, bool)>| {
+        let mut marks = StrayMarks::default();
+        for (text, cited) in parts {
+            if let Some(c) = text.chars().find_map(|c| marks.push(c)) {
+                return Err(format!("stray_thai_mark U+{:04X}", c as u32));
+            }
+            if cited {
+                marks.push(']');
+            }
         }
+        Ok(())
+    };
+    for t in title {
+        check(&mut t.into_iter().map(|t| (t, false)))?;
+    }
+    for run in runs {
+        check(&mut run.iter().map(|inline| match inline {
+            Inline::Text(text) => (text.as_str(), false),
+            Inline::Claim(c) => (c.claim.text.as_str(), !c.claim.cite.is_empty()),
+        }))?;
     }
     Ok(())
 }
@@ -183,6 +191,23 @@ pub(crate) fn is_figure_char(c: char) -> bool {
                 | G::ModifierSymbol
                 | G::OtherSymbol
         )
+}
+
+/// A character between two figures that is no part of either: a non-ASCII dash, arrow or other
+/// symbol (`–`, `→`, `°`) or an ellipsis or bullet. U+2212, a minus, belongs to its figure.
+fn is_joiner(cluster: &str) -> bool {
+    use unicode_properties::{GeneralCategory as G, UnicodeGeneralCategory};
+    let mut chars = cluster.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else {
+        return false;
+    };
+    !c.is_ascii()
+        && c != '\u{2212}'
+        && (matches!(c, '\u{2026}' | '\u{2022}')
+            || matches!(
+                c.general_category(),
+                G::DashPunctuation | G::MathSymbol | G::OtherSymbol
+            ))
 }
 
 /// Whether `run` (grapheme clusters) is a figure: figure characters only, with a numeral.
@@ -240,12 +265,19 @@ fn soften_runs(text: &str, fit: usize, keep_figures: bool) -> String {
         text
     };
     let flush = |run: &mut Vec<&str>, out: &mut String| {
-        let join = if run.len() > fit && !(keep_figures && is_figure(run)) {
-            "\u{200B}"
+        if run.len() > fit && keep_figures && is_figure(run) {
+            // A figure stays whole, but a long run of figures joined by a dash, an arrow, an
+            // ellipsis or a degree sign is several: it may break after each joiner.
+            for (i, cluster) in run.iter().enumerate() {
+                out.push_str(cluster);
+                if i > 0 && i + 1 < run.len() && is_joiner(cluster) {
+                    out.push('\u{200B}');
+                }
+            }
         } else {
-            ""
-        };
-        out.push_str(&run.join(join));
+            let join = if run.len() > fit { "\u{200B}" } else { "" };
+            out.push_str(&run.join(join));
+        }
         run.clear();
     };
     for cluster in text.graphemes(true) {
@@ -264,16 +296,23 @@ fn soften_runs(text: &str, fit: usize, keep_figures: bool) -> String {
 /// control character, and every character the fonts lack, replaced by `?` (not U+FFFD: more
 /// than 1% of it on a page makes its text layer suspect).
 fn display_text(display: &str) -> String {
-    clean_text(display)
-        .chars()
-        .map(|c| {
-            if is_bidi_control(c) || !typst_world::covers(c) {
-                '?'
-            } else {
-                c
-            }
-        })
-        .collect()
+    // A mark with no consonant under it makes the page's text layer suspect, and a file name is
+    // not the Kat's to change: it is drawn on U+25CC DOTTED CIRCLE, as Thai typography draws a
+    // mark alone.
+    let mut marks = StrayMarks::default();
+    let mut out = String::with_capacity(display.len());
+    for c in clean_text(display).chars() {
+        let c = if is_bidi_control(c) || !typst_world::covers(c) {
+            '?'
+        } else {
+            c
+        };
+        if marks.push(c).is_some() {
+            out.push('\u{25CC}');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Clears Typst's process-wide memoization cache after every render, failed ones included, so a

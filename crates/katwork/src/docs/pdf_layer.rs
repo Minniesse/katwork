@@ -31,19 +31,36 @@ fn is_private(c: char) -> bool {
     matches!(c, '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{FFFFD}' | '\u{100000}'..='\u{10FFFD}')
 }
 
-/// The first Thai mark whose base, skipping other marks and SARA AM, is not a Thai consonant, or
-/// that starts its line.
+/// Reads text one character at a time and says which Thai marks have no base: it remembers
+/// whether the last base character (one that is neither a mark nor SARA AM) is a Thai consonant,
+/// so a text of any length costs one step a character.
+#[derive(Default)]
+pub(crate) struct StrayMarks {
+    consonant_base: bool,
+}
+
+impl StrayMarks {
+    /// The next character of the text: `Some(c)` when `c` is a mark with no consonant base, or
+    /// one that starts the line.
+    pub(crate) fn push(&mut self, c: char) -> Option<char> {
+        if is_thai_mark(c) {
+            return (!self.consonant_base).then_some(c);
+        }
+        if c != '\u{0E33}' {
+            self.consonant_base = is_thai_consonant(c);
+        }
+        None
+    }
+}
+
+/// The first Thai mark of `text` with no consonant base, in one pass.
+pub(crate) fn first_stray_mark_in(text: impl IntoIterator<Item = char>) -> Option<char> {
+    let mut marks = StrayMarks::default();
+    text.into_iter().find_map(|c| marks.push(c))
+}
+
 pub(crate) fn first_stray_mark(line: &str) -> Option<char> {
-    let chars: Vec<char> = line.chars().collect();
-    chars.iter().enumerate().find_map(|(at, c)| {
-        (is_thai_mark(*c)
-            && !chars[..at]
-                .iter()
-                .rev()
-                .find(|before| !is_thai_mark(**before) && **before != '\u{0E33}')
-                .is_some_and(|base| is_thai_consonant(*base)))
-        .then_some(*c)
-    })
+    first_stray_mark_in(line.chars())
 }
 
 fn stray_mark(line: &str) -> bool {
