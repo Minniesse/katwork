@@ -7,7 +7,9 @@ use axum::{
 use katwork::runtime::Core;
 
 use crate::{
-    routes::{auth, events, files, health, jobs, kats, members, teams, threads, workspaces},
+    routes::{
+        auth, events, evidence, files, health, jobs, kats, members, teams, threads, workspaces,
+    },
     static_files,
 };
 
@@ -135,6 +137,7 @@ fn router(
         )
         .route(files::UPLOAD_ROUTE, get(files::list))
         .route(files::CONTENT_ROUTE, get(files::download))
+        .route(evidence::ROUTE, get(evidence::get))
         .fallback_service(static_files::service(web_dir.to_owned()))
         .layer(Extension(login_limiter))
         .layer(Extension(auth::ResetLimiter::default()))

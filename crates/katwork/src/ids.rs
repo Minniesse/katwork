@@ -51,7 +51,9 @@ typed_id!(
     ArtifactVersionId,
     SpanId,
     CitationId,
-    ClaimId
+    ClaimId,
+    ClaimCheckId,
+    EvidenceReportId
 );
 
 macro_rules! counter {
