@@ -948,7 +948,7 @@ fn typst_memory_child() {
 
 #[sqlx::test]
 async fn thai_report_reads_back_with_ok_text_layer(pool: PgPool) {
-    let env = Env::new(pool).await;
+    let env = Env::with_limits(pool, patient_limits()).await;
     let ids: Vec<CitationId> = (0..3).map(|_| CitationId::new()).collect();
     let rows: Vec<CitationRow> = ids.iter().map(|id| row(*id, "รายงาน 2567.pdf")).collect();
     let mut blocks: Vec<Value> = Vec::new();
@@ -1010,13 +1010,31 @@ async fn thai_report_reads_back_with_ok_text_layer(pool: PgPool) {
         &env.deps(),
         env.tenant.workspace_id(),
         &CancellationToken::new(),
-        tokio::time::Instant::now() + Duration::from_secs(60),
+        tokio::time::Instant::now() + PATIENT,
     )
     .await
     .unwrap();
 }
 
 // ---- The tool ----
+
+/// Far above any slow host's render: a test that proves a result, not a timeout, must not race
+/// the call or job deadline (its own tests of the timeout set it to zero).
+const PATIENT: Duration = Duration::from_secs(1_800);
+
+fn patient_limits() -> DocLimits {
+    DocLimits {
+        call_timeout: PATIENT,
+        ..DocLimits::default()
+    }
+}
+
+fn patient_ctx(env: &Env) -> katwork::agent::ToolCtx {
+    katwork::agent::ToolCtx {
+        deadline: tokio::time::Instant::now() + PATIENT,
+        ..env.ctx()
+    }
+}
 
 fn pdf_tool(env: &Env) -> WritePdfReport {
     WritePdfReport::new(env.deps())
@@ -1031,7 +1049,7 @@ fn thai_paragraphs(paragraphs: usize) -> Vec<Value> {
 
 #[sqlx::test]
 async fn write_pdf_report_records_claims_with_page_locations(pool: PgPool) {
-    let env = Env::new(pool).await;
+    let env = Env::with_limits(pool, patient_limits()).await;
     let (_, a) = env.cited("แหล่ง 1").await;
     let (first, second) = ("รายได้ 1,250 ล้านบาท", "กำไรสุทธิ 987 ล้านบาท");
     let mut blocks = vec![para(vec![claim(first, "number", &[a])])];
@@ -1044,7 +1062,9 @@ async fn write_pdf_report_records_claims_with_page_locations(pool: PgPool) {
     let extracted = pdf_text(&rendered.bytes);
     assert!(extracted.pages.len() >= 2);
     assert_eq!(rendered.claims[1].location, "page:2");
-    let receipt = call(&pdf_tool(&env), &env.ctx(), args).await.unwrap();
+    let receipt = call(&pdf_tool(&env), &patient_ctx(&env), args)
+        .await
+        .unwrap();
     let stored = env.stored_claims(&file_id(&receipt)).await;
     let locations: Vec<&str> = stored.iter().map(|c| c.3.as_str()).collect();
     assert_eq!(locations, ["page:1", "page:2"]);
@@ -1124,12 +1144,12 @@ async fn english_claim_in_a_pdf_reads_back_without_the_witness(pool: PgPool) {
 async fn report_over_200_pages_is_too_complex(pool: PgPool) {
     let limits = DocLimits {
         max_output_pages: 2,
-        ..DocLimits::default()
+        ..patient_limits()
     };
     let env = Env::with_limits(pool, limits).await;
     let args = doc_args("long", thai_paragraphs(14));
     assert_eq!(
-        code(call(&pdf_tool(&env), &env.ctx(), args).await),
+        code(call(&pdf_tool(&env), &patient_ctx(&env), args).await),
         "file_too_complex"
     );
     assert_eq!(env.output_versions().await, 0);
