@@ -105,6 +105,9 @@ struct Stack {
     password: String,
     image: String,
     https: bool,
+    /// First three octets of the edge subnet: unique per stack, so parallel stacks on one Docker
+    /// host never ask for the same fixed pool.
+    edge: String,
     demo: bool,
     endpoint: String,
     client: reqwest::Client,
@@ -121,7 +124,13 @@ impl Stack {
     }
     fn build(https: bool, fast_postgres: bool) -> Self {
         let prefix = std::env::var("COMPOSE_PROJECT_NAME").unwrap_or_else(|_| "smoke".into());
-        let project = format!("{prefix}-{}", Uuid::now_v7());
+        let id = Uuid::now_v7();
+        let project = format!("{prefix}-{id}");
+        // 10.200-255.x.0/29, from the random tail of the id: outside Docker's default pools
+        // (172.17-31 and 192.168), where a fixed 172.31.250.0/29 can overlap a network the
+        // daemon already made for another job.
+        let tail = id.as_bytes();
+        let edge = format!("10.{}.{}", 200 + tail[14] % 56, tail[15]);
         let dir = std::env::temp_dir().join(&project);
         fs::create_dir(&dir).unwrap();
         #[cfg(unix)]
@@ -160,6 +169,7 @@ impl Stack {
             password: Uuid::now_v7().to_string(),
             image: std::env::var("KATWORK_IMAGE").unwrap_or_else(|_| "katwork-smoke:local".into()),
             https,
+            edge,
             demo: false,
             endpoint: String::new(),
             client: reqwest::Client::new(),
@@ -177,6 +187,7 @@ impl Stack {
             .env("KATWORK_DEMO_PASSWORD", &self.password)
             .env("KATWORK_PUBLIC_URL", "http://localhost:3000")
             .env("KATWORK_HTTPS_HOST", "localhost")
+            .env("KATWORK_EDGE_PREFIX", &self.edge)
             .env(
                 "KATWORK_ALLOW_DEMO_ON_HTTPS",
                 if self.https { "1" } else { "" },
@@ -466,6 +477,39 @@ fn postgres_healthcheck_checks_tcp() {
 
 #[test]
 #[ignore = "Docker Compose CLI; run scripts/smoke.sh"]
+fn https_edge_defaults_without_a_prefix() {
+    let stack = Stack::new(true);
+    let config: Value = serde_json::from_str(&checked(
+        stack
+            .compose()
+            .env(
+                "COMPOSE_FILE",
+                format!("{ROOT}/docker-compose.yml:{ROOT}/docker-compose.https.yml"),
+            )
+            .env("KATWORK_SECRET", "x")
+            .env("POSTGRES_PASSWORD", "x")
+            .env_remove("KATWORK_EDGE_PREFIX")
+            .args(["config", "--format", "json"]),
+    ))
+    .unwrap();
+    let app = &config["services"]["katwork"];
+    assert_eq!(
+        config["networks"]["edge"]["ipam"]["config"][0]["subnet"],
+        "172.31.250.0/29"
+    );
+    assert_eq!(
+        config["services"]["caddy"]["networks"]["edge"]["ipv4_address"],
+        "172.31.250.2"
+    );
+    assert_eq!(app["networks"]["edge"]["ipv4_address"], "172.31.250.3");
+    assert_eq!(
+        app["environment"]["KATWORK_TRUSTED_PROXIES"],
+        "172.31.250.2"
+    );
+}
+
+#[test]
+#[ignore = "Docker Compose CLI; run scripts/smoke.sh"]
 fn first_run_and_profile_configuration() {
     checked(
         Command::new("sh")
@@ -624,10 +668,21 @@ fn first_run_and_profile_configuration() {
                 config["services"]["caddy"]["depends_on"]["katwork"]["condition"],
                 "service_healthy"
             );
-            assert_eq!(app["networks"]["edge"]["ipv4_address"], "172.31.250.3");
+            assert_eq!(
+                app["networks"]["edge"]["ipv4_address"],
+                format!("{}.3", stack.edge)
+            );
             assert_eq!(
                 app["environment"]["KATWORK_TRUSTED_PROXIES"],
-                "172.31.250.2"
+                format!("{}.2", stack.edge)
+            );
+            assert_eq!(
+                config["services"]["caddy"]["networks"]["edge"]["ipv4_address"],
+                app["environment"]["KATWORK_TRUSTED_PROXIES"]
+            );
+            assert_eq!(
+                config["networks"]["edge"]["ipam"]["config"][0]["subnet"],
+                format!("{}.0/29", stack.edge)
             );
             assert_eq!(
                 app["environment"]["KATWORK_PUBLIC_URL"],

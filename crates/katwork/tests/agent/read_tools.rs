@@ -228,8 +228,9 @@ async fn workspace_read_timeout_retries_once_like_read(pool: PgPool) {
         vec![turn("", vec![read("a", file)]), turn("ok", vec![])],
     );
     // Real time: the pool's call timer runs on the std clock, which a paused tokio clock would
-    // leave behind. The loop's own timeout fires on the hung blob read.
-    h.limits.tool_timeout = Duration::from_millis(300);
+    // leave behind. The loop's own timeout fires on the hung blob read, and the retry must finish
+    // inside the same limit, so it is far above what a loaded runner needs for one read.
+    h.limits.tool_timeout = Duration::from_secs(5);
     let facts = h.run().await.unwrap();
     assert_eq!(facts.final_text.as_deref(), Some("ok"));
     assert_eq!(hang.reads.load(Ordering::SeqCst), 2);

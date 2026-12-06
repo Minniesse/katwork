@@ -58,8 +58,8 @@ pub(crate) struct SpacePath {
 
 #[derive(Deserialize)]
 pub(crate) struct ContentPath {
-    artifact_id: ArtifactId,
-    version: i32,
+    pub(crate) artifact_id: ArtifactId,
+    pub(crate) version: i32,
 }
 
 #[derive(Serialize)]

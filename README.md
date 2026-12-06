@@ -141,9 +141,11 @@ published port in this configuration. Caddy's certificate state lives in the
 HTTP redirects to HTTPS. HTTPS responses tell browsers to keep using HTTPS for
 one year (HSTS); the policy does not preload the domain or cover subdomains.
 
-The override trusts only Caddy at `172.31.250.2`, on subnet `172.31.250.0/29`.
-The app uses `172.31.250.3`, so it cannot take Caddy's address during startup.
-That subnet must be free on your host. Keep `KATWORK_TRUSTED_PROXIES` limited to
+The override trusts only Caddy at `<prefix>.2`, on subnet `<prefix>.0/29`.
+The app uses `<prefix>.3`, so it cannot take Caddy's address during startup.
+The default prefix is `172.31.250`. That subnet must be free on your host; if it is not, set
+`KATWORK_EDGE_PREFIX` to the first three octets of a free /29. Run `docker compose down`
+before changing it: the network is recreated with the new subnet. Keep `KATWORK_TRUSTED_PROXIES` limited to
 proxies you operate. Caddy keeps event streams uncompressed and flushes them
 immediately. It bounds header and idle waits and enables TCP keepalive on the
 browser connection. The app still limits total connections and authenticated
@@ -294,7 +296,7 @@ reach. Set `OLLAMA_HOST` to the Docker bridge address (for example `172.17.0.1`;
 `ip -4 addr show docker0` shows it), or to `0.0.0.0` behind a firewall.
 With a default-deny firewall such as ufw, also allow KatWork's Compose network to
 reach that port: `sudo ufw allow from <compose-subnet> to 172.17.0.1 port 11434 proto tcp`
-(`172.31.250.0/29` with the HTTPS override; otherwise see `docker network inspect`).
+(`<prefix>.0/29` with the HTTPS override, default prefix `172.31.250`; otherwise see `docker network inspect`).
 Ollama has no authentication: anyone who can reach its port can use it.
 
 A local-only Space selects this provider without demo mode. A Space allowing

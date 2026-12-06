@@ -2287,6 +2287,7 @@ dependencies = [
  "flate2",
  "futures",
  "jsonschema",
+ "katwork",
  "katwork-docx-builder",
  "katwork-thai",
  "lettre",

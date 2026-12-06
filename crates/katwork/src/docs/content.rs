@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
 use unicode_segmentation::UnicodeSegmentation;
 
+use super::{DocError, deadline};
 use crate::{
     evidence::{
         claim::{ClaimKind, Derive, MAX_CLAIM_CHARS, NewClaim},
@@ -49,12 +50,9 @@ pub const MAX_NUMBER_CHARS: usize = 64;
 /// A number with more significant digits than this is written as text: an `f64` holds it no
 /// more.
 pub const MAX_NUMBER_DIGITS: usize = 15;
-/// Claims, cited and uncited, one version may record: a workbook's 50,000 number cells are each
-/// an uncited claim, and each claim is a row the verification pass checks.
-pub const MAX_CLAIMS: usize = 60_000;
 // The figure scan refuses a text over `MAX_SCAN_CODE_POINTS`; no content can reach it, so
-// `uncited_claims` never fails on checked content and the renderers' `TooLong` mapping is a
-// defence only.
+// `uncited_claims` never fails on checked content and the `TooLong` mappings of the renderers
+// and of `scan_uncited` are a defence only.
 const _: () = assert!(MAX_CHARS <= katwork_thai::MAX_SCAN_CODE_POINTS);
 /// Code points of context kept on each side of an uncited figure.
 pub const UNCITED_CONTEXT: usize = 32;
@@ -514,6 +512,12 @@ pub fn cell_location(name: &str, row: usize, col: usize) -> String {
     format!("cell:{name}!{}", a1(row, col))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many runs `figures` has scanned on this thread: the CPU work a bounded scan did.
+    static FIGURE_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 struct Walk {
     after: u32,
     out: Vec<UncitedFigure>,
@@ -917,6 +921,8 @@ fn unfolded_numerals(run: &str, found: &[(u32, u32, ClaimKind)]) -> Vec<(u32, u3
 
 /// `spans`, each with its text: up to `UNCITED_CONTEXT` code points of the run on each side.
 fn figures(run: &str) -> Result<Vec<(u32, u32, ClaimKind, String)>, TooLong> {
+    #[cfg(test)]
+    FIGURE_RUNS.set(FIGURE_RUNS.get() + 1);
     let mut ends = clause_ends(run);
     let (mut start, mut end, mut clause) = (0, 0, None);
     let mut offsets = None;
@@ -1010,6 +1016,48 @@ fn window(run: &str, bounds: &Bounds, start: u32, end: u32) -> String {
 /// `{"number"}` cell, recorded whole as its decimal string (`cell:<Sheet>!<A1>`). A pure
 /// function of the content: what a renderer drew never changes what is recorded.
 pub fn uncited_claims(content: &WrittenContent) -> Result<Vec<UncitedFigure>, TooLong> {
+    walk_content(content, |_| Ok(()))
+}
+
+/// Why `uncited_claims_within` stopped.
+#[derive(Debug)]
+pub enum ScanStop {
+    /// More figures than the budget.
+    Cap,
+    /// The text is over `MAX_SCAN_CODE_POINTS`.
+    TooLong,
+    /// The pool's deadline, cancel token or memory budget (`deadline::check`).
+    Doc(DocError),
+}
+
+impl From<TooLong> for ScanStop {
+    fn from(_: TooLong) -> Self {
+        Self::TooLong
+    }
+}
+
+/// `uncited_claims`, stopping as soon as more than `budget` figures are found. It checks before
+/// each block (each sheet row) and once at the end, so it reads at most one block past the
+/// budget, and it polls the pool's deadline at the same places. Under the budget its output is
+/// `uncited_claims`'s.
+pub fn uncited_claims_within(
+    content: &WrittenContent,
+    budget: usize,
+) -> Result<Vec<UncitedFigure>, ScanStop> {
+    walk_content(content, |found| {
+        deadline::check().map_err(ScanStop::Doc)?;
+        if found > budget {
+            return Err(ScanStop::Cap);
+        }
+        Ok(())
+    })
+}
+
+/// The scan behind both: `step(figures so far)` runs before each block and once at the end.
+fn walk_content<E: From<TooLong>>(
+    content: &WrittenContent,
+    mut step: impl FnMut(usize) -> Result<(), E>,
+) -> Result<Vec<UncitedFigure>, E> {
     let mut walk = Walk {
         after: 0,
         out: Vec::new(),
@@ -1020,6 +1068,7 @@ pub fn uncited_claims(content: &WrittenContent) -> Result<Vec<UncitedFigure>, To
                 walk.scan(title, "block:0")?;
             }
             for (index, block) in doc.blocks.iter().enumerate() {
+                step(walk.out.len())?;
                 let location = format!("block:{}", index + 1);
                 for inlines in block_runs(block) {
                     walk.inlines(inlines, &location)?;
@@ -1030,6 +1079,7 @@ pub fn uncited_claims(content: &WrittenContent) -> Result<Vec<UncitedFigure>, To
             for sheet in sheets {
                 walk.scan(&sheet.name, &format!("sheet:{}", sheet.name))?;
                 for (r, row) in sheet.rows.iter().enumerate() {
+                    step(walk.out.len())?;
                     for (c, cell) in row.iter().enumerate() {
                         match cell {
                             CellSpec::Empty => {}
@@ -1048,6 +1098,7 @@ pub fn uncited_claims(content: &WrittenContent) -> Result<Vec<UncitedFigure>, To
             }
         }
     }
+    step(walk.out.len())?;
     Ok(walk.out)
 }
 

@@ -378,7 +378,10 @@ async fn login_rechecks_password_after_concurrent_password_change(pool: PgPool) 
             let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE 'SELECT password_hash%')")
                 .fetch_one(&pool).await.unwrap();
             if waiting { break; }
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            // The login runs with a paused clock (the helper pauses it), which no Tokio sleep survives.
+            tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(5)))
+                .await
+                .unwrap();
         }
     }).await.unwrap();
     sqlx::query("UPDATE users SET password_hash = 'changed' WHERE id = $1")

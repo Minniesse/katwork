@@ -24,8 +24,9 @@ use std::{sync::Arc, time::Duration};
 use support::{body, request};
 use tokio::time::timeout;
 
+/// The deadline only bounds a hang: a loaded runner takes seconds to reach the lock.
 async fn wait_for_locks(pool: &PgPool, table: &str, count: i64) {
-    timeout(Duration::from_secs(3), async {
+    timeout(Duration::from_secs(120), async {
         loop {
             let blocked: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE $1")
                 .bind(format!("SELECT%FROM {table}%"))

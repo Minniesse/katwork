@@ -1,5 +1,6 @@
-//! The tools `write_docx`, `write_xlsx` and `write_pdf_report` (`Draft`, `Trusted`): arguments, plain checks,
-//! rendering in the pool, then `commit_document` (SP2a Task 9). Trust core.
+//! The tools `write_docx`, `write_xlsx` and `write_pdf_report` (`Draft`, `Trusted`): arguments, plain
+//! checks, the figure scan and claim cap (`scan_uncited`), rendering in the pool, then
+//! `commit_document` (SP2a Task 9). Trust core.
 use std::{collections::BTreeSet, sync::Arc};
 
 use async_trait::async_trait;
@@ -9,8 +10,8 @@ use sqlx::Connection;
 use uuid::Uuid;
 
 use super::{
-    CommitReceipt, CommitRequest, commit_document, from_write, source_ids, sources_in_space_on,
-    stored_receipt_on,
+    CommitReceipt, CommitRequest, commit_document, from_write, scan_uncited, source_ids,
+    sources_in_space_on, stored_receipt_on,
 };
 use crate::{
     agent::{StopReason, Tool, ToolCtx, ToolDeps, ToolError, ToolOutput, guards},
@@ -117,8 +118,8 @@ async fn write(
         Ok(rows) => rows,
         Err(receipt) => return Ok(ToolOutput::Text(receipt.line())),
     };
-    let content = Arc::new(content);
-    let (job_content, job_citations) = (content.clone(), citations.clone());
+    let scanned = scan_uncited(ctx, deps, Arc::new(content)).await?;
+    let (job_content, job_citations) = (scanned.content().clone(), citations.clone());
     let rendered = deps
         .docs
         .run(
@@ -138,7 +139,7 @@ async fn write(
             media,
             rendered,
             citations,
-            content: Arc::unwrap_or_clone(content),
+            scanned,
         },
     )
     .await?;

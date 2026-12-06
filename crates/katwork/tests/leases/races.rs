@@ -406,7 +406,22 @@ async fn advisory_hold_filter_preserves_deadlines_and_eligibility_stops(pool: Pg
 #[sqlx::test(migrations = "./migrations")]
 async fn heartbeat_cannot_revive_lease_that_expires_during_policy_read(pool: PgPool) {
     setup(&pool).await;
-    let core = core(&pool);
+    // The lease must outlive the heartbeat's first two lease checks and then expire while the
+    // policy read waits. The only clock involved is the lease's own, so a heartbeat that a loaded
+    // runner delays past its window starts over with a longer one (checked, never assumed).
+    for window in [5, 30, 120] {
+        if heartbeat_across_expiry(&pool, window).await {
+            return;
+        }
+    }
+    panic!("the heartbeat never reached its policy read before the lease expired, even at 120 s");
+}
+
+/// One attempt with a lease that expires `window` seconds after the heartbeat starts. `false`
+/// means the heartbeat was too slow to reach the policy read first (it then lost the lease at an
+/// earlier check), so the attempt proved nothing.
+async fn heartbeat_across_expiry(pool: &PgPool, window: u32) -> bool {
+    let core = core(pool);
     let c = claim(&core, "a").await.unwrap();
     let mut task_gate = pool.begin().await.unwrap();
     let task_pid = sqlx::query_scalar("SELECT pg_backend_pid()")
@@ -431,32 +446,58 @@ async fn heartbeat_cannot_revive_lease_that_expires_during_policy_read(pool: PgP
     let other = pool.clone();
     let task = c.task_id;
     let epoch = c.lease_epoch;
-    let renewal = tokio::spawn(async move {
+    let mut renewal = tokio::spawn(async move {
         lease::heartbeat(&other, task, "a", epoch, TTL, Duration::from_secs(120)).await
     });
     // Start the expiry window only once the heartbeat is at its first task lock.
-    support::locks::wait_until_blocked_on(&pool, task_pid, "tasks").await;
+    support::locks::wait_until_blocked_on(pool, task_pid, "tasks").await;
     sqlx::query(
-        "UPDATE task_leases SET expires_at=clock_timestamp()+interval '5 seconds' WHERE task_id=$1",
+        "UPDATE task_leases SET expires_at=clock_timestamp()+$2*interval '1 second' WHERE task_id=$1",
     )
     .bind(task)
-    .execute(&pool)
+    .bind(window as i32)
+    .execute(pool)
     .await
     .unwrap();
     task_gate.commit().await.unwrap();
     // Reaching the policy read proves both earlier lease checks passed.
-    support::locks::wait_until_blocked_on(&pool, policy_pid, "workspaces").await;
+    let reached = tokio::select! {
+        _ = support::locks::wait_until_blocked_on(pool, policy_pid, "workspaces") => true,
+        early = &mut renewal => {
+            assert!(
+                matches!(early.unwrap(), Err(KatError::LeaseLost)),
+                "the heartbeat ended before its policy read without losing the lease"
+            );
+            false
+        }
+    };
+    if !reached {
+        policy_gate.rollback().await.unwrap();
+        let expired: bool = sqlx::query_scalar(
+            "SELECT expires_at <= clock_timestamp() FROM task_leases WHERE task_id=$1",
+        )
+        .bind(task)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert!(
+            expired,
+            "heartbeat lost a live lease before its policy read"
+        );
+        return false;
+    }
     timeout(
-        Duration::from_secs(60),
+        Duration::from_secs(u64::from(window) + 60),
         sqlx::query("SELECT pg_sleep_until(expires_at) FROM task_leases WHERE task_id=$1")
             .bind(task)
-            .execute(&pool),
+            .execute(pool),
     )
     .await
     .expect("lease did not expire while the policy read waited")
     .unwrap();
     policy_gate.commit().await.unwrap();
     assert!(matches!(renewal.await.unwrap(), Err(KatError::LeaseLost)));
+    true
 }
 
 #[sqlx::test(migrations = "./migrations")]

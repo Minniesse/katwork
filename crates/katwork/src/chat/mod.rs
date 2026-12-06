@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    events::EvidenceEvent,
     ids::{EventSeq, JobId, KatId, MessageId, SpaceId, TeamId, ThreadId, UserId},
     types::{JobStatus, Question, ReasonCode},
 };
@@ -59,6 +60,10 @@ pub struct Message {
     pub job_reason: Option<ReasonCode>,
     pub client_msg_id: Option<String>,
     pub created_at: DateTime<Utc>,
+    /// The evidence cards this message's job published (Kat messages only), in event order.
+    #[sqlx(skip)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<EvidenceEvent>,
 }
 
 #[derive(Debug, Clone)]

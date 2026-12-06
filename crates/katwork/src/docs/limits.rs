@@ -49,6 +49,9 @@ pub struct DocLimits {
     pub wedge_exit_after: Duration,
     /// `read_file`'s extraction cache.
     pub cache_bytes: u64,
+    /// Claims, cited and uncited, one version may record: a workbook's 50,000 number cells are
+    /// each an uncited claim, and each claim is a row the verification pass checks.
+    pub max_claims: usize,
 }
 
 impl Default for DocLimits {
@@ -82,6 +85,18 @@ impl Default for DocLimits {
             call_timeout: Duration::from_secs(30),
             wedge_exit_after: Duration::from_secs(30),
             cache_bytes: 67_108_864,
+            max_claims: 60_000,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DocLimits;
+
+    /// The spec's cap on the claims, cited and uncited, one version may record.
+    #[test]
+    fn the_default_claim_cap_is_sixty_thousand() {
+        assert_eq!(DocLimits::default().max_claims, 60_000);
     }
 }

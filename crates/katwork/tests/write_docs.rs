@@ -498,29 +498,100 @@ async fn xlsx_number_cells_outside_claims_are_uncited(pool: PgPool) {
         .await;
 }
 
+/// A document of `figures` figures in paragraphs of 34, for a test that lowers the claim cap:
+/// counting the production cap's 60,000 figures takes seconds of CPU in a debug build, more than
+/// the pool's 30 s timeout under the load job.
+fn flood_blocks(figures: usize) -> Vec<Value> {
+    (0..figures)
+        .step_by(34)
+        .map(|at| para(vec![json!("1 ".repeat(34.min(figures - at)))]))
+        .collect()
+}
+
+const LOW_CAP: usize = 100;
+
+async fn env_with_low_cap(pool: PgPool) -> Env {
+    let limits = DocLimits {
+        max_claims: LOW_CAP,
+        ..DocLimits::default()
+    };
+    Env::with_limits(pool, limits).await
+}
+
 #[sqlx::test]
-async fn too_many_figures_are_refused(pool: PgPool) {
-    let env = Env::new(pool).await;
+async fn fifty_thousand_number_cells_stay_under_the_cap(pool: PgPool) {
+    // The workbook's scan and render are CPU-heavy, so a loaded host must not turn the write into
+    // `doc_timeout`: the pool's cap and the call's deadline are both far from the slow path.
+    let far = std::time::Duration::from_secs(600);
+    let env = Env::with_limits(
+        pool,
+        DocLimits {
+            call_timeout: far,
+            wedge_exit_after: far,
+            ..DocLimits::default()
+        },
+    )
+    .await;
+    let ctx = || ToolCtx {
+        deadline: tokio::time::Instant::now() + far,
+        ..env.ctx()
+    };
     let rows: Vec<Value> = (0..50_000).map(|_| json!([{"number": "1"}])).collect();
-    // 50,000 number cells stay under the cap.
     let receipt = call(
         &env.xlsx(),
-        &env.ctx(),
+        &ctx(),
         json!({"name": "dense", "sheets": [{"name": "S", "rows": rows}]}),
     )
     .await
     .unwrap();
     assert_eq!(receipt["uncited"].as_array().unwrap().len(), 20);
     assert_eq!(env.claims().await, 50_000);
-    let flood = "1 ".repeat(99_000);
+    env.keep_outputs("fifty_thousand_number_cells_stay_under_the_cap")
+        .await;
+}
+
+#[sqlx::test]
+async fn too_many_figures_are_refused(pool: PgPool) {
+    let env = env_with_low_cap(pool).await;
+    // The cap itself is allowed; one more is not.
+    call(
+        &env.docx(),
+        &env.ctx(),
+        doc_args("at-cap", flood_blocks(LOW_CAP)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(env.claims().await, LOW_CAP as i64);
     let result = call(
         &env.docx(),
         &env.ctx(),
-        doc_args("flood", vec![para(vec![json!(flood)])]),
+        doc_args("flood", flood_blocks(LOW_CAP + 1)),
     )
     .await;
     assert_eq!(code(result), "invalid_args");
-    env.keep_outputs("too_many_figures_are_refused").await;
+}
+
+// The refusal comes before the render: a render that has already run out of time (a slow or
+// loaded host) must not turn it into `doc_timeout`.
+#[sqlx::test]
+async fn figure_cap_refuses_before_a_stalled_render(pool: PgPool) {
+    let env = env_with_low_cap(pool).await;
+    let tool = WriteDocx::with_renderer(
+        env.deps(),
+        Arc::new(|content, sources| {
+            deadline::expire_after_checks(0);
+            deadline::check()?;
+            render_docx(content, sources)
+        }),
+    );
+    let result = call(
+        &tool,
+        &env.ctx(),
+        doc_args("flood", flood_blocks(LOW_CAP + 1)),
+    )
+    .await;
+    assert_eq!(code(result), "invalid_args");
+    assert_eq!(env.output_versions().await, 0);
 }
 
 // ---- XLSX ----
@@ -2355,6 +2426,7 @@ const DISALLOWED_METHODS_WAIVERS: &[&str] = &[
     "crates/katwork-server/tests/cancellation.rs",
     "crates/katwork-server/tests/chat/persistence.rs",
     "crates/katwork-server/tests/events.rs",
+    "crates/katwork-server/tests/evidence.rs",
     "crates/katwork-server/tests/files.rs",
     "crates/katwork-server/tests/members_hash.rs",
     "crates/katwork-server/tests/members.rs",
@@ -2383,6 +2455,7 @@ const DISALLOWED_METHODS_WAIVERS: &[&str] = &[
     "crates/katwork/tests/artifacts.rs",
     "crates/katwork/tests/cite.rs",
     "crates/katwork/tests/events.rs",
+    "crates/katwork/tests/evidence_pass.rs",
     "crates/katwork/tests/evidence_spans.rs",
     "crates/katwork/tests/jobs.rs",
     "crates/katwork/tests/leases/races.rs",
