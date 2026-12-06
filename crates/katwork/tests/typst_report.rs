@@ -1758,7 +1758,7 @@ fn shape_in_a_cell(width: usize, cited: bool, shape: &str, figures: &[&str]) {
 #[test]
 fn a_figure_the_scanner_reads_as_one_is_never_broken_at_a_symbol_inside_it() {
     // One figure each to the scanner: a break inside it is a figure split across lines.
-    let shapes: [(&str, &[&str]); 8] = [
+    let shapes: [(&str, &[&str]); 9] = [
         ("1920\u{00D7}1080", &["1920\u{00D7}1080"]),
         ("12.5\u{00B1}0.3", &["12.5\u{00B1}0.3"]),
         ("1,234.5\u{00B1}12.25", &["1,234.5\u{00B1}12.25"]),
@@ -1771,6 +1771,7 @@ fn a_figure_the_scanner_reads_as_one_is_never_broken_at_a_symbol_inside_it() {
             "3840\u{00D7}2160\u{00D7}60",
             &["3840\u{00D7}2160\u{00D7}60"],
         ),
+        ("2019-05-12\u{00B1}2", &["2019-05-12"]),
         ("\u{00B1}5,000,000", &["\u{00B1}5,000,000"]),
         ("\u{2013}5,000,000", &["\u{2013}5,000,000"]),
     ];
