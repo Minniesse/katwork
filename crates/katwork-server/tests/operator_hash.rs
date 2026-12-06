@@ -2,6 +2,8 @@
     clippy::disallowed_methods,
     reason = "Test fixtures hold SQL locks to expose operator hashing boundaries"
 )]
+#[path = "support/auth_clock.rs"]
+mod auth_clock;
 #[path = "../../katwork/tests/support/cancel.rs"]
 mod cancel;
 
@@ -153,6 +155,10 @@ async fn create_user_preserves_an_account_created_concurrently(pool: PgPool) {
 async fn seed_demo_does_not_hash_after_taking_its_transaction_lock(pool: PgPool) {
     let _serial = SERIAL.lock().await;
     let config = config();
+    // Both seeds hash behind the shared Argon2 slots (5 s limit) before they take the lock, so the
+    // clock is paused until the second one waits at the lock. The paused clock is dropped before
+    // the slots are held: a seed that hashed after its lock must fail on the real deadline below.
+    let clock = auth_clock::pause_during_io();
     timeout(cancel::DEADLINE, auth::seed_demo(&pool, &config, false))
         .await
         .unwrap()
@@ -168,6 +174,7 @@ async fn seed_demo_does_not_hash_after_taking_its_transaction_lock(pool: PgPool)
         _ = seeding.as_mut() => panic!("seed-demo escaped its serialization barrier"),
         () = cancel::wait_for_lock(&pool, pid) => {},
     }
+    drop(clock);
     let held = password::hold_every_work_slot().await;
     blocker.rollback().await.unwrap();
     let result = timeout(cancel::DEADLINE, seeding).await.unwrap();
@@ -181,6 +188,8 @@ async fn seed_demo_does_not_hash_after_taking_its_transaction_lock(pool: PgPool)
 async fn seed_demo_rechecks_a_password_changed_after_verification(pool: PgPool) {
     let _serial = SERIAL.lock().await;
     let config = config();
+    // Hashing waits for a shared Argon2 slot (5 s limit): pause the clock until the lock is reached.
+    let clock = auth_clock::pause_during_io();
     timeout(cancel::DEADLINE, auth::seed_demo(&pool, &config, false))
         .await
         .unwrap()
@@ -204,6 +213,7 @@ async fn seed_demo_rechecks_a_password_changed_after_verification(pool: PgPool) 
         _ = seeding.as_mut() => panic!("seed-demo escaped its serialization barrier"),
         () = cancel::wait_for_lock(&pool, pid) => {},
     }
+    drop(clock);
     sqlx::query("UPDATE users SET password_hash=$2 WHERE id=$1")
         .bind(user)
         .bind(changed_hash)

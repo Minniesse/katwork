@@ -1,8 +1,7 @@
-#[path = "support/auth_clock.rs"]
-mod auth_clock;
 #[allow(dead_code)]
 #[path = "support/mod.rs"]
 mod support;
+use support::auth_clock;
 
 use std::{
     process::{Command, Stdio},

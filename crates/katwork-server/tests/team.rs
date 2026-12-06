@@ -9,6 +9,7 @@ mod names;
 #[path = "team/readers.rs"]
 mod readers;
 mod support;
+use support::auth_clock;
 #[path = "team/validation.rs"]
 mod validation;
 
@@ -116,8 +117,8 @@ fn id(value: &Value) -> &str {
 async fn default_team_has_one_lead_and_five_specialists(pool: PgPool) {
     let mut config = config(None);
     config.demo = true;
-    auth::seed_demo(&pool, &config, false).await.unwrap();
-    auth::seed_demo(&pool, &config, false).await.unwrap();
+    seed_demo(&pool, &config).await.unwrap();
+    seed_demo(&pool, &config).await.unwrap();
     let rows: Vec<(String, bool)> = sqlx::query_as("SELECT d.name, m.is_lead FROM team_members m JOIN kats d ON d.id = m.kat_id JOIN workspaces w ON w.id = m.workspace_id WHERE w.name = 'Demo' ORDER BY m.position")
         .fetch_all(&pool).await.unwrap();
     assert_eq!(
@@ -144,7 +145,7 @@ async fn default_team_has_one_lead_and_five_specialists(pool: PgPool) {
 async fn default_roster_avatars_are_distinct(pool: PgPool) {
     let mut config = config(None);
     config.demo = true;
-    auth::seed_demo(&pool, &config, false).await.unwrap();
+    seed_demo(&pool, &config).await.unwrap();
     let count: i64 = sqlx::query_scalar("SELECT count(DISTINCT appearance->>'avatar') FROM kats")
         .fetch_one(&pool)
         .await
