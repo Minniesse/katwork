@@ -834,6 +834,32 @@ fn figures_that_cannot_fit_their_cells_refuse_the_report() {
 }
 
 #[test]
+fn a_figure_drawn_over_the_next_cell_refuses_the_report() {
+    // Nine columns: the figure's column is narrower than the figure, so it runs into column 2's
+    // wrapping words on the same baseline.
+    let id = CitationId::new();
+    let rows = [row(id, "s")];
+    for figure in ["-12,345,678.90", "-123,456,789,012.34"] {
+        let words = "alpha bravo charlie delta echo foxtrot golf hotel india juliet";
+        let cells: Vec<Value> = (0..9)
+            .map(|i| {
+                if i == 0 {
+                    json!([claim(figure, "number", &[id])])
+                } else {
+                    json!([words])
+                }
+            })
+            .collect();
+        let c = content(json!([{"type": "table", "header": [], "rows": [cells]}]));
+        assert_eq!(
+            render_pdf_report(&c, &rows, &DocLimits::default()).unwrap_err(),
+            DocError::TooComplex("overflow"),
+            "{figure}"
+        );
+    }
+}
+
+#[test]
 fn split_table_claims_are_placed_in_the_order_the_report_draws_them() {
     // 20 columns split into two groups of 10: the second group's cells come after the first's
     // rows, so the footnote numbers run group by group.
