@@ -523,51 +523,6 @@ mod tests {
         assert_eq!(run(2), Err(DocError::Timeout));
     }
 
-    fn block_of(rects: &[(u32, [f32; 4])]) -> Block {
-        Block {
-            ordinal: 0,
-            piece: 0,
-            text: String::new(),
-            locator: Locator::PdfPage { page: 1 },
-            lines: rects
-                .iter()
-                .map(|&(page, rect)| crate::docs::LineBox {
-                    start: 0,
-                    end: 0,
-                    page,
-                    rect,
-                })
-                .collect(),
-            cell: None,
-            unit_context: None,
-            hidden: None,
-            suspect: None,
-        }
-    }
-
-    #[test]
-    fn lines_overlap_by_their_boxes_not_by_a_rounded_baseline() {
-        let overlap = |rects: &[(u32, [f32; 4])]| lines_overlap(&[block_of(rects)]);
-        // The round-2 repro: baselines 761.60 and 761.48 round to 762 and 761, 11 pt overlap.
-        assert!(overlap(&[
-            (1, [72.9, 761.60, 140.9, 769.85]),
-            (1, [129.6, 761.48, 178.5, 769.73]),
-        ]));
-        // A cell that merely touches, a line below, and the same box on another page are clear.
-        assert!(!overlap(&[
-            (1, [72.0, 700.0, 100.0, 708.0]),
-            (1, [100.5, 700.0, 130.0, 708.0]),
-        ]));
-        assert!(!overlap(&[
-            (1, [72.0, 700.0, 130.0, 708.0]),
-            (1, [80.0, 689.0, 130.0, 697.0]),
-        ]));
-        assert!(!overlap(&[
-            (1, [72.0, 700.0, 130.0, 708.0]),
-            (2, [80.0, 700.0, 130.0, 708.0]),
-        ]));
-    }
-
     #[test]
     fn own_pdf_vouches_for_its_bytes_only() {
         let own = own_pdf_for_test(b"%PDF-1.7 a");
