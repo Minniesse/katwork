@@ -6,7 +6,7 @@
 //! commits it as an output version with a claim record for every cited claim and every figure
 //! or date written outside a claim. Nothing is committed unless every cited claim reads back at
 //! the place the renderer put it.
-use std::{collections::BTreeSet, sync::Arc};
+use std::collections::BTreeSet;
 
 use async_trait::async_trait;
 use serde_json::json;
@@ -17,8 +17,8 @@ use tokio_util::sync::CancellationToken;
 use super::{
     Rendered,
     content::{
-        ClaimSpec, MAX_CLAIMS, PlacedClaim, WrittenContent, cited_ordinals, claim_cells,
-        claim_specs, number_uncited, uncited_claims,
+        ClaimSpec, PlacedClaim, WrittenContent, cited_ordinals, claim_cells, claim_specs,
+        number_uncited,
     },
     write_docx::bookmark_name,
 };
@@ -36,10 +36,12 @@ use crate::{
 };
 
 mod read_back;
+mod scanned;
 mod writers;
 mod xlsx_notes;
 
 pub use read_back::{ClaimBookmark, docx_claim_bookmarks, read_back};
+pub use scanned::{Scanned, scan_uncited};
 pub use writers::{RenderDocxFn, RenderXlsxFn, WriteDocx, WriteXlsx};
 pub use xlsx_notes::xlsx_note_markers;
 
@@ -93,7 +95,8 @@ pub struct CommitRequest {
     pub rendered: Rendered,
     /// The citations `citation::get_for_job_on` loaded for the claims' cite ids.
     pub citations: Vec<CitationRow>,
-    pub content: WrittenContent,
+    /// The content and its figure scan, from `scan_uncited` only.
+    pub scanned: Scanned,
 }
 
 /// What a writer returns, also on a replay of the same call.
@@ -298,31 +301,19 @@ fn check_placed(
     Ok(())
 }
 
-/// Steps 3 to 6 of every document writer: read-back (and the XLSX check), the uncited figures,
-/// staging, and one guarded transaction that authorizes the write, returns a stored receipt on
-/// a replay, locks the output and every cited source in one ascending pass, commits the blob,
-/// inserts the version and its claims.
+/// Steps 3 to 6 of every document writer: read-back (and the XLSX check), numbering the
+/// uncited figures `scan_uncited` found, staging, and one guarded transaction that authorizes
+/// the write, returns a stored receipt on a replay, locks the output and every cited source in
+/// one ascending pass, commits the blob, inserts the version and its claims.
 pub async fn commit_document(
     ctx: &ToolCtx,
     deps: &ToolDeps,
     req: CommitRequest,
 ) -> Result<CommitReceipt, ToolError> {
     let workspace = ctx.tenant.workspace_id();
-    // The figure scan is CPU work over up to 200,000 characters: it runs in the pool.
-    let content = Arc::new(req.content);
-    let scan = content.clone();
-    let uncited = deps
-        .docs
-        .run(workspace, &ctx.cancel, Some(ctx.deadline), move |_| {
-            Ok(uncited_claims(&scan))
-        })
-        .await
-        .map_err(from_doc)?
-        .map_err(|_| ToolError::Coded("text_too_long"))?;
+    req.scanned.check_cap(deps.docs.limits().max_claims)?;
+    let (content, uncited) = req.scanned.into_parts();
     let specs = claim_specs(&content);
-    if specs.len() + uncited.len() > MAX_CLAIMS {
-        return Err(ToolError::InvalidArgs("too_many_claims".into()));
-    }
     let ordinals = cited_ordinals(specs.len(), &uncited);
     check_placed(&req.rendered.claims, &specs, &ordinals, req.media, &content)?;
     let known: BTreeSet<CitationId> = req.citations.iter().map(|c| c.id).collect();
