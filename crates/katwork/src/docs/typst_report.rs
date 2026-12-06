@@ -359,6 +359,15 @@ pub fn report_data(content: &DocContent, sources: &[CitationRow]) -> Result<Vec<
     data(content, sources).map(|(bytes, _)| bytes)
 }
 
+/// What follows the compile. The refusal comes first: a report over the limit is
+/// `file_too_complex` on a slow host too, not `doc_timeout`.
+fn after_compile(pages: usize, limits: &DocLimits) -> Result<(), DocError> {
+    if pages > limits.max_output_pages as usize {
+        return Err(DocError::TooComplex("pages"));
+    }
+    deadline::check()
+}
+
 /// Whether two text lines on one page, on the same baseline, overlap horizontally: a figure the
 /// table squeezed past its cell is drawn over the next cell's words, which the right-margin
 /// check does not see. Cells and words that merely touch do not count.
@@ -418,11 +427,7 @@ pub fn render_pdf_report(
     };
     // Warnings are dropped: they can quote content.
     let document = compiled.output.map_err(|_| DocError::Internal)?;
-    // The refusal comes first: a report over the limit is `file_too_complex` on a slow host too.
-    if document.pages().len() > limits.max_output_pages as usize {
-        return Err(DocError::TooComplex("pages"));
-    }
-    deadline::check()?;
+    after_compile(document.pages().len(), limits)?;
     let options = PdfOptions {
         timestamp: now_utc(),
         standards: PdfStandards::new(&[PdfStandard::A_2b]).map_err(|_| DocError::Internal)?,
