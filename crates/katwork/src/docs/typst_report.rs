@@ -504,6 +504,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_over_limit_page_count_is_refused_before_the_deadline_is_checked() {
+        let limits = DocLimits {
+            max_output_pages: 2,
+            ..DocLimits::default()
+        };
+        let far = std::time::Instant::now() + std::time::Duration::from_secs(3_600);
+        let run = |pages: usize| {
+            deadline::scope(far, None, u64::MAX, || {
+                // Every check from now on fails: only the order decides which error wins.
+                deadline::expire_after_checks(0);
+                after_compile(pages, &limits)
+            })
+        };
+        assert_eq!(run(3), Err(DocError::TooComplex("pages")));
+        assert_eq!(run(2), Err(DocError::Timeout));
+    }
+
+    #[test]
     fn own_pdf_vouches_for_its_bytes_only() {
         let own = own_pdf_for_test(b"%PDF-1.7 a");
         assert!(own.vouches_for(b"%PDF-1.7 a"));
