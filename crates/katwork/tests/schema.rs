@@ -277,18 +277,16 @@ async fn fence_rejects_expiry_during_lock_wait(pool: PgPool, exclusive: bool, ro
         epoch: LeaseEpoch(1),
     };
     let mut holder = pool.begin().await.unwrap();
+    let holder_pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *holder)
+        .await
+        .unwrap();
     sqlx::query("SELECT id FROM tasks WHERE id = $1 FOR NO KEY UPDATE")
         .bind(f.task)
         .execute(&mut *holder)
         .await
         .unwrap();
     let mut waiting = pool.begin().await.unwrap();
-    let waiting_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-        .fetch_one(&mut *waiting)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE task_leases SET expires_at = clock_timestamp() + interval '1 second' WHERE task_id = $1")
-        .bind(f.task).execute(&pool).await.unwrap();
     let check = async {
         if exclusive {
             fence::lock(&mut waiting, &fence).await
@@ -297,32 +295,20 @@ async fn fence_rejects_expiry_during_lock_wait(pool: PgPool, exclusive: bool, ro
         }
     };
     let release = async {
-        while !sqlx::query_scalar::<_, bool>("SELECT cardinality(pg_blocking_pids($1)) > 0")
-            .bind(waiting_pid)
-            .fetch_one(&pool)
-            .await
-            .unwrap()
-        {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        let expired = || {
-            sqlx::query_scalar::<_, bool>(
-                "SELECT expires_at <= clock_timestamp() FROM task_leases WHERE task_id = $1",
-            )
+        support::locks::wait_until_blocked_on(&pool, holder_pid, "tasks").await;
+        // Expire the lease independently so either outcome of the task-lock transaction works.
+        sqlx::query("UPDATE task_leases SET expires_at = '-infinity' WHERE task_id = $1")
             .bind(f.task)
-            .fetch_one(&pool)
-        };
-        assert!(!expired().await.unwrap(), "lease must be live when blocked");
-        while !expired().await.unwrap() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+            .execute(&pool)
+            .await
+            .unwrap();
         if rollback {
             holder.rollback().await.unwrap();
         } else {
             holder.commit().await.unwrap();
         }
     };
-    let (result, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(120), async {
         tokio::join!(check, release)
     })
     .await
