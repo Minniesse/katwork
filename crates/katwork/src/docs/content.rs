@@ -876,17 +876,21 @@ fn spans(
 }
 
 /// Where the scanner splits `run` into separate figures: the code-point offset at which each
-/// figure after the first starts, for a figure that starts after the previous one ended. A
-/// renderer may break a line there and never inside a figure. Empty when the scan is too long.
+/// figure after the first starts, for a figure that starts after the previous one ended with
+/// something between them that is no separator of digits (`–`, `→`, `-`; not `,` or `.`, which
+/// the scanner may split a long figure at). A renderer may break a line there and never inside a
+/// figure. Empty when the scan is too long.
 pub(crate) fn figure_starts(run: &str) -> Vec<u32> {
     // The parts of a date are inside the date's own span, not figures of their own.
     let Ok(found) = spans(run, |role, _| role != NumberRole::DatePart) else {
         return Vec::new();
     };
+    let chars: Vec<char> = run.chars().collect();
     let mut starts = Vec::new();
     let mut end = 0u32;
     for (i, &(start, stop, _)) in found.iter().enumerate() {
-        if i > 0 && start >= end {
+        let gap = chars.get(end as usize..start as usize).unwrap_or_default();
+        if i > 0 && start > end && !gap.iter().any(|c| matches!(c, ',' | '.')) {
             starts.push(start);
         }
         end = end.max(stop);
