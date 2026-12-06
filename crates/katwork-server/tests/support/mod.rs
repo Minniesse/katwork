@@ -139,6 +139,15 @@ pub async fn assert_code(response: Response, status: u16, code: &str) {
 /// is paused for the call so a loaded runner cannot turn that wait into `auth_busy`.
 pub async fn login(app: &Router, password: &str) -> Response {
     let _clock = auth_clock::pause_during_io();
+    login_on_real_clock(app, password).await
+}
+
+/// Login without the paused clock, for a test whose subject is a timer (a pool acquire timeout).
+#[allow(
+    dead_code,
+    reason = "Only some test binaries test a timer through login"
+)]
+pub async fn login_on_real_clock(app: &Router, password: &str) -> Response {
     request(
         app,
         "POST",
