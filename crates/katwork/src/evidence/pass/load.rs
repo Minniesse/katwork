@@ -113,6 +113,19 @@ pub(super) async fn load(
         let mut tx = conn.begin().await?;
         let workspace = tenant.workspace_id();
         let target = read_target(&mut tx, tenant, space, version).await?;
+        // The claims' text is counted before any of it is read: a version whose claim text alone
+        // would pass the byte bound is refused here, with no row loaded.
+        let text_bytes: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(sum(octet_length(text)), 0)::bigint
+             FROM claims WHERE workspace_id = $1 AND artifact_version_id = $2",
+        )
+        .bind(workspace)
+        .bind(version)
+        .fetch_one(&mut *tx)
+        .await?;
+        if u64::try_from(text_bytes).unwrap_or(u64::MAX) > bound {
+            return Err(KatError::VerificationUnavailable);
+        }
         let rows = sqlx::query(
             "SELECT id, ordinal, kind, text, location, cited, derive,
                     (SELECT count(*) FROM claim_refs r WHERE r.claim_id = claims.id) AS ref_count
@@ -164,7 +177,7 @@ pub(super) async fn load(
         .bind(cutoff)
         .fetch_one(&mut *tx)
         .await?;
-        if u64::try_from(frozen_bytes).unwrap_or(u64::MAX) > bound {
+        if u64::try_from(frozen_bytes.saturating_add(text_bytes)).unwrap_or(u64::MAX) > bound {
             return Err(KatError::VerificationUnavailable);
         }
         let refs = sqlx::query(
