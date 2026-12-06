@@ -1676,7 +1676,11 @@ fn all_pages_ok(bytes: &[u8]) -> bool {
 fn a_stray_mark_in_a_footnote_text_is_replaced_and_the_page_still_reads_back() {
     // A file name the Kat cannot change: the footnote shows `?` for a mark with no consonant, so
     // the text layer stays `Ok` and every claim on the page is placed.
-    for display in ["\u{0E48}x", "a\u{0E33}\u{0E48}", "ก\u{0E48} \u{0E49}"] {
+    for (display, drawn) in [
+        ("\u{0E48}x", "?x"),
+        ("a\u{0E33}\u{0E48}", "a\u{0E33}?"),
+        ("ก\u{0E48} \u{0E49}", "ก\u{0E48} ?"),
+    ] {
         let id = CitationId::new();
         let c = content(json!([para(vec![
             json!("ราคา "),
@@ -1689,6 +1693,12 @@ fn a_stray_mark_in_a_footnote_text_is_replaced_and_the_page_still_reads_back() {
             all_pages_ok(&bytes),
             "{display:?}: {:?}",
             pdf_text(&bytes).pages
+        );
+        // The footnote draws `?` where the mark was.
+        let lines = lines_of(&pdf_text(&bytes));
+        assert!(
+            lines.iter().any(|l| key(l).contains(&key(drawn))),
+            "{display:?}: no {drawn:?} in {lines:?}"
         );
     }
 }
@@ -1708,6 +1718,11 @@ fn a_stray_mark_in_a_footnote_does_not_unplace_a_thai_claim_with_marks_on_the_pa
     assert!(rendered.is_ok(), "{:?}", rendered.err());
     let rendered = rendered.unwrap();
     assert!(all_pages_ok(&rendered.bytes));
+    let lines = lines_of(&pdf_text(&rendered.bytes));
+    assert!(
+        lines.iter().any(|l| key(l).contains("?x")),
+        "no ?x in {lines:?}"
+    );
     let placed: Vec<(&str, &str)> = rendered
         .claims
         .iter()
@@ -1720,6 +1735,13 @@ fn a_stray_mark_in_a_footnote_does_not_unplace_a_thai_claim_with_marks_on_the_pa
 /// too complex or drawn with every one of `figures` whole on one line, and a cited claim of it is
 /// placed on its page.
 fn shape_in_a_cell(width: usize, cited: bool, shape: &str, figures: &[&str]) {
+    if let Some(problem) = shape_problem(width, cited, shape, figures) {
+        panic!("{problem}");
+    }
+}
+
+/// What `shape_in_a_cell` asserts, as a message instead of a panic.
+fn shape_problem(width: usize, cited: bool, shape: &str, figures: &[&str]) -> Option<String> {
     let id = CitationId::new();
     let first = if cited {
         json!([claim(shape, "number", &[id])])
@@ -1738,21 +1760,25 @@ fn shape_in_a_cell(width: usize, cited: bool, shape: &str, figures: &[&str]) {
     let c = content(json!([{"type": "table", "header": [], "rows": [cells]}]));
     let rendered = match render_pdf_report(&c, &[row(id, "s")], &DocLimits::default()) {
         Ok(rendered) => rendered,
-        Err(e) => {
-            assert_eq!(e, DocError::TooComplex("overflow"), "{shape}");
-            return;
-        }
+        Err(DocError::TooComplex("overflow")) => return None,
+        Err(e) => return Some(format!("{shape} at {width} columns: {e:?}")),
     };
-    let lines = lines_of(&pdf_text(&rendered.bytes));
+    // A word joiner is invisible and `match_key` drops it, as the zero-width space.
+    let lines: Vec<String> = lines_of(&pdf_text(&rendered.bytes))
+        .iter()
+        .map(|l| l.replace('\u{2060}', ""))
+        .collect();
     for figure in figures {
-        assert!(
-            lines.iter().any(|l| l.contains(figure)),
-            "{shape} at {width} columns: {figure} is broken across lines: {lines:?}"
-        );
+        if !lines.iter().any(|l| l.contains(figure)) {
+            return Some(format!(
+                "{shape} at {width} columns, cited {cited}: {figure} is broken across lines: {lines:?}"
+            ));
+        }
     }
-    if cited {
-        assert_eq!(rendered.claims[0].location, "page:1", "{shape}");
+    if cited && rendered.claims[0].location != "page:1" {
+        return Some(format!("{shape}: claim not on page 1"));
     }
+    None
 }
 
 #[test]
@@ -1793,15 +1819,30 @@ fn a_long_run_of_separate_figures_breaks_between_them_and_is_accepted() {
             let figures: Vec<String> = (0..8).map(|i| format!("{}.5%", 10 + i)).collect();
             let run = figures.join(joiner);
             let refs: Vec<&str> = figures.iter().map(String::as_str).collect();
-            let cells: Vec<Value> = (0..width).map(|_| json!([run.clone()])).collect();
+            // The first cell is a cited claim, the others plain text.
+            let id = CitationId::new();
+            let cells: Vec<Value> = (0..width)
+                .map(|i| {
+                    if i == 0 {
+                        json!([claim(&run, "number", &[id])])
+                    } else {
+                        json!([run.clone()])
+                    }
+                })
+                .collect();
             let c = content(json!([{"type": "table", "header": [], "rows": [cells]}]));
-            let rendered = render_pdf_report(&c, &[], &DocLimits::default());
+            let rendered = render_pdf_report(&c, &[row(id, "s")], &DocLimits::default());
             assert!(
                 rendered.is_ok(),
                 "{joiner:?} at {width}: {:?}",
                 rendered.err()
             );
-            let lines = lines_of(&pdf_text(&rendered.unwrap().bytes));
+            let rendered = rendered.unwrap();
+            assert_eq!(
+                rendered.claims[0].location, "page:1",
+                "{joiner:?} at {width}"
+            );
+            let lines = lines_of(&pdf_text(&rendered.bytes));
             for figure in &refs {
                 assert!(
                     lines.iter().any(|l| l.contains(figure)),
@@ -1823,5 +1864,96 @@ fn a_long_run_of_separate_figures_breaks_between_them_and_is_accepted() {
         for width in [6usize, 8, 10] {
             shape_in_a_cell(width, true, shape, &figures);
         }
+    }
+}
+
+#[test]
+fn a_sign_or_symbol_that_starts_a_figure_stays_on_its_line_with_its_digits() {
+    // The break between two figures goes where the figures part, never between a leading sign,
+    // dash or currency symbol and its digits: a minus left at the end of the line above reads as
+    // a positive number.
+    let shapes: [(&str, &[&str]); 7] = [
+        (
+            "1,000\u{2192}\u{2013}2,000\u{2192}\u{2013}3,000",
+            &["\u{2013}2,000", "\u{2013}3,000"],
+        ),
+        (
+            "5\u{2013}\u{2013}6\u{2013}\u{2013}7\u{2013}\u{2013}8",
+            &["\u{2013}6", "\u{2013}7", "\u{2013}8"],
+        ),
+        (
+            "10.5%\u{2192}\u{2013}12.5%\u{2192}\u{2013}14.5%\u{2192}\u{2013}16.5%",
+            &["\u{2013}12.5%", "\u{2013}14.5%", "\u{2013}16.5%"],
+        ),
+        (
+            "\u{20AC}1,000\u{2013}\u{20AC}2,000\u{2013}\u{20AC}3,000",
+            &["\u{20AC}2,000", "\u{20AC}3,000"],
+        ),
+        (
+            "12.5%\u{2013}+15.0%\u{2013}+17.5%\u{2013}+19.5%",
+            &["+15.0%", "+17.5%", "+19.5%"],
+        ),
+        (
+            "1,000\u{2192}\u{00B1}5\u{2192}\u{00B1}6\u{2192}\u{00B1}7",
+            &["\u{00B1}5", "\u{00B1}6", "\u{00B1}7"],
+        ),
+        (
+            "\u{2013}6\u{2192}\u{2013}7\u{2192}\u{2013}8\u{2192}\u{2013}9\u{2192}\u{2013}10",
+            &["\u{2013}7", "\u{2013}8", "\u{2013}9"],
+        ),
+    ];
+    let mut problems = Vec::new();
+    for (shape, figures) in shapes {
+        for width in [6usize, 8, 10] {
+            for cited in [false, true] {
+                problems.extend(shape_problem(width, cited, shape, figures));
+            }
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "{} of 42 renders: {:#?}",
+        problems.len(),
+        problems
+    );
+}
+
+#[test]
+fn figures_the_scanner_reads_as_overlapping_runs_are_never_cut_in_every_cell_of_a_row() {
+    // `1\u{2013}2\u{2013}\u{2026}\u{2013}12` is one figure to the scanner and so is
+    // `9\u{2013}10\u{2013}11\u{2013}12` inside it: a break between the figures it finds would
+    // fall inside a figure. With the run in every cell the row is refused, not cut.
+    let run = (1..=12)
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join("\u{2013}");
+    for width in [6usize, 8, 10] {
+        let cells: Vec<Value> = (0..width).map(|_| json!([run.clone()])).collect();
+        let c = content(json!([{"type": "table", "header": [], "rows": [cells]}]));
+        match render_pdf_report(&c, &[], &DocLimits::default()) {
+            Err(e) => assert_eq!(e, DocError::TooComplex("overflow"), "{width}"),
+            Ok(rendered) => {
+                let lines = lines_of(&pdf_text(&rendered.bytes));
+                assert!(
+                    lines.iter().any(|l| l.contains(&run)),
+                    "{width} columns: {run} is cut across lines: {lines:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_very_long_chain_of_figures_in_one_cell_is_refused_by_name_before_the_render() {
+    // `1\u{2013}` repeated is one figure to the scanner and cannot fit a cell: refused as
+    // `overflow` at every length, never `Internal` (and never a panic in the PDF writer).
+    for n in [12_000usize, 20_000] {
+        let run = "1\u{2013}".repeat(n);
+        let c = content(json!([{"type": "table", "header": [], "rows": [[[run], ["a"]]]}]));
+        assert_eq!(
+            render_pdf_report(&c, &[], &DocLimits::default()).err(),
+            Some(DocError::TooComplex("overflow")),
+            "{n}"
+        );
     }
 }
