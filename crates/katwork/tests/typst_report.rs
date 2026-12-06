@@ -862,6 +862,12 @@ fn figure_beside_words(width: usize, cited: bool, figure: &str, neighbour: &str)
         }
     };
     let extracted = pdf_text(&rendered.bytes);
+    // Drawn, the figure is whole on one line: never split a character per line.
+    assert!(
+        lines_of(&extracted).iter().any(|l| l.contains(figure)),
+        "{figure} is broken across lines: {:?}",
+        lines_of(&extracted)
+    );
     let boxes: Vec<_> = extracted.blocks.iter().flat_map(|b| &b.lines).collect();
     for (i, a) in boxes.iter().enumerate() {
         for b in &boxes[i + 1..] {
@@ -911,6 +917,36 @@ fn a_plain_figure_that_overlaps_a_little_is_never_drawn_over_the_next_cell() {
 fn a_cited_figure_that_overlaps_a_little_is_never_drawn_over_the_next_cell() {
     let figure = "-1012,456.890";
     figure_beside_words(9, true, figure, "alpha bravo charlie delta echo foxtrot");
+}
+
+#[test]
+fn a_figure_with_a_minus_sign_or_thai_digits_in_a_narrow_column_is_whole_and_clear_or_refused() {
+    // The template's figure set must hold every character `uncited_claims` reads as part of a
+    // figure: U+2212 (a minus) and the Thai digits were outside it, so the column was not
+    // widened and the figure was drawn over the next cell or one character per line.
+    let words = "alpha bravo charlie delta echo foxtrot golf hotel india juliet";
+    let thai = |s: &str| -> String {
+        s.chars()
+            .map(|c| match c {
+                '0'..='9' => char::from_u32(0x0E50 + u32::from(c) - 48).unwrap(),
+                c => c,
+            })
+            .collect()
+    };
+    let long = "-1012,456.890,2345,678";
+    let figures = [
+        "\u{2212}101".to_owned(),
+        thai("-1012,456.84"),
+        long.replacen('-', "\u{2212}", 1),
+        thai(long),
+    ];
+    for width in [8, 9, 10] {
+        for cited in [false, true] {
+            for figure in &figures {
+                figure_beside_words(width, cited, figure, words);
+            }
+        }
+    }
 }
 
 #[test]
