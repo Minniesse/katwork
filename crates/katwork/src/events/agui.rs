@@ -4,7 +4,10 @@ use serde_json::Value;
 
 use crate::{
     chat::{Author, Message, NoticeMeta},
-    ids::{JobId, KatId, MessageId, ModelCallId, RunId, ToolCallRecordId},
+    ids::{
+        ArtifactId, ArtifactVersionId, EvidenceReportId, JobId, KatId, MessageId, ModelCallId,
+        RunId, ToolCallRecordId,
+    },
     types::{HoldReason, JobStatus, Question, ReasonCode, SideEffect},
 };
 
@@ -242,6 +245,38 @@ pub struct RunClosedEvent {
     pub code: Option<String>,
 }
 
+/// How a verification pass ended for one output version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceOutcomeKind {
+    Report,
+    Unavailable,
+}
+
+/// The card a job's conclusion publishes for one output version: `reportId` and the counts
+/// appear exactly for `report`, `code` exactly for `unavailable`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EvidenceEvent {
+    pub run_id: RunId,
+    pub job_id: JobId,
+    pub outcome: EvidenceOutcomeKind,
+    pub artifact_id: ArtifactId,
+    pub artifact_version_id: ArtifactVersionId,
+    pub version: i32,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_id: Option<EvidenceReportId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passed: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unverified: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "name", content = "value")]
 pub enum KatworkEvent {
@@ -261,6 +296,8 @@ pub enum KatworkEvent {
     RunStarted(RunStartedEvent),
     #[serde(rename = "katwork.run_closed")]
     RunClosed(RunClosedEvent),
+    #[serde(rename = "katwork.evidence")]
+    Evidence(EvidenceEvent),
 }
 
 impl From<KatworkEvent> for AgUiEvent {
