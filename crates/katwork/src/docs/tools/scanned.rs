@@ -7,9 +7,9 @@ use crate::docs::content::{
     ScanStop, UncitedFigure, WrittenContent, claim_specs, uncited_claims_within,
 };
 
-/// Content with its uncited figures, counted under `DocLimits::max_claims` together with its claims. Only
-/// `scan_uncited` builds one, so a writer cannot hand `commit_document` figures it did not scan
-/// or skip the cap.
+/// Content with its uncited figures, counted under `DocLimits::max_claims` together with its
+/// claims. Only `scan_uncited` builds one, so a writer cannot hand `commit_document` figures it
+/// did not scan or skip the cap.
 pub struct Scanned {
     content: Arc<WrittenContent>,
     uncited: Vec<UncitedFigure>,
@@ -20,6 +20,21 @@ impl Scanned {
         &self.content
     }
 
+    /// `too_many_claims` unless the claims and the figures together fit `max_claims`:
+    /// `commit_document` asks again, so it never relies on the scan having refused.
+    pub(super) fn check_cap(&self, max_claims: usize) -> Result<(), ToolError> {
+        if claim_specs(&self.content).len() + self.uncited.len() > max_claims {
+            return Err(ToolError::InvalidArgs("too_many_claims".into()));
+        }
+        Ok(())
+    }
+
+    /// A `Scanned` without the scan, for the test of `check_cap`.
+    #[cfg(test)]
+    fn unchecked(content: Arc<WrittenContent>, uncited: Vec<UncitedFigure>) -> Self {
+        Self { content, uncited }
+    }
+
     pub(super) fn into_parts(self) -> (Arc<WrittenContent>, Vec<UncitedFigure>) {
         (self.content, self.uncited)
     }
@@ -28,8 +43,9 @@ impl Scanned {
 /// The figure scan of `content` and the claim cap, before anything renders. It counts the
 /// claims first, then scans block by block in the pool and refuses (`too_many_claims`) as soon
 /// as claims and figures pass `max_claims`, so a document past the cap costs a fraction of its
-/// full scan, and polls the deadline between blocks. Cost is linear in the text, about 35
-/// microseconds a figure in a debug build.
+/// full scan, and polls the deadline between blocks. The stop is per block: one huge paragraph
+/// is scanned whole before the first check, and the pool's call timeout bounds it. Cost is
+/// linear in the text, about 35 microseconds a figure in a debug build.
 pub async fn scan_uncited(
     ctx: &ToolCtx,
     deps: &ToolDeps,

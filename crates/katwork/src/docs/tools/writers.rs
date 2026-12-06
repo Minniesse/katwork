@@ -1,5 +1,6 @@
 //! The tools `write_docx` and `write_xlsx` (`Draft`, `Trusted`): arguments, plain checks,
-//! the figure scan and claim cap (`scan_uncited`), rendering in the pool, then `commit_document` (SP2a Task 9). Trust core.
+//! the figure scan and claim cap (`scan_uncited`), rendering in the pool, then
+//! `commit_document` (SP2a Task 9). Trust core.
 use std::{collections::BTreeSet, sync::Arc};
 
 use async_trait::async_trait;

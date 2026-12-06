@@ -302,21 +302,18 @@ fn check_placed(
 }
 
 /// Steps 3 to 6 of every document writer: read-back (and the XLSX check), numbering the
-/// uncited figures `scan_uncited` found, staging, and one guarded transaction that authorizes the write, returns a stored receipt on
-/// a replay, locks the output and every cited source in one ascending pass, commits the blob,
-/// inserts the version and its claims.
+/// uncited figures `scan_uncited` found, staging, and one guarded transaction that authorizes
+/// the write, returns a stored receipt on a replay, locks the output and every cited source in
+/// one ascending pass, commits the blob, inserts the version and its claims.
 pub async fn commit_document(
     ctx: &ToolCtx,
     deps: &ToolDeps,
     req: CommitRequest,
 ) -> Result<CommitReceipt, ToolError> {
     let workspace = ctx.tenant.workspace_id();
+    req.scanned.check_cap(deps.docs.limits().max_claims)?;
     let (content, uncited) = req.scanned.into_parts();
     let specs = claim_specs(&content);
-    // `Scanned` already holds the cap; one comparison keeps `commit_document` from relying on it.
-    if specs.len() + uncited.len() > deps.docs.limits().max_claims {
-        return Err(ToolError::InvalidArgs("too_many_claims".into()));
-    }
     let ordinals = cited_ordinals(specs.len(), &uncited);
     check_placed(&req.rendered.claims, &specs, &ordinals, req.media, &content)?;
     let known: BTreeSet<CitationId> = req.citations.iter().map(|c| c.id).collect();
