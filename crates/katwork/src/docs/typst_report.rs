@@ -368,24 +368,26 @@ fn after_compile(pages: usize, limits: &DocLimits) -> Result<(), DocError> {
     deadline::check()
 }
 
-/// Whether two text lines on one page, on the same baseline, overlap horizontally: a figure the
-/// table squeezed past its cell is drawn over the next cell's words, which the right-margin
-/// check does not see. Cells and words that merely touch do not count.
+/// Whether two text lines on one page overlap: their boxes share more than half the smaller
+/// height vertically and more than a point horizontally. A backstop to the template, which gives
+/// a figure's column its width: a figure drawn over the next cell's words is refused. Boxes
+/// that merely touch do not count.
 fn lines_overlap(blocks: &[Block]) -> bool {
-    // (page, baseline rounded to a point, left, right)
-    let mut lines: Vec<(u32, i32, f32, f32)> = blocks
-        .iter()
-        .flat_map(|b| &b.lines)
-        .map(|l| (l.page, l.rect[1].round() as i32, l.rect[0], l.rect[2]))
-        .collect();
-    lines.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)).then(a.2.total_cmp(&b.2)));
-    let mut reach: Option<((u32, i32), f32)> = None;
-    for (page, base, left, right) in lines {
-        match reach {
-            Some((at, far)) if at == (page, base) && left < far - 1.0 => return true,
-            Some((at, far)) if at == (page, base) => reach = Some((at, far.max(right))),
-            _ => reach = Some(((page, base), right)),
+    let mut lines: Vec<&super::LineBox> = blocks.iter().flat_map(|b| &b.lines).collect();
+    lines.sort_by(|a, b| a.page.cmp(&b.page).then(a.rect[0].total_cmp(&b.rect[0])));
+    // The boxes to the left that still reach the current one, on the current page.
+    let mut active: Vec<&super::LineBox> = Vec::new();
+    for line in lines {
+        active.retain(|a| a.page == line.page && a.rect[2] > line.rect[0] + 1.0);
+        let overlaps = |a: &&super::LineBox| {
+            let shared = a.rect[3].min(line.rect[3]) - a.rect[1].max(line.rect[1]);
+            let smaller = (a.rect[3] - a.rect[1]).min(line.rect[3] - line.rect[1]);
+            shared > smaller / 2.0
+        };
+        if active.iter().any(overlaps) {
+            return true;
         }
+        active.push(line);
     }
     false
 }
