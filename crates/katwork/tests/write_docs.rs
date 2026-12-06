@@ -850,6 +850,30 @@ async fn too_many_figures_are_refused(pool: PgPool) {
     env.keep_outputs("too_many_figures_are_refused").await;
 }
 
+// The refusal comes before the render: a render that has already run out of time (a slow or
+// loaded host) must not turn it into `doc_timeout`.
+#[sqlx::test]
+async fn figure_cap_refuses_before_a_stalled_render(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let tool = WriteDocx::with_renderer(
+        env.deps(),
+        Arc::new(|content, sources| {
+            deadline::expire_after_checks(0);
+            deadline::check()?;
+            render_docx(content, sources)
+        }),
+    );
+    let flood = "1 ".repeat(99_000);
+    let result = call(
+        &tool,
+        &env.ctx(),
+        doc_args("flood", vec![para(vec![json!(flood)])]),
+    )
+    .await;
+    assert_eq!(code(result), "invalid_args");
+    assert_eq!(env.output_versions().await, 0);
+}
+
 // ---- XLSX ----
 
 #[sqlx::test]
