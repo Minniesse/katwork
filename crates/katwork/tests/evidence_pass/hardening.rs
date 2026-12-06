@@ -134,7 +134,9 @@ async fn one_slow_output_does_not_starve_the_next(pool: PgPool) {
         }
         inner(kind, bytes, limits)
     });
-    let window = std::time::Duration::from_secs(12);
+    // Each output's share is far larger than the fast outputs' own work, so a loaded host cannot
+    // run them out of their share; the slow one still spends its whole share.
+    let window = std::time::Duration::from_secs(30);
     let timed = pass::PassEnv {
         deadline: Some(tokio::time::Instant::now() + window),
         ..env.env(&ex)

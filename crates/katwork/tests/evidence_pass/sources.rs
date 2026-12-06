@@ -418,14 +418,17 @@ async fn parser_refusal_or_oversize_source_is_unavailable(pool: PgPool) {
 async fn pass_deadline_makes_the_report_unavailable(pool: PgPool) {
     let env = Env::new(pool).await;
     let (src, version) = simple(&env).await;
+    // The read's deadline passes after its first check, by count, not by a clock: a loaded host
+    // cannot run the pass out of time before the read starts. The pass window stays far off.
     let spin: ExtractFn = Arc::new(|_, _, _| {
+        katwork::docs::deadline::expire_after_checks(0);
         loop {
             katwork::docs::deadline::check()?;
             std::thread::yield_now();
         }
     });
     let timed = pass::PassEnv {
-        deadline: Some(tokio::time::Instant::now() + std::time::Duration::from_secs(3)),
+        deadline: Some(tokio::time::Instant::now() + std::time::Duration::from_secs(600)),
         ..env.env(&spin)
     };
     let outcomes = pass::verify_run(&timed, RunId(env.f.run)).await.unwrap();

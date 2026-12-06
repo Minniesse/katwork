@@ -67,11 +67,15 @@ struct Env {
 
 impl Env {
     async fn new(pool: PgPool) -> Env {
+        Env::with_limits(pool, DocLimits::default()).await
+    }
+
+    async fn with_limits(pool: PgPool, limits: DocLimits) -> Env {
         let f = Fixture::new(&pool).await;
         f.live_lease(&pool).await;
         let tenant = tenant(&pool, &f).await;
         let dir = TestDir::new();
-        let core = core(&pool, &dir, DocLimits::default());
+        let core = core(&pool, &dir, limits);
         Env {
             pool,
             f,
@@ -827,12 +831,28 @@ async fn xlsx_number_cells_outside_claims_are_uncited(pool: PgPool) {
 
 #[sqlx::test]
 async fn too_many_figures_are_refused(pool: PgPool) {
-    let env = Env::new(pool).await;
+    // The renders and scans here are CPU-heavy, so a loaded host must not turn the refusal into
+    // `doc_timeout`: the pool's cap and the call's deadline are both far from the slow path.
+    let far = std::time::Duration::from_secs(600);
+    let env = Env::with_limits(
+        pool,
+        DocLimits {
+            call_timeout: far,
+            wedge_exit_after: far,
+            ..DocLimits::default()
+        },
+    )
+    .await;
+    // A context per call: each call has its own idempotency key.
+    let ctx = || ToolCtx {
+        deadline: tokio::time::Instant::now() + far,
+        ..env.ctx()
+    };
     let rows: Vec<Value> = (0..50_000).map(|_| json!([{"number": "1"}])).collect();
     // 50,000 number cells stay under the cap.
     let receipt = call(
         &env.xlsx(),
-        &env.ctx(),
+        &ctx(),
         json!({"name": "dense", "sheets": [{"name": "S", "rows": rows}]}),
     )
     .await
@@ -842,7 +862,7 @@ async fn too_many_figures_are_refused(pool: PgPool) {
     let flood = "1 ".repeat(99_000);
     let result = call(
         &env.docx(),
-        &env.ctx(),
+        &ctx(),
         doc_args("flood", vec![para(vec![json!(flood)])]),
     )
     .await;
