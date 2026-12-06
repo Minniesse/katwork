@@ -851,11 +851,26 @@ async fn env_with_low_cap(pool: PgPool) -> Env {
 
 #[sqlx::test]
 async fn fifty_thousand_number_cells_stay_under_the_cap(pool: PgPool) {
-    let env = Env::new(pool).await;
+    // The workbook's scan and render are CPU-heavy, so a loaded host must not turn the write into
+    // `doc_timeout`: the pool's cap and the call's deadline are both far from the slow path.
+    let far = std::time::Duration::from_secs(600);
+    let env = Env::with_limits(
+        pool,
+        DocLimits {
+            call_timeout: far,
+            wedge_exit_after: far,
+            ..DocLimits::default()
+        },
+    )
+    .await;
+    let ctx = || ToolCtx {
+        deadline: tokio::time::Instant::now() + far,
+        ..env.ctx()
+    };
     let rows: Vec<Value> = (0..50_000).map(|_| json!([{"number": "1"}])).collect();
     let receipt = call(
         &env.xlsx(),
-        &env.ctx(),
+        &ctx(),
         json!({"name": "dense", "sheets": [{"name": "S", "rows": rows}]}),
     )
     .await
@@ -2739,6 +2754,7 @@ const DISALLOWED_METHODS_WAIVERS: &[&str] = &[
     "crates/katwork-server/tests/cancellation.rs",
     "crates/katwork-server/tests/chat/persistence.rs",
     "crates/katwork-server/tests/events.rs",
+    "crates/katwork-server/tests/evidence.rs",
     "crates/katwork-server/tests/files.rs",
     "crates/katwork-server/tests/members_hash.rs",
     "crates/katwork-server/tests/members.rs",
@@ -2767,6 +2783,7 @@ const DISALLOWED_METHODS_WAIVERS: &[&str] = &[
     "crates/katwork/tests/artifacts.rs",
     "crates/katwork/tests/cite.rs",
     "crates/katwork/tests/events.rs",
+    "crates/katwork/tests/evidence_pass.rs",
     "crates/katwork/tests/evidence_spans.rs",
     "crates/katwork/tests/jobs.rs",
     "crates/katwork/tests/leases/races.rs",

@@ -3,6 +3,7 @@ use std::{sync::Arc, time::Duration};
 use sqlx::PgPool;
 
 use crate::{
+    agent::ExtractFn,
     artifacts::{
         BlobStore, LocalBlobStore, blob,
         tools::ExtractCache,
@@ -25,6 +26,9 @@ pub struct Core {
     /// `read_file`'s extraction cache, shared by every run of this process.
     pub extract_cache: Arc<ExtractCache>,
     pub blobs: Arc<dyn BlobStore>,
+    /// The document reader the tools and the verification pass share: `docs::extract`, or a
+    /// fake in tests.
+    pub extract: ExtractFn,
     pub uploads: Arc<UploadLimiter>,
     /// The upload commits running in tasks of their own, which a client that leaves cannot
     /// drop; `finish_commits` waits for them at shutdown.
@@ -64,6 +68,7 @@ impl Core {
             extract_cache: Arc::new(ExtractCache::new(docs.limits().cache_bytes)),
             docs,
             blobs,
+            extract: Arc::new(crate::docs::extract),
             uploads: Arc::new(UploadLimiter::new(UPLOADS_AT_ONCE, UPLOADS_PER_PERSON)),
             commits: tokio_util::task::TaskTracker::new(),
         })
@@ -77,6 +82,12 @@ impl Core {
         tokio::time::timeout(grace, self.commits.wait())
             .await
             .is_ok()
+    }
+
+    /// Replaces the document reader (tests use it).
+    pub fn with_extract(mut self, extract: ExtractFn) -> Self {
+        self.extract = extract;
+        self
     }
 
     /// Replaces the blob store (tests use it).

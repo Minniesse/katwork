@@ -45,7 +45,6 @@ crates/katwork-server/tests/security.rs::login_rechecks_password_after_concurren
 crates/katwork-server/tests/security.rs::stalled_smtp_does_not_delay_http_and_disconnects_after_ten_seconds:assert!(started.elapsed() >= Duration::from_secs(9));	lower bound on elapsed time; a busy host only lengthens it
 crates/katwork-server/tests/support/cancel_sql.rs::-:Duration::from_millis(20)	short Duration used as a configured value or poll interval; review if it flakes
 crates/katwork-server/tests/support/locks.rs::-:Duration::from_millis(20)	short Duration used as a configured value or poll interval; review if it flakes
-crates/katwork-server/tests/team/concurrency.rs::wait_for_blocked_writers:Duration::from_millis(10)	short pause between polls or to yield, not a deadline an assertion depends on
 crates/katwork-server/tests/tenancy.rs::workspace_pause_locks_only_workspace_without_blocking_foreign_keys:Duration::from_secs(2)	KNOWN DEBT: 2 s or less bound on an awaited event; short for a busy host
 crates/katwork-server/tests/transport.rs::idle_socket_flood_releases_capacity_within_header_timeout:Duration::from_millis(20)	short pause between polls or to yield, not a deadline an assertion depends on
 crates/katwork-server/tests/transport.rs::one_peer_cannot_hold_more_than_thirty_two_connections:Duration::from_secs(1)	KNOWN DEBT: 2 s or less bound on an awaited event; short for a busy host
@@ -75,7 +74,6 @@ crates/katwork/src/models/rig_adapter.rs::timed_fixture:assert!(start.elapsed() 
 crates/katwork/src/models/rig_adapter.rs::assert_keepalive_timeout:assert_eq!( start.elapsed(), Duration::from_secs(if after_text	elapsed time on a paused tokio clock, exact by construction
 crates/katwork/tests/agent.rs::new:Duration::from_secs(2)	short Duration used as a configured value or poll interval; review if it flakes
 crates/katwork/tests/agent.rs::wall_clock_case:Duration::from_secs(input_secs)	KNOWN DEBT: duration from a name or expression that is not a literal; value unchecked
-crates/katwork/tests/agent/read_tools.rs::workspace_read_timeout_retries_once_like_read:Duration::from_millis(300)	short Duration used as a configured value or poll interval; review if it flakes
 crates/katwork/tests/agent/read_tools.rs::short_caller_deadline_timeout_is_not_cached:Duration::from_millis(200)	short Duration used as a configured value or poll interval; review if it flakes
 crates/katwork/tests/agent/read_tools.rs::a_slow_or_failing_target_revision_never_blocks_the_loop:Duration::from_millis(300)	short Duration used as a configured value or poll interval; review if it flakes
 crates/katwork/tests/agent/review.rs::configured_timeout_reaches_ledger_transactions:Duration::from_millis(37)	short Duration used as a configured value or poll interval; review if it flakes
@@ -157,3 +155,7 @@ crates/katwork/tests/support/locks.rs::-:Duration::from_millis(20)	short Duratio
 crates/katwork/tests/write_docs.rs::waiting:Duration::from_millis(20)	short pause between polls or to yield, not a deadline an assertion depends on
 crates/katwork/tests/write_docs.rs::cancel_during_render_writes_no_version:Duration::from_millis(5)	short pause between polls or to yield, not a deadline an assertion depends on
 crates/katwork-server/tests/auth.rs::login_with_correct_password_sets_cookie:+ interval '1 second'	stored-vs-computed tolerance on a database timestamp, not a wait or deadline
+crates/katwork-server/tests/team/concurrency.rs::wait_for_blocked_writers:assert!( start.elapsed() < Duration::from_secs(600), );	hang guard of 600 s of real time on a database-state wait; far above any loaded runner, it only turns a hang into a message
+crates/katwork/tests/leases/races.rs::heartbeat_across_expiry:Duration::from_secs(u64::from(window) + 60)	hang guard on the expiry wait: the lease's own window plus a minute; the lease expiry is the clock under test
+crates/katwork/tests/support/cancel.rs::check_real_deadline:assert!(start.elapsed() < DEADLINE, );	hang guard of 120 s of real time, because a paused Tokio clock never fires a Tokio timeout; it only turns a hang into a message
+crates/katwork-server/tests/team/concurrency.rs::wait_for_blocked_writers:Duration::from_millis(10)	short pause between polls or to yield, not a deadline an assertion depends on

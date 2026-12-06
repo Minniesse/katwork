@@ -2,7 +2,7 @@ use super::{Tool, ToolDeps, builtin};
 use crate::{
     artifacts::tools::{ListFiles, ReadFile},
     docs::tools::{WriteDocx, WriteXlsx},
-    evidence::cite::Cite,
+    evidence::{check_tool::CheckArtifact, cite::Cite},
 };
 use std::{
     collections::{BTreeMap, btree_map::Entry},
@@ -64,6 +64,9 @@ impl ToolRegistry {
             .expect("distinct standard names");
         registry
             .register(Arc::new(WriteXlsx::new(deps.clone())))
+            .expect("distinct standard names");
+        registry
+            .register(Arc::new(CheckArtifact::new(deps.clone())))
             .expect("distinct standard names");
         registry
     }

@@ -31,9 +31,11 @@ async fn migrations_apply_cleanly(pool: PgPool) {
             "artifact_versions",
             "artifacts",
             "citations",
+            "claim_checks",
             "claim_refs",
             "claims",
             "events",
+            "evidence_reports",
             "jobs",
             "kat_spaces",
             "kats",
@@ -296,6 +298,16 @@ async fn fence_rejects_expiry_during_lock_wait(pool: PgPool, exclusive: bool, ro
     };
     let release = async {
         support::locks::wait_until_blocked_on(&pool, holder_pid, "tasks").await;
+        // The lease is live while the check waits, so only the expiry below can fail it. The
+        // fixture's lease runs for an hour, so this holds however slow the runner is.
+        let live: bool = sqlx::query_scalar(
+            "SELECT expires_at > clock_timestamp() FROM task_leases WHERE task_id = $1",
+        )
+        .bind(f.task)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(live, "the lease must be live when the check is blocked");
         // Expire the lease independently so either outcome of the task-lock transaction works.
         sqlx::query("UPDATE task_leases SET expires_at = '-infinity' WHERE task_id = $1")
             .bind(f.task)

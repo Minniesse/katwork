@@ -1,4 +1,4 @@
-use sqlx::{Acquire, PgConnection, Postgres, Transaction, types::Json};
+use sqlx::{Acquire, PgConnection, Postgres, Row, Transaction, types::Json};
 
 pub use super::{HarnessEnd, JobSummary};
 use crate::{
@@ -9,6 +9,7 @@ use crate::{
         AgUiEvent, DecisionEvent, JobStatusEvent, KatState, KatStateEvent, KatworkEvent,
         MessageStoredEvent, RunClosedEvent, RunEnd, log,
     },
+    evidence::pass::{EvidenceOutcome, EvidenceSummary},
     ids::*,
     policy::{self, NextStep, PolicyInputs, PolicyStatus, Thresholds, Verdict},
     team::kat,
@@ -319,6 +320,24 @@ pub async fn conclude(
             return Err(KatError::RequestInvalid);
         }
     }
+    // The versions this run wrote, counted in the transaction that decides the job.
+    let counted;
+    let facts = if let Some(run) = facts.run_id {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM artifact_versions WHERE workspace_id=$1 AND run_id=$2",
+        )
+        .bind(job.workspace_id)
+        .bind(run)
+        .fetch_one(&mut **tx)
+        .await?;
+        counted = RunFacts {
+            artifacts_created: u32::try_from(n).unwrap_or(u32::MAX),
+            ..facts.clone()
+        };
+        &counted
+    } else {
+        facts
+    };
     let v = policy::decide_job(facts, &Thresholds::SP1);
     // Job events remain thread-scoped, including when the loop already closed its run.
     let decision_seq = log::append(
@@ -426,6 +445,91 @@ pub async fn conclude(
         )
         .await?;
         if !facts.run_closed {
+            // The cards a completed job shows: before the run closes.
+            // Every live output of the run ends with an outcome, whatever happened to its pass:
+            // one the worker could not account for is read here, in the fenced transaction, and
+            // its committed row published, or an `unavailable` row recorded and published.
+            let mut outcomes = facts.evidence.clone();
+            let rows = sqlx::query(
+                "SELECT DISTINCT ON (v.artifact_id) v.id, v.artifact_id, v.version, a.name,
+                        e.outcome, e.passed, e.failed, e.unverified, e.id AS report_id
+                 FROM artifact_versions v
+                 JOIN artifacts a ON a.id = v.artifact_id AND a.workspace_id = v.workspace_id
+                 LEFT JOIN LATERAL (
+                     SELECT id, outcome, passed, failed, unverified FROM evidence_reports
+                     WHERE workspace_id = v.workspace_id AND run_id = v.run_id
+                       AND artifact_version_id = v.id
+                     ORDER BY created_at DESC, id DESC LIMIT 1) e ON true
+                 WHERE v.workspace_id=$1 AND v.run_id=$2 AND a.deleted_at IS NULL
+                 ORDER BY v.artifact_id, v.version DESC",
+            )
+            .bind(job.workspace_id)
+            .bind(run_id)
+            .fetch_all(&mut **tx)
+            .await?;
+            for row in rows {
+                let version_id: ArtifactVersionId = row.get("id");
+                if outcomes.iter().any(|o| o.version_id() == version_id) {
+                    continue;
+                }
+                let artifact_id: ArtifactId = row.get("artifact_id");
+                let version: i32 = row.get("version");
+                let name: String = row.get("name");
+                let existing: Option<String> = row.get("outcome");
+                let n =
+                    |c: &str| u32::try_from(row.get::<Option<i32>, _>(c).unwrap_or(0)).unwrap_or(0);
+                outcomes.push(match existing.as_deref() {
+                    Some("report") => EvidenceOutcome::Report(EvidenceSummary {
+                        report_id: row.get("report_id"),
+                        artifact_id,
+                        artifact_version_id: version_id,
+                        version,
+                        name,
+                        passed: n("passed"),
+                        failed: n("failed"),
+                        unverified: n("unverified"),
+                    }),
+                    Some(_) => EvidenceOutcome::Unavailable {
+                        artifact_id,
+                        artifact_version_id: version_id,
+                        version,
+                        name,
+                        code: "verification_unavailable",
+                    },
+                    None => {
+                        sqlx::query(
+                            "INSERT INTO evidence_reports (id, workspace_id, artifact_version_id,
+                                 job_id, run_id, outcome, code, verifier_version)
+                             VALUES ($1, $2, $3, $4, $5, 'unavailable', 'verification_unavailable', $6)",
+                        )
+                        .bind(EvidenceReportId::new())
+                        .bind(job.workspace_id)
+                        .bind(version_id)
+                        .bind(job_id)
+                        .bind(run_id)
+                        .bind(i32::try_from(crate::evidence::verify::VERIFIER_VERSION).unwrap_or(i32::MAX))
+                        .execute(&mut **tx)
+                        .await?;
+                        EvidenceOutcome::Unavailable {
+                            artifact_id,
+                            artifact_version_id: version_id,
+                            version,
+                            name,
+                            code: "verification_unavailable",
+                        }
+                    }
+                });
+            }
+            for outcome in &outcomes {
+                log::append(
+                    tx,
+                    job.workspace_id,
+                    thread_id,
+                    Some(run_id),
+                    &KatworkEvent::Evidence(outcome.event(run_id, job_id)).into(),
+                )
+                .await?;
+            }
             let code = v.reason.map(|r| r.wire());
             sqlx::query(
                 "UPDATE runs SET state='finished',stop_reason=$3,ended_at=clock_timestamp()

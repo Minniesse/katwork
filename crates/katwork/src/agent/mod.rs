@@ -101,6 +101,9 @@ pub struct RunFacts {
     pub usage: Vec<ModelCallId>,
     /// The run's token budget, shared with its tools (the judge reads it, Task 31).
     pub budget: RunBudget,
+    /// What the verification pass made of each output version, in order; conclusion publishes
+    /// one `katwork.evidence` event per entry. Empty until the worker has run the pass.
+    pub evidence: Vec<crate::evidence::pass::EvidenceOutcome>,
 }
 impl RunFacts {
     pub fn not_run(stop: StopReason) -> Self {
@@ -118,6 +121,7 @@ impl RunFacts {
             run_closed: false,
             usage: vec![],
             budget: RunBudget::new(0),
+            evidence: vec![],
         }
     }
 }

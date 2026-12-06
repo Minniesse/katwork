@@ -1,8 +1,12 @@
+use std::collections::HashMap;
+
 use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder, types::Json};
 
 use super::{Appended, Author, Message, MessagePage, NewMessage};
 use crate::{
+    db,
     error::KatError,
+    events::EvidenceEvent,
     ids::{EventSeq, JobId, MessageId, ThreadId},
     tenancy::{self, Tenant},
 };
@@ -140,25 +144,113 @@ pub async fn list(
     if limit == 0 {
         return Err(KatError::RequestInvalid);
     }
-    // Read the cursor first: a later commit can be replayed twice, never omitted from both views.
-    let event_seq: EventSeq = sqlx::query_scalar(EVENT_SEQ)
-        .bind(tenant.workspace_id())
-        .bind(thread)
-        .fetch_optional(pool)
-        .await?
-        .ok_or(KatError::NotFound)?;
-    let mut messages: Vec<Message> = QueryBuilder::<Postgres>::new(SELECT)
-        .push(" AND ($3::uuid IS NULL OR m.id<$3) ORDER BY m.id DESC LIMIT $4")
-        .build_query_as()
-        .bind(tenant.workspace_id())
-        .bind(thread)
-        .bind(before)
-        .bind(i64::from(limit.min(200)))
-        .fetch_all(pool)
-        .await?;
-    messages.reverse();
-    Ok(MessagePage {
-        messages,
-        event_seq,
+    db::guarded(pool, async |conn| {
+        // Read the cursor first: a later commit can be replayed twice, never omitted from both
+        // views. The cards are read at that cursor, so no card is newer than the snapshot.
+        let event_seq: EventSeq = sqlx::query_scalar(EVENT_SEQ)
+            .bind(tenant.workspace_id())
+            .bind(thread)
+            .fetch_optional(&mut *conn)
+            .await?
+            .ok_or(KatError::NotFound)?;
+        #[cfg(feature = "test-support")]
+        test_hooks::after_cursor().await;
+        let mut messages: Vec<Message> = QueryBuilder::<Postgres>::new(SELECT)
+            .push(" AND ($3::uuid IS NULL OR m.id<$3) ORDER BY m.id DESC LIMIT $4")
+            .build_query_as()
+            .bind(tenant.workspace_id())
+            .bind(thread)
+            .bind(before)
+            .bind(i64::from(limit.min(200)))
+            .fetch_all(&mut *conn)
+            .await?;
+        messages.reverse();
+        attach_evidence(conn, tenant, thread, event_seq, &mut messages).await?;
+        Ok(MessagePage {
+            messages,
+            event_seq,
+        })
     })
+    .await
+}
+
+/// Gives each Kat message with a job the cards that job's conclusion published, read from the
+/// `katwork.evidence` events at or before `event_seq`: the last event per output version, in
+/// the order the versions first appeared. A report that was written but never published (an
+/// abandoned run) has no event, so it shows no card.
+async fn attach_evidence(
+    conn: &mut PgConnection,
+    tenant: &Tenant,
+    thread: ThreadId,
+    event_seq: EventSeq,
+    messages: &mut [Message],
+) -> Result<(), KatError> {
+    let jobs: Vec<JobId> = messages
+        .iter()
+        .filter(|m| matches!(m.author, Author::Kat(_)))
+        .filter_map(|m| m.job_id)
+        .collect();
+    if jobs.is_empty() {
+        return Ok(());
+    }
+    let rows: Vec<Json<EvidenceEvent>> = sqlx::query_scalar(
+        "SELECT payload->'value' FROM events
+         WHERE workspace_id = $1 AND thread_id = $2 AND kind = 'katwork.evidence' AND seq <= $3
+           AND (payload->'value'->>'jobId')::uuid = ANY($4)
+         ORDER BY seq",
+    )
+    .bind(tenant.workspace_id())
+    .bind(thread)
+    .bind(event_seq)
+    .bind(&jobs)
+    .fetch_all(conn)
+    .await?;
+    let mut cards: HashMap<JobId, Vec<EvidenceEvent>> = HashMap::new();
+    for Json(event) in rows {
+        let job = cards.entry(event.job_id).or_default();
+        match job
+            .iter_mut()
+            .find(|c| c.artifact_version_id == event.artifact_version_id)
+        {
+            Some(card) => *card = event,
+            None => job.push(event),
+        }
+    }
+    for message in messages {
+        if let (Author::Kat(_), Some(job)) = (message.author, message.job_id) {
+            message.evidence = cards.get(&job).cloned().unwrap_or_default();
+        }
+    }
+    Ok(())
+}
+
+/// A pause between the cursor read and the cards read of `list`, for a test that publishes an
+/// event in between.
+#[cfg(feature = "test-support")]
+pub mod test_hooks {
+    use std::{future::Future, sync::Arc};
+
+    use tokio::sync::Notify;
+
+    #[derive(Clone)]
+    pub struct Gate {
+        pub reached: Arc<Notify>,
+        pub release: Arc<Notify>,
+    }
+
+    tokio::task_local! {
+        static AFTER_CURSOR: Gate;
+    }
+
+    pub async fn pause_after_cursor<F: Future>(gate: Gate, fut: F) -> F::Output {
+        AFTER_CURSOR.scope(gate, fut).await
+    }
+
+    pub(super) async fn after_cursor() {
+        let Ok(gate) = AFTER_CURSOR.try_with(Gate::clone) else {
+            return;
+        };
+        gate.reached.notify_one();
+        gate.release.notified().await;
+    }
 }

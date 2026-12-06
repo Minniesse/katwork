@@ -237,6 +237,83 @@ fn parse_link(conforms_to: &str, value: &str) -> Option<Link> {
     }
 }
 
+/// The chain of fragment links down to a block, and its page number: the block's stable identity
+/// (page, ordinal, DOCX paragraph id, XLSX sheet id and cell), with no refinement.
+fn block_selector(block: &Block) -> (Selector, Option<u32>) {
+    let piece = |link: Selector| -> Selector {
+        if block.piece == 0 {
+            return link;
+        }
+        let Selector::FragmentSelector {
+            conforms_to, value, ..
+        } = link
+        else {
+            unreachable!("a block link is a fragment");
+        };
+        Selector::FragmentSelector {
+            conforms_to,
+            value,
+            refined_by: vec![fragment(CONFORMS_PIECE, format!("piece={}", block.piece))],
+        }
+    };
+    let (selector, page_number) = match &block.locator {
+        Locator::Text { .. } => (
+            piece(fragment(
+                CONFORMS_BLOCK,
+                format!("ordinal={}", block.ordinal),
+            )),
+            None,
+        ),
+        Locator::PdfPage { page } => (
+            Selector::FragmentSelector {
+                conforms_to: CONFORMS_PDF.into(),
+                value: format!("page={page}"),
+                refined_by: vec![piece(fragment(
+                    CONFORMS_BLOCK,
+                    format!("ordinal={}", block.ordinal),
+                ))],
+            },
+            Some(*page),
+        ),
+        Locator::DocxParagraph {
+            part,
+            ordinal,
+            para_id,
+        } => {
+            let para = para_id
+                .as_deref()
+                .filter(|id| !id.is_empty())
+                .map(|id| format!("paraId={};", encode(&clean(id))))
+                .unwrap_or_default();
+            (
+                fragment(
+                    CONFORMS_DOCX,
+                    format!(
+                        "part={};p={ordinal};{para}piece={}",
+                        encode(&clean(part)),
+                        block.piece
+                    ),
+                ),
+                None,
+            )
+        }
+        Locator::XlsxCell {
+            sheet_id,
+            sheet,
+            row,
+            col,
+        } => (
+            Selector::FragmentSelector {
+                conforms_to: CONFORMS_SHEET.into(),
+                value: format!("sheetId={sheet_id};name={}", encode(&clean(sheet))),
+                refined_by: vec![piece(fragment(CONFORMS_CELL, format!("cell={row},{col}")))],
+            },
+            None,
+        ),
+    };
+    (selector, page_number)
+}
+
 impl SourceRef {
     pub fn source_uri(artifact_id: ArtifactId, version: i32) -> String {
         format!("urn:katwork:artifact:{artifact_id}:v{version}")
@@ -250,77 +327,8 @@ impl SourceRef {
         block: &Block,
         page: Option<&PageInfo>,
     ) -> SourceRef {
-        let piece = |link: Selector| -> Selector {
-            if block.piece == 0 {
-                return link;
-            }
-            let Selector::FragmentSelector {
-                conforms_to, value, ..
-            } = link
-            else {
-                unreachable!("a block link is a fragment");
-            };
-            Selector::FragmentSelector {
-                conforms_to,
-                value,
-                refined_by: vec![fragment(CONFORMS_PIECE, format!("piece={}", block.piece))],
-            }
-        };
-        let (selector, page_number) = match &block.locator {
-            Locator::Text { .. } => (
-                piece(fragment(
-                    CONFORMS_BLOCK,
-                    format!("ordinal={}", block.ordinal),
-                )),
-                None,
-            ),
-            Locator::PdfPage { page } => (
-                Selector::FragmentSelector {
-                    conforms_to: CONFORMS_PDF.into(),
-                    value: format!("page={page}"),
-                    refined_by: vec![piece(fragment(
-                        CONFORMS_BLOCK,
-                        format!("ordinal={}", block.ordinal),
-                    ))],
-                },
-                Some(*page),
-            ),
-            Locator::DocxParagraph {
-                part,
-                ordinal,
-                para_id,
-            } => {
-                let para = para_id
-                    .as_deref()
-                    .filter(|id| !id.is_empty())
-                    .map(|id| format!("paraId={};", encode(&clean(id))))
-                    .unwrap_or_default();
-                (
-                    fragment(
-                        CONFORMS_DOCX,
-                        format!(
-                            "part={};p={ordinal};{para}piece={}",
-                            encode(&clean(part)),
-                            block.piece
-                        ),
-                    ),
-                    None,
-                )
-            }
-            Locator::XlsxCell {
-                sheet_id,
-                sheet,
-                row,
-                col,
-            } => (
-                Selector::FragmentSelector {
-                    conforms_to: CONFORMS_SHEET.into(),
-                    value: format!("sheetId={sheet_id};name={}", encode(&clean(sheet))),
-                    refined_by: vec![piece(fragment(CONFORMS_CELL, format!("cell={row},{col}")))],
-                },
-                None,
-            ),
-        };
+        let _ = page;
+        let (selector, page_number) = block_selector(block);
         SourceRef {
             kind: ResourceType::SpecificResource,
             source: Self::source_uri(version.artifact_id, version.version),
@@ -348,6 +356,31 @@ impl SourceRef {
             cell: block.cell.as_ref().map(clean_cell),
             page: page_number,
         }
+    }
+
+    /// Whether this ref's chain of fragment links is the fresh `block`'s own, stable ids included
+    /// (a DOCX paragraph id, an XLSX sheet id), so a ref never follows another paragraph, cell or
+    /// sheet that happens to hold the same text. The quote refinements below are not compared.
+    pub fn names_block(&self, block: &Block) -> bool {
+        fn chain(selector: &Selector) -> Vec<(&str, &str)> {
+            let mut out = Vec::new();
+            let mut node = selector;
+            while let Selector::FragmentSelector {
+                conforms_to,
+                value,
+                refined_by,
+            } = node
+            {
+                out.push((conforms_to.as_str(), value.as_str()));
+                match refined_by.first() {
+                    Some(next) => node = next,
+                    None => break,
+                }
+            }
+            out
+        }
+        let (fresh, _) = block_selector(block);
+        chain(&self.selector) == chain(&fresh)
     }
 
     /// Refines the block link with `[TextQuoteSelector, TextPositionSelector]` over

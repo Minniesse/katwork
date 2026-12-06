@@ -1,0 +1,654 @@
+//! Fixes folded in after an independent review of the plan: the Space scope of the load, the
+//! locator check after an extractor change, one verification window per run, the unavailable
+//! path's rechecks, a fault in output discovery, and the bound on bytes held per pass.
+use std::sync::Arc;
+
+use katwork::{
+    agent::ExtractFn,
+    docs::ExtractorId,
+    evidence::pass::{self, EvidenceOutcome},
+    ids::*,
+};
+use serde_json::json;
+use sqlx::{Connection, PgPool};
+use uuid::Uuid;
+
+use crate::{
+    files::{cell_block, extracted, text_block, xlsx_extractor},
+    harness::*,
+};
+
+const THAI: &str = "รายได้รวม 1,250 ล้านบาท";
+
+async fn simple(env: &Env) -> (Src, ArtifactVersionId) {
+    let (src, cite) = env.cited(THAI).await;
+    let version = env
+        .write_docx_claims("out", json!([claim(THAI, "number", &[cite])]))
+        .await;
+    (src, version)
+}
+
+async fn other_space(env: &Env) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO spaces (id, workspace_id, name, allow_external) SELECT gen_random_uuid(), workspace_id, 'other', false FROM spaces WHERE id = $1 RETURNING id",
+    )
+    .bind(env.f.space)
+    .fetch_one(&env.pool)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn source_outside_the_space_is_never_opened(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (src, version) = simple(&env).await;
+    let other = other_space(&env).await;
+    sqlx::query("UPDATE artifacts SET space_id = $1 WHERE id = $2")
+        .bind(other)
+        .bind(src.file.id)
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    let (ex, seen) = recording(fake(&[&src]));
+    let error = pass::verify_version(&env.env(&ex), version)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "verification_unavailable");
+    assert!(seen.lock().unwrap().is_empty(), "the source was read");
+    // Nor was its blob opened: the file is gone from disk and the answer is the same.
+    std::fs::remove_file(env.blob_file(&src)).unwrap();
+    let error = pass::verify_version(&env.env(&ex), version)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "verification_unavailable");
+    assert_eq!(env.rows("evidence_reports").await, 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn frozen_locator_must_be_the_fresh_blocks_own(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let v1 = xlsx_extractor();
+    let v2 = ExtractorId {
+        name: v1.name.clone(),
+        version: 2,
+    };
+    let src = env
+        .src_with("b.txt", v1, vec![cell_block(1, 1, "Budget", 7, 2, "1,250")])
+        .await;
+    let cite = env.cite_span(src.spans[0]).await;
+    let version = env
+        .write_docx_claims("out", json!([claim("รายได้ 1,250", "number", &[cite])]))
+        .await;
+    let with = |row: u32| -> ExtractFn {
+        let v2 = v2.clone();
+        Arc::new(move |_, _, _| {
+            Ok(extracted(
+                v2.clone(),
+                vec![cell_block(1, 1, "Budget", row, 2, "1,250")],
+            ))
+        })
+    };
+    // The same ordinal, the same text, another cell: never support.
+    pass::verify_version(&env.env(&with(8)), version)
+        .await
+        .unwrap();
+    let moved = Env::by_text(&env.report_json(version).await, "รายได้ 1,250").clone();
+    assert_eq!(
+        (&moved["status"], &moved["code"]),
+        (&json!("unverified"), &json!("stale")),
+        "{moved}"
+    );
+    // The unchanged cell is still the cell.
+    pass::verify_version(&env.env(&with(7)), version)
+        .await
+        .unwrap();
+    let same = Env::by_text(&env.report_json(version).await, "รายได้ 1,250").clone();
+    assert_ne!(same["code"], "stale", "{same}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn one_slow_output_does_not_starve_the_next(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (slow, c1) = env.cited(THAI).await;
+    let (quick, c2) = env.cited(THAI).await;
+    env.write_docx_claims("a", json!([claim(THAI, "number", &[c1])]))
+        .await;
+    env.write_docx_claims("b", json!([claim(THAI, "number", &[c2])]))
+        .await;
+    env.write_docx_claims("c", json!([claim(THAI, "number", &[c2])]))
+        .await;
+    let slow_bytes = slow.bytes.clone();
+    let inner = fake(&[&quick]);
+    let spent = Arc::new(std::sync::Mutex::new(None));
+    let record = spent.clone();
+    let ex: ExtractFn = Arc::new(move |kind, bytes, limits| {
+        if bytes == slow_bytes.as_slice() {
+            let start = std::time::Instant::now();
+            loop {
+                if let Err(e) = katwork::docs::deadline::check() {
+                    *record.lock().unwrap() = Some(start.elapsed());
+                    return Err(e);
+                }
+                std::thread::yield_now();
+            }
+        }
+        inner(kind, bytes, limits)
+    });
+    // Each output's share is far larger than the fast outputs' own work, so a loaded host cannot
+    // run them out of their share; the slow one still spends its whole share.
+    let window = std::time::Duration::from_secs(30);
+    let timed = pass::PassEnv {
+        deadline: Some(tokio::time::Instant::now() + window),
+        ..env.env(&ex)
+    };
+    let outcomes = pass::verify_run(&timed, RunId(env.f.run)).await.unwrap();
+    assert!(
+        matches!(
+            outcomes.as_slice(),
+            [EvidenceOutcome::Unavailable { name: a, .. }, EvidenceOutcome::Report(b), EvidenceOutcome::Report(c)]
+                if a == "a.docx" && b.name == "b.docx" && c.name == "c.docx"
+        ),
+        "{outcomes:?}"
+    );
+    // The slow pass held its share of the window (a third, less the reserve), not all of it.
+    let took = spent
+        .lock()
+        .unwrap()
+        .expect("the slow pass ended on its deadline");
+    assert!(
+        took < window / 2,
+        "the first output used {took:?} of {window:?}"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn frozen_stable_ids_must_match_the_fresh_block(pool: PgPool) {
+    use katwork::docs::Locator;
+    let env = Env::new(pool).await;
+    // DOCX: the same part, ordinal and text under another paragraph id.
+    let key = "word/document.xml";
+    let docx1 = ExtractorId {
+        name: "docx-accepted".into(),
+        version: 1,
+    };
+    let docx2 = ExtractorId {
+        name: "docx-accepted".into(),
+        version: 2,
+    };
+    let quote = "ก่อน รายได้ 1,250 ล้านบาท หลัง";
+    let src = env
+        .src_with(
+            "d.txt",
+            docx1,
+            vec![crate::files::docx_block(key, 3, 0, quote)],
+        )
+        .await;
+    let cite = env.cite_span(src.spans[0]).await;
+    let version = env
+        .write_docx_claims("out", json!([claim(quote, "number", &[cite])]))
+        .await;
+    let docx = |para: &str| -> ExtractFn {
+        let (v2, para) = (docx2.clone(), para.to_owned());
+        Arc::new(move |_, _, _| {
+            let mut block = crate::files::docx_block(key, 3, 0, quote);
+            block.locator = Locator::DocxParagraph {
+                part: key.into(),
+                ordinal: 3,
+                para_id: Some(para.clone()),
+            };
+            Ok(extracted(v2.clone(), vec![block]))
+        })
+    };
+    pass::verify_version(&env.env(&docx("FFFFFFFF")), version)
+        .await
+        .unwrap();
+    let other = Env::by_text(&env.report_json(version).await, quote).clone();
+    assert_eq!(other["code"], "stale", "{other}");
+    pass::verify_version(&env.env(&docx("1A2B3C4D")), version)
+        .await
+        .unwrap();
+    let same = Env::by_text(&env.report_json(version).await, quote).clone();
+    assert_ne!(same["code"], "stale", "{same}");
+    // XLSX: the same sheet name and cell under another sheet id.
+    let x1 = xlsx_extractor();
+    let x2 = ExtractorId {
+        name: x1.name.clone(),
+        version: 2,
+    };
+    let sheet = env
+        .src_with("s.txt", x1, vec![cell_block(1, 1, "Budget", 7, 2, "1,250")])
+        .await;
+    let cite = env.cite_span(sheet.spans[0]).await;
+    let version = env
+        .write_docx_claims("out2", json!([claim("รายได้ 1,250", "number", &[cite])]))
+        .await;
+    let xlsx = |id: u32| -> ExtractFn {
+        let x2 = x2.clone();
+        Arc::new(move |_, _, _| {
+            Ok(extracted(
+                x2.clone(),
+                vec![cell_block(1, id, "Budget", 7, 2, "1,250")],
+            ))
+        })
+    };
+    pass::verify_version(&env.env(&xlsx(2)), version)
+        .await
+        .unwrap();
+    let moved = Env::by_text(&env.report_json(version).await, "รายได้ 1,250").clone();
+    assert_eq!(moved["code"], "stale", "{moved}");
+    pass::verify_version(&env.env(&xlsx(1)), version)
+        .await
+        .unwrap();
+    let same = Env::by_text(&env.report_json(version).await, "รายได้ 1,250").clone();
+    assert_ne!(same["code"], "stale", "{same}");
+}
+
+fn gate() -> pass::test_hooks::Gate {
+    pass::test_hooks::Gate {
+        reached: Arc::new(tokio::sync::Notify::new()),
+        release: Arc::new(tokio::sync::Notify::new()),
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn target_and_sources_moved_together_are_never_published(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (src, version) = simple(&env).await;
+    let other = other_space(&env).await;
+    let artifact = env.artifact_of(version).await;
+    let ex = fake(&[&src]);
+    let g = gate();
+    let run = async {
+        let e = env.env(&ex);
+        pass::test_hooks::pause_after_step_2(g.clone(), pass::verify_version(&e, version)).await
+    };
+    let mover = async {
+        g.reached.notified().await;
+        sqlx::query("UPDATE artifacts SET space_id = $1 WHERE id = ANY($2)")
+            .bind(other)
+            .bind(vec![artifact.0, src.file.id.0])
+            .execute(&env.pool)
+            .await
+            .unwrap();
+        g.release.notify_one();
+    };
+    let (result, ()) = tokio::join!(run, mover);
+    assert_eq!(result.unwrap_err().code(), "verification_unavailable");
+    assert_eq!(env.rows("evidence_reports").await, 0);
+    // The same for the unavailable record: the target is no longer in the authorized Space.
+    let error = pass::record_unavailable(&env.env(&ex), version)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "not_found");
+    assert_eq!(env.rows("evidence_reports").await, 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn source_moved_after_the_load_is_never_opened(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (src, version) = simple(&env).await;
+    let other = other_space(&env).await;
+    let (ex, seen) = recording(fake(&[&src]));
+    let g = gate();
+    let run = async {
+        let e = env.env(&ex);
+        pass::test_hooks::pause_after_step_1(g.clone(), pass::verify_version(&e, version)).await
+    };
+    let mover = async {
+        g.reached.notified().await;
+        sqlx::query("UPDATE artifacts SET space_id = $1 WHERE id = $2")
+            .bind(other)
+            .bind(src.file.id)
+            .execute(&env.pool)
+            .await
+            .unwrap();
+        g.release.notify_one();
+    };
+    let (result, ()) = tokio::join!(run, mover);
+    assert_eq!(result.unwrap_err().code(), "verification_unavailable");
+    assert!(seen.lock().unwrap().is_empty(), "the moved source was read");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn both_report_paths_recheck_authority_just_before_commit(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (src, version) = simple(&env).await;
+    let ex = fake(&[&src]);
+    for unavailable in [false, true] {
+        let token = tokio_util::sync::CancellationToken::new();
+        let (mut holder, pid) = lock_table(&env, "evidence_reports").await;
+        let e = pass::PassEnv {
+            cancel: &token,
+            ..env.env(&ex)
+        };
+        let work = async {
+            if unavailable {
+                pass::record_unavailable(&e, version).await.map(|_| ())
+            } else {
+                pass::verify_version(&e, version).await.map(|_| ())
+            }
+        };
+        let cancel = async {
+            crate::support::locks::wait_until_blocked_on(&env.pool, pid, "evidence_reports").await;
+            token.cancel();
+            sqlx::query("COMMIT").execute(&mut holder).await.unwrap();
+        };
+        let (result, ()) = tokio::join!(work, cancel);
+        assert_eq!(
+            result.unwrap_err().code(),
+            "verification_unavailable",
+            "unavailable={unavailable}"
+        );
+        assert_eq!(
+            env.rows("evidence_reports").await,
+            0,
+            "unavailable={unavailable}"
+        );
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_report_and_its_fallback_share_one_attempt(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (src, version) = simple(&env).await;
+    let ex = fake(&[&src]);
+    let attempt = Some(EvidenceReportId::new());
+    let shared = pass::PassEnv {
+        attempt,
+        ..env.env_bare(&ex)
+    };
+    let summary = pass::verify_version(&shared, version).await.unwrap();
+    // The fallback finds the attempt's row and returns it; it appends nothing.
+    let outcome = pass::record_unavailable(&shared, version).await.unwrap();
+    assert!(
+        matches!(&outcome, EvidenceOutcome::Report(s) if s.report_id == summary.report_id),
+        "{outcome:?}"
+    );
+    assert_eq!(env.rows("evidence_reports").await, 1);
+    // The other way round: the fallback first, then the late report is refused by the key.
+    let second_id = EvidenceReportId::new();
+    let shared = pass::PassEnv {
+        attempt: Some(second_id),
+        ..env.env_bare(&ex)
+    };
+    let written = pass::record_unavailable(&shared, version).await.unwrap();
+    assert!(matches!(written, EvidenceOutcome::Unavailable { .. }));
+    assert!(pass::verify_version(&shared, version).await.is_err());
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM evidence_reports WHERE id = $1")
+        .bind(second_id)
+        .fetch_one(&env.pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn output_discovery_obeys_the_window_deadline(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (src, _) = simple(&env).await;
+    let ex = fake(&[&src]);
+    let (mut holder, _pid) = lock_table(&env, "artifact_versions").await;
+    // The window is a real deadline: the pass must not return before it passes (lower bound,
+    // checked against the deadline itself) and must return once it has (hang guard, far above
+    // what a loaded host needs). No upper wall-clock bound: only a hang fails.
+    let window_end = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    let timed = pass::PassEnv {
+        deadline: Some(window_end),
+        ..env.env(&ex)
+    };
+    let done = tokio::time::timeout(
+        std::time::Duration::from_secs(120),
+        pass::verify_run(&timed, RunId(env.f.run)),
+    )
+    .await
+    .expect("discovery outlived its window");
+    assert!(
+        tokio::time::Instant::now() >= window_end,
+        "discovery returned while the table was locked and before its window closed"
+    );
+    assert!(done.unwrap().is_empty());
+    sqlx::query("ROLLBACK").execute(&mut holder).await.unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn refs_are_bounded_before_they_are_decoded(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let thai = "รายได้รวม 1,250 ล้านบาท ปี ๒๕๖๗ ".repeat(8);
+    let (_, spans) = env
+        .real_src(
+            "t.txt",
+            katwork::artifacts::MediaType::Text,
+            thai.as_bytes(),
+        )
+        .await;
+    let cite = env
+        .cite_span(
+            *spans
+                .get(thai.trim_end())
+                .or_else(|| spans.values().next())
+                .unwrap(),
+        )
+        .await;
+    let claims: Vec<serde_json::Value> = (0..12)
+        .map(|i| claim(&format!("{THAI} {i}"), "number", &[cite]))
+        .collect();
+    let version = env
+        .write_docx_claims("out", serde_json::Value::Array(claims))
+        .await;
+    let (ex, seen) = recording(real());
+    let tight = pass::PassEnv {
+        bound_bytes: 1024,
+        ..env.env(&ex)
+    };
+    let error = pass::verify_version(&tight, version).await.unwrap_err();
+    assert_eq!(error.code(), "verification_unavailable");
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "a source was opened before the bound"
+    );
+    pass::verify_version(&env.env(&ex), version).await.unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_source_deleted_while_its_parser_runs_is_a_tombstone(pool: PgPool) {
+    use std::sync::mpsc;
+    let env = Env::new(pool).await;
+    let (src, version) = simple(&env).await;
+    let (reached_tx, reached_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let (reached_tx, release_rx) = (
+        std::sync::Mutex::new(reached_tx),
+        std::sync::Mutex::new(release_rx),
+    );
+    let failing: ExtractFn = Arc::new(move |_, _, _| {
+        reached_tx.lock().unwrap().send(()).unwrap();
+        release_rx
+            .lock()
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap();
+        Err(katwork::docs::DocError::Malformed("forced"))
+    });
+    let e = env.env(&failing);
+    let run = pass::verify_version(&e, version);
+    let remove = async {
+        tokio::task::spawn_blocking(move || {
+            reached_rx.recv_timeout(std::time::Duration::from_secs(30))
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        env.delete(src.file.id).await;
+        release_tx.send(()).unwrap();
+    };
+    let (result, ()) = tokio::join!(run, remove);
+    result.unwrap();
+    let claim = Env::by_text(&env.report_json(version).await, "[deleted]").clone();
+    assert_eq!(claim["code"], "source_deleted");
+}
+/// Holds the output's artifact row, so the unavailable record waits on the lock.
+async fn hold(env: &Env, artifact: ArtifactId) -> (sqlx::PgConnection, i32) {
+    let mut conn = sqlx::PgConnection::connect_with(&env.pool.connect_options())
+        .await
+        .unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    sqlx::query("BEGIN").execute(&mut conn).await.unwrap();
+    sqlx::query("SELECT id FROM artifacts WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(artifact)
+        .fetch_all(&mut conn)
+        .await
+        .unwrap();
+    (conn, pid)
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn unavailable_record_rechecks_lease_and_cancellation_after_its_lock_wait(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (src, version) = simple(&env).await;
+    let ex = fake(&[&src]);
+    let artifact = env.artifact_of(version).await;
+    // The lease ends while the record waits for the lock.
+    let (mut holder, pid) = hold(&env, artifact).await;
+    let e = env.env(&ex);
+    let record = pass::record_unavailable(&e, version);
+    let steal = async {
+        crate::support::locks::wait_until_blocked_on(&env.pool, pid, "artifacts").await;
+        sqlx::query("UPDATE task_leases SET expires_at = clock_timestamp() - interval '1 second' WHERE task_id = $1")
+            .bind(env.f.task)
+            .execute(&env.pool)
+            .await
+            .unwrap();
+        sqlx::query("COMMIT").execute(&mut holder).await.unwrap();
+    };
+    let (result, ()) = tokio::join!(record, steal);
+    assert_eq!(result.unwrap_err().code(), "lease_lost");
+    assert_eq!(env.rows("evidence_reports").await, 0);
+    // Restore the lease; the token is cancelled while the record waits.
+    sqlx::query("UPDATE task_leases SET expires_at = clock_timestamp() + interval '1 hour' WHERE task_id = $1")
+        .bind(env.f.task)
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    let (mut holder, pid) = hold(&env, artifact).await;
+    let e = env.env(&ex);
+    let record = pass::record_unavailable(&e, version);
+    let cancel = async {
+        crate::support::locks::wait_until_blocked_on(&env.pool, pid, "artifacts").await;
+        env.cancel.cancel();
+        sqlx::query("COMMIT").execute(&mut holder).await.unwrap();
+    };
+    let (result, ()) = tokio::join!(record, cancel);
+    assert_eq!(result.unwrap_err().code(), "verification_unavailable");
+    assert_eq!(env.rows("evidence_reports").await, 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_late_acknowledged_report_is_never_followed_by_unavailable(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (src, version) = simple(&env).await;
+    let ex = fake(&[&src]);
+    let summary = pass::verify_version(&env.env(&ex), version).await.unwrap();
+    // The caller never heard of the commit and falls back.
+    let outcome = pass::record_unavailable(&env.env(&ex), version)
+        .await
+        .unwrap();
+    assert!(
+        matches!(&outcome, EvidenceOutcome::Report(s) if s.report_id == summary.report_id),
+        "{outcome:?}"
+    );
+    assert_eq!(env.rows("evidence_reports").await, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn many_refs_to_one_large_block_stay_bounded(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let big = format!("{THAI} {}", "ก".repeat(50_000));
+    let src = env.src("big.txt", vec![text_block(1, &big)]).await;
+    let cite = env.cite_quote(src.spans[0], THAI).await;
+    let (version, artifact) = env.write_plain("out").await;
+    let claims = (0..20).map(|i| new_claim(i, THAI, &[cite])).collect();
+    env.insert_claims(version, artifact, claims).await;
+    let (ex, seen) = recording(fake(&[&src]));
+    pass::verify_version(&env.env(&ex), version).await.unwrap();
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        1,
+        "one extraction for twenty refs"
+    );
+    let tight = pass::PassEnv {
+        bound_bytes: 512 * 1024,
+        ..env.env(&ex)
+    };
+    let error = pass::verify_version(&tight, version).await.unwrap_err();
+    assert_eq!(error.code(), "verification_unavailable");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn claim_text_is_charged_against_the_byte_bound(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (src, cite) = env.cited(THAI).await;
+    // One ref, so the frozen JSON stays far under the bound; the claim's own text does not.
+    let text = THAI.repeat(20);
+    assert!(text.len() > 1024, "{}", text.len());
+    let version = env
+        .write_docx_claims("out", json!([claim(&text, "number", &[cite])]))
+        .await;
+    let (ex, seen) = recording(fake(&[&src]));
+    let tight = pass::PassEnv {
+        bound_bytes: 1024,
+        ..env.env(&ex)
+    };
+    let error = pass::verify_version(&tight, version).await.unwrap_err();
+    assert_eq!(error.code(), "verification_unavailable");
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "a source was opened before the claim text was charged"
+    );
+    pass::verify_version(&env.env(&ex), version).await.unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn claim_text_over_the_bound_is_refused_before_any_claim_row_is_read(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (src, cite) = env.cited(THAI).await;
+    let text = THAI.repeat(20);
+    let version = env
+        .write_docx_claims("out", json!([claim(&text, "number", &[cite])]))
+        .await;
+    let ex = fake(&[&src]);
+    let tight = pass::PassEnv {
+        bound_bytes: 1024,
+        ..env.env(&ex)
+    };
+    // Reading the claim rows needs `claim_refs` (their ref counts). Held exclusively, it stalls
+    // any load that gets that far; the early text check refuses without touching it.
+    let (mut holder, _pid) = lock_table(&env, "claim_refs").await;
+    let work = pass::verify_version(&tight, version);
+    tokio::pin!(work);
+    let outcome = {
+        tokio::select! {
+            biased;
+            done = &mut work => done,
+            () = async {
+                // A condition, not a clock: some other backend is queued on a lock.
+                loop {
+                    let waiting: i64 = sqlx::query_scalar(
+                        "SELECT count(*) FROM pg_locks WHERE NOT granted AND pid <> pg_backend_pid()",
+                    )
+                    .fetch_one(&env.pool)
+                    .await
+                    .unwrap();
+                    if waiting > 0 {
+                        return;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            } => panic!("the load queued on a lock: the claim text was not refused first"),
+        }
+    };
+    assert_eq!(outcome.unwrap_err().code(), "verification_unavailable");
+    sqlx::query("ROLLBACK").execute(&mut holder).await.unwrap();
+}

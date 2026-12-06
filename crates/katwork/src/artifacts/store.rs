@@ -612,6 +612,38 @@ pub async fn lock_sources_for_pass_on(
     Ok(deleted)
 }
 
+/// A row the verification pass locked: its Space and whether it was deleted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PassRow {
+    pub space_id: SpaceId,
+    pub deleted: bool,
+}
+
+/// The verification pass's lock with each row's Space: every row `FOR SHARE`, in ascending id,
+/// inside the caller's transaction (the artifact lock contract). A missing or foreign id is left
+/// out of the map; the caller decides what that means.
+pub async fn lock_for_pass_on(
+    conn: &mut PgConnection,
+    tenant: &Tenant,
+    artifact_ids: &[ArtifactId],
+) -> Result<BTreeMap<ArtifactId, PassRow>, KatError> {
+    let mut rows = BTreeMap::new();
+    for id in artifact_ids.iter().copied().collect::<BTreeSet<_>>() {
+        let row: Option<(SpaceId, bool)> = sqlx::query_as(
+            "SELECT space_id, deleted_at IS NOT NULL FROM artifacts
+             WHERE workspace_id = $1 AND id = $2 FOR SHARE",
+        )
+        .bind(tenant.workspace_id())
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await?;
+        if let Some((space_id, deleted)) = row {
+            rows.insert(id, PassRow { space_id, deleted });
+        }
+    }
+    Ok(rows)
+}
+
 /// The storage quota's sum: the bytes of every version of the workspace's live files. Each
 /// version counts, even when two share one blob.
 pub async fn workspace_bytes_on(

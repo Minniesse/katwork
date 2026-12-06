@@ -7,7 +7,9 @@ use axum::{
 use katwork::runtime::Core;
 
 use crate::{
-    routes::{auth, events, files, health, jobs, kats, members, teams, threads, workspaces},
+    routes::{
+        auth, events, evidence, files, health, jobs, kats, members, teams, threads, workspaces,
+    },
     static_files,
 };
 
@@ -135,6 +137,7 @@ fn router(
         )
         .route(files::UPLOAD_ROUTE, get(files::list))
         .route(files::CONTENT_ROUTE, get(files::download))
+        .route(evidence::ROUTE, get(evidence::get))
         .fallback_service(static_files::service(web_dir.to_owned()))
         .layer(Extension(login_limiter))
         .layer(Extension(auth::ResetLimiter::default()))
@@ -199,7 +202,7 @@ mod tests {
         katwork::db::guarded(&normal, async |_| {
             for _ in 0..11 {
                 support::assert_code(
-                    support::login(&unavailable, &password).await,
+                    support::login_on_real_clock(&unavailable, &password).await,
                     503,
                     "database_unavailable",
                 )
@@ -209,7 +212,12 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(support::login(&app(&normal), &password).await.status(), 200);
+        assert_eq!(
+            support::login_on_real_clock(&app(&normal), &password)
+                .await
+                .status(),
+            200
+        );
         saturated.close().await;
         normal.close().await;
     }
