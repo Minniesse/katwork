@@ -29,31 +29,22 @@
     // cell. Where the table fits, every column stays `auto`. Where it does not, a column with a
     // figure gets that figure's width (plus the insets), the others share the rest, and a table
     // whose figures alone are wider than the page runs past the margin and is refused.
-    let figs(s) = {
-      let runs = ()
-      let run = ""
-      for ch in s.clusters() + (" ",) {
-        if "0123456789,.+%-".contains(ch) { run += ch } else {
-          if run != "" and "0123456789".clusters().any(d => run.contains(d)) { runs.push(run) }
-          run = ""
-        }
-      }
-      runs
-    }
+    // The figures of each cell come from the data (`figures`, one `(text, cited)` pair per
+    // figure), read by the same rule that softens long runs and that is held to the scanner's
+    // `uncited_claims` by a test: one definition of a figure's characters, not a copy here.
     let plain(c) = c.map(x => if type(x) == str { x } else { x.claim.text }).join("")
     let figure_width(c) = {
       let w = 0pt
-      for x in c {
-        let t = if type(x) == str { x } else { x.claim.text }
-        let mark = if type(x) != str and x.claim.cite.len() > 0 { measure(super[\[00\]]).width } else { 0pt }
-        for f in figs(t) { w = calc.max(w, measure(f).width + mark) }
+      for (f, cited) in c {
+        let mark = if cited { measure(super[\[00\]]).width } else { 0pt }
+        w = calc.max(w, measure(f).width + mark)
       }
       w
     }
     let n = b.rows.at(0).len()
     text(size: b.size * 1pt, layout(size => {
       let natural = range(n).map(j => calc.max(0pt, ..b.rows.map(r => measure(plain(r.at(j))).width)))
-      let fixed = range(n).map(j => calc.max(0pt, ..b.rows.map(r => figure_width(r.at(j)))))
+      let fixed = range(n).map(j => calc.max(0pt, ..b.figures.map(r => figure_width(r.at(j)))))
       let fits = natural.sum() + n * 4pt <= size.width
       let columns = range(n).map(j => if fits or fixed.at(j) == 0pt { auto } else { fixed.at(j) + 4pt })
       table(columns: columns, inset: 2pt,

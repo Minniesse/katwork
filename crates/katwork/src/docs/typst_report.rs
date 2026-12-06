@@ -88,8 +88,11 @@ pub fn page_estimate(content: &DocContent) -> usize {
 }
 
 /// Refuses content the bundled fonts cannot show: the first character no font has a glyph for
-/// is the error, `unsupported_character U+XXXX`, never the text itself. Run by the tool after
-/// `check_doc`.
+/// is the error, `unsupported_character U+XXXX`, never the text itself. A Thai mark with no
+/// consonant under it (`stray_thai_mark U+XXXX`, by the rule `check_page` applies to the text
+/// layer) is refused too: it makes the page's text layer suspect, and a claim after it on a
+/// block Typst writes with `/ActualText` then cannot be read back, which failed as `Internal`.
+/// Run by the tool after `check_doc`.
 pub fn check_pdf_content(content: &DocContent) -> Result<(), String> {
     let texts = content.title.iter().map(String::as_str).chain(
         content.blocks.iter().flat_map(block_runs).flat_map(|run| {
@@ -107,6 +110,25 @@ pub fn check_pdf_content(content: &DocContent) -> Result<(), String> {
             .find(|&c| c == '\u{00AD}' || !typst_world::covers(c))
         {
             return Err(format!("unsupported_character U+{:04X}", c as u32));
+        }
+    }
+    // The text layer's rule reads a line, so a mark is checked against the whole of its run (a
+    // paragraph, a list item or a cell), whose inlines the reader joins.
+    let runs = content
+        .title
+        .iter()
+        .cloned()
+        .chain(content.blocks.iter().flat_map(block_runs).map(|run| {
+            run.iter()
+                .map(|inline| match inline {
+                    Inline::Text(text) => text.as_str(),
+                    Inline::Claim(c) => c.claim.text.as_str(),
+                })
+                .collect::<String>()
+        }));
+    for run in runs {
+        if let Some(c) = crate::docs::pdf_layer::first_stray_mark(&run) {
+            return Err(format!("stray_thai_mark U+{:04X}", c as u32));
         }
     }
     Ok(())
@@ -129,12 +151,64 @@ fn soften(text: &str, fit: usize) -> String {
     soften_runs(text, fit, false)
 }
 
-/// Whether `run` is a figure: digits with the signs, separators and percent sign of a number.
+/// Whether `c` may be part of a figure: the characters `uncited_claims` reads as one, and the
+/// set the template reserves a column's width for (`figure_runs`). A numeral of any script
+/// (Thai digits, superscripts, fractions), the ASCII signs and separators, a combining mark, a
+/// private-use code point, the spaces that group digits, and any other non-ASCII punctuation or
+/// symbol: U+2212 and the other minus signs, curly quotes, the middle dot, Arabic separators and
+/// U+FFFD. Wider than the scanner's own rule on purpose (it takes dashes and arrows too): a
+/// column reserved for too much only costs width. A test holds it to the scanner.
+pub(crate) fn is_figure_char(c: char) -> bool {
+    use unicode_properties::{GeneralCategory as G, UnicodeGeneralCategory};
+    if c.is_ascii() {
+        return c.is_ascii_digit() || ",.+%$'`-".contains(c);
+    }
+    c.is_numeric()
+        || matches!(c, '\u{2007}'..='\u{200A}' | '\u{202F}')
+        || matches!(
+            c.general_category(),
+            G::NonspacingMark
+                | G::SpacingMark
+                | G::EnclosingMark
+                | G::PrivateUse
+                | G::ConnectorPunctuation
+                | G::DashPunctuation
+                | G::OpenPunctuation
+                | G::ClosePunctuation
+                | G::InitialPunctuation
+                | G::FinalPunctuation
+                | G::OtherPunctuation
+                | G::MathSymbol
+                | G::CurrencySymbol
+                | G::ModifierSymbol
+                | G::OtherSymbol
+        )
+}
+
+/// Whether `run` (grapheme clusters) is a figure: figure characters only, with a numeral.
 fn is_figure(run: &[&str]) -> bool {
-    run.iter().any(|c| c.chars().all(|c| c.is_ascii_digit()))
-        && run
-            .iter()
-            .all(|c| c.chars().all(|c| c.is_ascii_digit() || ",.-+%".contains(c)))
+    run.iter().any(|c| c.chars().any(|c| c.is_numeric()))
+        && run.iter().all(|c| c.chars().all(is_figure_char))
+}
+
+/// The figures of `text`, as the template draws them: each maximal run of figure characters
+/// that holds a numeral. The template gives a figure's column that width, so a figure is never
+/// split (the column is as wide as it) or drawn over the next cell.
+fn figure_runs(text: &str) -> Vec<String> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut runs = Vec::new();
+    let mut run: Vec<&str> = Vec::new();
+    for cluster in text.graphemes(true).chain(std::iter::once(" ")) {
+        if cluster.chars().all(is_figure_char) {
+            run.push(cluster);
+        } else {
+            if is_figure(&run) {
+                runs.push(run.concat());
+            }
+            run.clear();
+        }
+    }
+    runs
 }
 
 /// `soften`, but with `keep_figures` a figure is never given a break, however long: a table
@@ -144,6 +218,27 @@ fn soften_runs(text: &str, fit: usize, keep_figures: bool) -> String {
     use unicode_segmentation::UnicodeSegmentation;
     let mut out = String::with_capacity(text.len());
     let mut run: Vec<&str> = Vec::new();
+    // A zero-width character inside a figure is a place Typst may break it, and the scanner reads
+    // the figure through it (`1<ZWSP>234`): in a cell it is dropped, which `match_key` ignores.
+    let joined;
+    let text = if keep_figures {
+        let chars: Vec<char> = text.chars().collect();
+        let figure = |at: Option<&char>| at.copied().is_some_and(is_figure_char);
+        joined = chars
+            .iter()
+            .enumerate()
+            .filter(|&(i, c)| {
+                !(matches!(c, '\u{200B}'..='\u{200D}')
+                    && i > 0
+                    && figure(chars.get(i - 1))
+                    && figure(chars.get(i + 1)))
+            })
+            .map(|(_, c)| *c)
+            .collect::<String>();
+        joined.as_str()
+    } else {
+        text
+    };
     let flush = |run: &mut Vec<&str>, out: &mut String| {
         let join = if run.len() > fit && !(keep_figures && is_figure(run)) {
             "\u{200B}"
@@ -238,6 +333,23 @@ fn inlines_value(inlines: &[Inline], fit: usize, keep_figures: bool) -> Value {
         .collect()
 }
 
+/// The figures of a table cell as the template draws them (after `soften_runs`), each with
+/// whether it is cited: a cited one is followed by a footnote mark.
+fn cell_figures(inlines: &[Inline], fit: usize) -> Value {
+    inlines
+        .iter()
+        .flat_map(|inline| {
+            let (text, cited) = match inline {
+                Inline::Text(text) => (text, false),
+                Inline::Claim(c) => (&c.claim.text, !c.claim.cite.is_empty()),
+            };
+            figure_runs(&soften_runs(text, fit, true))
+                .into_iter()
+                .map(move |run| json!([run, cited]))
+        })
+        .collect()
+}
+
 fn claims_in(inlines: &[Inline]) -> usize {
     inlines
         .iter()
@@ -299,24 +411,32 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
                 for first in (0..width).step_by(per_group) {
                     let last = (first + per_group).min(width);
                     let mut shown = Vec::with_capacity(grid.len());
+                    let mut figures = Vec::with_capacity(grid.len());
                     for (r, row) in grid.iter().enumerate() {
                         let mut cells = Vec::with_capacity(last - first);
+                        let mut cell_figs = Vec::with_capacity(last - first);
                         for c in first..last {
                             match row.get(c).zip(starts[r].get(c)) {
                                 Some((cell, &at)) => {
                                     cells.push(inlines_value(cell, fit, true));
+                                    cell_figs.push(cell_figures(cell, fit));
                                     order.extend(at..at + claims_in(cell));
                                 }
-                                None => cells.push(json!([])),
+                                None => {
+                                    cells.push(json!([]));
+                                    cell_figs.push(json!([]));
+                                }
                             }
                         }
                         shown.push(Value::Array(cells));
+                        figures.push(Value::Array(cell_figs));
                     }
                     blocks.push(json!({
                         "type": "table",
                         "size": size,
                         "head": !header.is_empty(),
                         "rows": shown,
+                        "figures": figures,
                     }));
                 }
                 continue;

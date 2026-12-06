@@ -31,18 +31,23 @@ fn is_private(c: char) -> bool {
     matches!(c, '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{FFFFD}' | '\u{100000}'..='\u{10FFFD}')
 }
 
-/// A Thai mark whose base, skipping other marks and SARA AM, is not a Thai consonant, or that
-/// starts its line.
-fn stray_mark(line: &str) -> bool {
+/// The first Thai mark whose base, skipping other marks and SARA AM, is not a Thai consonant, or
+/// that starts its line.
+pub(crate) fn first_stray_mark(line: &str) -> Option<char> {
     let chars: Vec<char> = line.chars().collect();
-    chars.iter().enumerate().any(|(at, c)| {
-        is_thai_mark(*c)
+    chars.iter().enumerate().find_map(|(at, c)| {
+        (is_thai_mark(*c)
             && !chars[..at]
                 .iter()
                 .rev()
                 .find(|before| !is_thai_mark(**before) && **before != '\u{0E33}')
-                .is_some_and(|base| is_thai_consonant(*base))
+                .is_some_and(|base| is_thai_consonant(*base)))
+        .then_some(*c)
     })
+}
+
+fn stray_mark(line: &str) -> bool {
+    first_stray_mark(line).is_some()
 }
 
 /// `Absent` when nothing visible is on the page but an image is; else `Suspect("fffd")` when
