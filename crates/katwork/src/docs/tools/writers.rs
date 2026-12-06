@@ -9,8 +9,8 @@ use sqlx::Connection;
 use uuid::Uuid;
 
 use super::{
-    CommitReceipt, CommitRequest, commit_document, from_write, source_ids, sources_in_space_on,
-    stored_receipt_on,
+    CommitReceipt, CommitRequest, commit_document, from_write, scan_uncited, source_ids,
+    sources_in_space_on, stored_receipt_on,
 };
 use crate::{
     agent::{StopReason, Tool, ToolCtx, ToolDeps, ToolError, ToolOutput, guards},
@@ -111,6 +111,7 @@ async fn write(
         Err(receipt) => return Ok(ToolOutput::Text(receipt.line())),
     };
     let content = Arc::new(content);
+    let uncited = scan_uncited(ctx, deps, &content).await?;
     let (job_content, job_citations) = (content.clone(), citations.clone());
     let rendered = deps
         .docs
@@ -132,6 +133,7 @@ async fn write(
             rendered,
             citations,
             content: Arc::unwrap_or_clone(content),
+            uncited,
         },
     )
     .await?;
