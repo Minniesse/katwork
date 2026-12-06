@@ -60,3 +60,32 @@ pub async fn scan_uncited(
         Err(ScanStop::Doc(error)) => Err(from_doc(error)),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::docs::content::{ContentBlock, DocContent, Inline, uncited_claims};
+
+    /// A `Scanned` of three figures, as no `scan_uncited` under a cap of two would build it.
+    fn three_figures() -> Scanned {
+        let content = WrittenContent::Doc(DocContent {
+            title: None,
+            blocks: vec![ContentBlock::Paragraph {
+                text: vec![Inline::Text("1 2 3".into())],
+            }],
+        });
+        let uncited = uncited_claims(&content).unwrap();
+        assert_eq!(uncited.len(), 3);
+        Scanned::unchecked(Arc::new(content), uncited)
+    }
+
+    #[test]
+    fn the_commit_recheck_refuses_a_scan_over_the_cap() {
+        let scanned = three_figures();
+        assert!(scanned.check_cap(3).is_ok());
+        assert!(matches!(
+            scanned.check_cap(2),
+            Err(ToolError::InvalidArgs(detail)) if detail == "too_many_claims"
+        ));
+    }
+}
