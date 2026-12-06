@@ -396,10 +396,11 @@ pub fn render_pdf_report(
     };
     // Warnings are dropped: they can quote content.
     let document = compiled.output.map_err(|_| DocError::Internal)?;
-    deadline::check()?;
+    // The refusal comes first: a report over the limit is `file_too_complex` on a slow host too.
     if document.pages().len() > limits.max_output_pages as usize {
         return Err(DocError::TooComplex("pages"));
     }
+    deadline::check()?;
     let options = PdfOptions {
         timestamp: now_utc(),
         standards: PdfStandards::new(&[PdfStandard::A_2b]).map_err(|_| DocError::Internal)?,
