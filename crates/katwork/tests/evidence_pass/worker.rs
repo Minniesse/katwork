@@ -76,6 +76,16 @@ pub enum Step {
     /// A `check_artifact` call on the file the last write returned.
     Check,
     Answer,
+    /// Tells the test the model is asked for its final answer, and gives it only once the test
+    /// lets it.
+    HoldThenAnswer(Arc<Hold>),
+}
+
+/// A pause before the final answer: `reached` is notified when the model is asked, and the
+/// answer waits for `release`.
+pub struct Hold {
+    pub reached: tokio::sync::Notify,
+    pub release: tokio::sync::Notify,
 }
 
 /// A provider whose writes may need the file id of the previous write's receipt.
@@ -127,6 +137,10 @@ impl ModelProvider for Driven {
                 .and_then(|v| v["file_id"].as_str().map(str::to_owned)),
             _ => None,
         });
+        if let Step::HoldThenAnswer(hold) = step {
+            hold.reached.notify_one();
+            hold.release.notified().await;
+        }
         let turn = match step {
             Step::Write(args) => turn("", vec![write_call(&format!("call-{k}"), args(last_file))]),
             Step::Check => turn(
@@ -137,7 +151,7 @@ impl ModelProvider for Driven {
                     args_json: json!({"file_id": last_file}).to_string(),
                 }],
             ),
-            Step::Answer => turn("Done", vec![]),
+            Step::Answer | Step::HoldThenAnswer(_) => turn("Done", vec![]),
         };
         let FakeTurn::Chunks(chunks) = turn else {
             unreachable!("turns here are chunks")
@@ -199,6 +213,16 @@ impl Seed {
         extract: ExtractFn,
         provider: Arc<dyn ModelProvider>,
     ) -> (String, Arc<katwork::runtime::Core>) {
+        self.run_alongside(extract, provider, async {}).await
+    }
+
+    /// `run`, with `beside` driven concurrently until the job has an outcome.
+    pub async fn run_alongside(
+        &self,
+        extract: ExtractFn,
+        provider: Arc<dyn ModelProvider>,
+        beside: impl std::future::Future<Output = ()>,
+    ) -> (String, Arc<katwork::runtime::Core>) {
         let core = Arc::new(
             katwork::runtime::Core::new(self.env.pool.clone(), self.env.core.config.clone())
                 .with_blob_store(self.env.core.blobs.clone())
@@ -208,23 +232,26 @@ impl Seed {
         );
         let mut workers = worker::spawn_pool(core.clone(), 1, TTL);
         let deadline = std::time::Instant::now() + Duration::from_secs(120);
-        let status = loop {
-            let status: Option<String> =
-                sqlx::query_scalar("SELECT status FROM jobs WHERE id = $1")
-                    .bind(self.env.f.job)
-                    .fetch_one(&self.env.pool)
-                    .await
-                    .unwrap();
-            if let Some(s) = status.filter(|s| !matches!(s.as_str(), "queued" | "running")) {
-                break s;
+        let finished = async {
+            loop {
+                let status: Option<String> =
+                    sqlx::query_scalar("SELECT status FROM jobs WHERE id = $1")
+                        .bind(self.env.f.job)
+                        .fetch_one(&self.env.pool)
+                        .await
+                        .unwrap();
+                if let Some(s) = status.filter(|s| !matches!(s.as_str(), "queued" | "running")) {
+                    return s;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the job never finished"
+                );
+                // Each pass awaits a query; a yield keeps the loop fair without a clock-sized pause.
+                tokio::task::yield_now().await;
             }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the job never finished"
-            );
-            // Each pass awaits a query; a yield keeps the loop fair without a clock-sized pause.
-            tokio::task::yield_now().await;
         };
+        let (status, ()) = tokio::join!(finished, beside);
         core.shutdown.cancel();
         while workers.join_next().await.is_some() {}
         (status, core)
@@ -318,6 +345,84 @@ async fn job_with_an_artifact_ends_ready_with_an_evidence_event(pool: PgPool) {
             "{seq} {kat_state} {finished}"
         );
     }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_deadline_spent_after_the_final_answer_still_ends_ready_with_unavailable_reports(
+    pool: PgPool,
+) {
+    let s = seed(pool).await;
+    let cite = s.cite;
+    // The job has 25 s left when the worker claims it: far more than two writes need.
+    sqlx::query(
+        "UPDATE jobs SET created_at = clock_timestamp() - interval '575 seconds' WHERE id = $1",
+    )
+    .bind(s.env.f.job)
+    .execute(&s.env.pool)
+    .await
+    .unwrap();
+    let hold = Arc::new(Hold {
+        reached: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+    });
+    let steps = vec![
+        Step::Write(Box::new(move |_| {
+            doc("a.docx", vec![claim(THAI, "number", &[cite])])
+        })),
+        Step::Write(Box::new(|_| {
+            doc("b.docx", vec![json!("งบประมาณ 3,450 บาท")])
+        })),
+        Step::HoldThenAnswer(hold.clone()),
+    ];
+    // Both outputs are written and the model is about to answer. The test takes the outputs'
+    // table, gives the answer, and lets go only after the job's own deadline has passed (a lower
+    // bound only: a slower host just waits longer), so the pass starts with nothing left.
+    let beside = async {
+        hold.reached.notified().await;
+        let (mut holder, _) = lock_table(&s.env, "artifact_versions").await;
+        hold.release.notify_one();
+        loop {
+            let spent: bool = sqlx::query_scalar(
+                "SELECT clock_timestamp() > created_at + interval '600 seconds' FROM jobs WHERE id = $1",
+            )
+            .bind(s.env.f.job)
+            .fetch_one(&s.env.pool)
+            .await
+            .unwrap();
+            if spent {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        sqlx::query("ROLLBACK").execute(&mut holder).await.unwrap();
+    };
+    let (status, _) = s
+        .run_alongside(fake_over_real(&[&s.src]), Driven::new(steps), beside)
+        .await;
+    assert_eq!(status, "ready");
+    let outcomes: Vec<(String, bool)> =
+        sqlx::query_as("SELECT outcome, report IS NULL FROM evidence_reports ORDER BY outcome")
+            .fetch_all(&s.env.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        outcomes,
+        [
+            ("unavailable".to_string(), true),
+            ("unavailable".to_string(), true)
+        ]
+    );
+    let events = s.events("katwork.evidence").await;
+    assert_eq!(events.len(), 2, "{events:?}");
+    for (_, e) in &events {
+        assert_eq!(e["value"]["outcome"], "unavailable");
+    }
+    let mut names: Vec<&str> = events
+        .iter()
+        .map(|(_, e)| e["value"]["name"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["a.docx", "b.docx"]);
 }
 
 #[sqlx::test(migrations = "./migrations")]

@@ -415,7 +415,7 @@ async fn parser_refusal_or_oversize_source_is_unavailable(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn pass_deadline_makes_the_report_unavailable(pool: PgPool) {
+async fn reader_timeout_is_unavailable(pool: PgPool) {
     let env = Env::new(pool).await;
     let (src, version) = simple(&env).await;
     // The read's deadline passes after its first check, by count, not by a clock: a loaded host
@@ -450,6 +450,23 @@ async fn pass_deadline_makes_the_report_unavailable(pool: PgPool) {
     let ex = fake(&[&src]);
     pass::verify_version(&env.env(&ex), version).await.unwrap();
     assert_eq!(env.rows("evidence_reports").await, 2);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_pass_deadline_that_has_passed_is_unavailable_and_stores_nothing(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (src, version) = simple(&env).await;
+    let ex = fake(&[&src]);
+    // The deadline is the clock's own now: it has passed before the pass starts, on any host.
+    let late = pass::PassEnv {
+        deadline: Some(tokio::time::Instant::now()),
+        ..env.env(&ex)
+    };
+    let error = pass::verify_version(&late, version).await.unwrap_err();
+    assert_eq!(error.code(), "verification_unavailable");
+    assert_eq!(env.rows("evidence_reports").await, 0);
+    pass::verify_version(&env.env(&ex), version).await.unwrap();
+    assert_eq!(env.rows("evidence_reports").await, 1);
 }
 
 fn gate() -> pass::test_hooks::Gate {

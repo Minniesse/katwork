@@ -309,25 +309,6 @@ async fn source_moved_after_the_load_is_never_opened(pool: PgPool) {
     assert!(seen.lock().unwrap().is_empty(), "the moved source was read");
 }
 
-/// Holds an exclusive lock on `table` in a transaction of its own.
-async fn lock_table(env: &Env, table: &str) -> (sqlx::PgConnection, i32) {
-    let mut conn = sqlx::PgConnection::connect_with(&env.pool.connect_options())
-        .await
-        .unwrap();
-    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-        .fetch_one(&mut conn)
-        .await
-        .unwrap();
-    sqlx::query("BEGIN").execute(&mut conn).await.unwrap();
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"
-    )))
-    .execute(&mut conn)
-    .await
-    .unwrap();
-    (conn, pid)
-}
-
 #[sqlx::test(migrations = "./migrations")]
 async fn both_report_paths_recheck_authority_just_before_commit(pool: PgPool) {
     let env = Env::new(pool).await;
@@ -603,4 +584,28 @@ async fn many_refs_to_one_large_block_stay_bounded(pool: PgPool) {
     };
     let error = pass::verify_version(&tight, version).await.unwrap_err();
     assert_eq!(error.code(), "verification_unavailable");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn claim_text_is_charged_against_the_byte_bound(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (src, cite) = env.cited(THAI).await;
+    // One ref, so the frozen JSON stays far under the bound; the claim's own text does not.
+    let text = THAI.repeat(20);
+    assert!(text.len() > 1024, "{}", text.len());
+    let version = env
+        .write_docx_claims("out", json!([claim(&text, "number", &[cite])]))
+        .await;
+    let (ex, seen) = recording(fake(&[&src]));
+    let tight = pass::PassEnv {
+        bound_bytes: 1024,
+        ..env.env(&ex)
+    };
+    let error = pass::verify_version(&tight, version).await.unwrap_err();
+    assert_eq!(error.code(), "verification_unavailable");
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "a source was opened before the claim text was charged"
+    );
+    pass::verify_version(&env.env(&ex), version).await.unwrap();
 }

@@ -583,3 +583,22 @@ pub fn new_claim(ordinal: u32, text: &str, cite: &[CitationId]) -> NewClaim {
         cite: cite.to_vec(),
     }
 }
+
+/// Holds an exclusive lock on `table` in a transaction of its own.
+pub async fn lock_table(env: &Env, table: &str) -> (sqlx::PgConnection, i32) {
+    let mut conn = sqlx::PgConnection::connect_with(&env.pool.connect_options())
+        .await
+        .unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    sqlx::query("BEGIN").execute(&mut conn).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"
+    )))
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    (conn, pid)
+}
