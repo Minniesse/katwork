@@ -2,9 +2,8 @@
     clippy::disallowed_methods,
     reason = "Test fixtures drain SQL; cancellation probes deliberately drop futures"
 )]
-#[path = "support/auth_clock.rs"]
-mod auth_clock;
 mod support;
+use support::auth_clock;
 
 use axum::{body::Body, http::Request};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};

@@ -2,12 +2,11 @@
     clippy::disallowed_methods,
     reason = "Test fixtures drain SQL; cancellation probes deliberately drop futures"
 )]
-#[path = "support/auth_clock.rs"]
-mod auth_clock;
 #[path = "../../katwork/tests/support/cancel.rs"]
 mod cancel;
 #[allow(dead_code, reason = "Shared HTTP fixture helpers")]
 mod support;
+use support::auth_clock;
 
 use std::{future::Future, sync::Arc, time::Duration};
 

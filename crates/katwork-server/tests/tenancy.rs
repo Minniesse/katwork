@@ -10,7 +10,6 @@ use std::{
 };
 
 use axum::{body::Body, http::Request};
-use katwork::auth;
 use serde_json::json;
 use sqlx::PgPool;
 use support::*;
@@ -259,8 +258,8 @@ async fn create_space_without_policy_is_422(pool: PgPool) {
 async fn seed_demo_space_allows_external(pool: PgPool) {
     let mut config = config(None);
     config.demo = true;
-    auth::seed_demo(&pool, &config, false).await.unwrap();
-    auth::seed_demo(&pool, &config, false).await.unwrap();
+    support::seed_demo(&pool, &config).await.unwrap();
+    support::seed_demo(&pool, &config).await.unwrap();
     let spaces: Vec<(String, String, bool)> = sqlx::query_as("SELECT w.name, s.name, s.allow_external FROM spaces s JOIN workspaces w ON w.id = s.workspace_id JOIN memberships m ON m.workspace_id = s.workspace_id JOIN users u ON u.id = m.user_id WHERE u.email = 'demo@katwork.local' ORDER BY w.name = 'Demo' DESC")
         .fetch_all(&pool).await.unwrap();
     assert_eq!(

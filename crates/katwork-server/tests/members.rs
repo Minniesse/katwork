@@ -2,11 +2,10 @@
     clippy::disallowed_methods,
     reason = "Test fixtures drain SQL; cancellation probes deliberately drop futures"
 )]
-#[path = "support/auth_clock.rs"]
-mod auth_clock;
 #[allow(dead_code)]
 #[path = "support/mod.rs"]
 mod support;
+use support::auth_clock;
 
 use std::{
     io::Write,

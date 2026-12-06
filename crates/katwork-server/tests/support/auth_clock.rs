@@ -1,22 +1,36 @@
 //! Auth behavior tests wait for I/O and Argon2 capacity without consuming request time.
 
-use std::{sync::mpsc, time::Duration};
+use std::{cell::Cell, sync::mpsc, time::Duration};
+
+thread_local! {
+    /// A test runs on one thread, so this tells a nested call (a helper inside a test that already
+    /// paused) not to pause a second time, which Tokio refuses.
+    static PAUSED: Cell<bool> = const { Cell::new(false) };
+}
 
 /// Real-time hang guard. A paused clock fires no timeout until this elapses, so it must sit far
 /// above the slowest legitimate test on a loaded runner (a 3x slower binary took 170 s).
 const HANG_GUARD: Duration = Duration::from_secs(600);
 
 pub struct PausedIoClock {
-    _hold: mpsc::Sender<()>,
+    /// `None` for a nested call: the outer guard owns the pause.
+    _hold: Option<mpsc::Sender<()>>,
 }
 
 impl Drop for PausedIoClock {
     fn drop(&mut self) {
-        tokio::time::resume();
+        if self._hold.is_some() {
+            PAUSED.set(false);
+            tokio::time::resume();
+        }
     }
 }
 
 pub fn pause_during_io() -> PausedIoClock {
+    if PAUSED.get() {
+        return PausedIoClock { _hold: None };
+    }
+    PAUSED.set(true);
     let (hold, wait) = mpsc::channel();
     tokio::time::pause();
     // Tokio inhibits auto-advance while blocking work runs. The real-time limit lets
@@ -29,5 +43,5 @@ pub fn pause_during_io() -> PausedIoClock {
             );
         }
     }));
-    PausedIoClock { _hold: hold }
+    PausedIoClock { _hold: Some(hold) }
 }

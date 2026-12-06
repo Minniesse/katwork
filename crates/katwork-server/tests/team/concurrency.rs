@@ -202,14 +202,20 @@ async fn concurrent_seed_demo_creates_exactly_one_roster(pool: PgPool) {
         .execute(&mut *lock)
         .await
         .unwrap();
-    let (a, b, ()) = tokio::join!(
-        auth::seed_demo(&pool, &config, false),
-        auth::seed_demo(&pool, &config, false),
-        async {
-            wait_for_blocked_writers(&pool, 2).await;
-            lock.rollback().await.unwrap();
-        }
-    );
+    let seeds = async {
+        tokio::join!(
+            auth::seed_demo(&pool, &config, false),
+            auth::seed_demo(&pool, &config, false)
+        )
+    };
+    tokio::pin!(seeds);
+    // Both seeds must reach the held lock; one that finishes first never waited for it.
+    tokio::select! {
+        _ = &mut seeds => panic!("seeds finished without serializing"),
+        () = wait_for_blocked_writers(&pool, 2) => {}
+    }
+    lock.rollback().await.unwrap();
+    let (a, b) = seeds.await;
     assert_eq!(
         [a.unwrap(), b.unwrap()]
             .iter()

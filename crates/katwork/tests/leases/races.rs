@@ -473,6 +473,17 @@ async fn heartbeat_across_expiry(pool: &PgPool, window: u32) -> bool {
     };
     if !reached {
         policy_gate.rollback().await.unwrap();
+        let expired: bool = sqlx::query_scalar(
+            "SELECT expires_at <= clock_timestamp() FROM task_leases WHERE task_id=$1",
+        )
+        .bind(task)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert!(
+            expired,
+            "heartbeat lost a live lease before its policy read"
+        );
         return false;
     }
     timeout(
