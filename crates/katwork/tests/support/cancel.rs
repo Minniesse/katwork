@@ -1,4 +1,6 @@
-//! Real PostgreSQL barriers; deadlines bound hangs without changing the I/O clock.
+//! Real PostgreSQL barriers. Deadlines only bound hangs, so they sit far above a loaded runner's
+//! slow path. Each polling loop also checks the real clock: a test that pauses the Tokio clock
+//! (`auth_clock`) never fires a Tokio timeout, and would otherwise spin until the CI job limit.
 #![allow(
     clippy::disallowed_methods,
     reason = "Test fixtures drain SQL; cancellation probes deliberately drop futures"
@@ -9,7 +11,12 @@ use std::{future::Future, time::Duration};
 
 use sqlx::{Connection, PgConnection, PgPool};
 
-pub const DEADLINE: Duration = Duration::from_secs(10);
+pub const DEADLINE: Duration = Duration::from_secs(120);
+
+/// Panics with `what` once `DEADLINE` of real time has passed since `start`.
+fn check_real_deadline(start: std::time::Instant, what: &str) {
+    assert!(start.elapsed() < DEADLINE, "{what}");
+}
 
 pub async fn backend_pid(pool: &PgPool) -> i32 {
     tokio::time::timeout(
@@ -22,8 +29,10 @@ pub async fn backend_pid(pool: &PgPool) -> i32 {
 }
 
 pub async fn wait_for_lock(pool: &PgPool, pid: i32) {
+    let start = std::time::Instant::now();
     tokio::time::timeout(DEADLINE, async {
         loop {
+            check_real_deadline(start, "victim never reached its database lock");
             let waiting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1 AND state='active' AND wait_event_type='Lock')")
                 .bind(pid).fetch_one(pool).await.unwrap();
             if waiting { return; }
@@ -34,8 +43,10 @@ pub async fn wait_for_lock(pool: &PgPool, pid: i32) {
 
 /// Accept a closed backend or one idle outside a transaction, never an active/leaked transaction.
 pub async fn assert_backend_idle(pool: &PgPool, pid: i32) {
+    let start = std::time::Instant::now();
     tokio::time::timeout(DEADLINE, async {
         loop {
+            check_real_deadline(start, "backend remained active or idle in transaction");
             let state: Option<String> =
                 sqlx::query_scalar("SELECT state FROM pg_stat_activity WHERE pid=$1")
                     .bind(pid)
@@ -53,8 +64,10 @@ pub async fn assert_backend_idle(pool: &PgPool, pid: i32) {
 }
 
 pub async fn assert_backend_gone(pool: &PgPool, pid: i32) {
+    let start = std::time::Instant::now();
     tokio::time::timeout(DEADLINE, async {
         loop {
+            check_real_deadline(start, "disconnected backend did not exit");
             let exists: bool =
                 sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1)")
                     .bind(pid)

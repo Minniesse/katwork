@@ -1,3 +1,6 @@
+#[path = "auth_clock.rs"]
+#[allow(dead_code, reason = "Only some test binaries wait on Argon2 slots")]
+pub mod auth_clock;
 pub mod cancel_sql;
 pub mod locks;
 
@@ -44,6 +47,10 @@ pub fn config(public_url: Option<&str>) -> Config {
         "DATABASE_URL" => Some("postgres://localhost/katwork".into()),
         "KATWORK_SECRET" => Some(Uuid::now_v7().to_string()),
         "KATWORK_PUBLIC_URL" => public_url.map(str::to_owned),
+        // Setup waits for locks held by the test itself (a barrier it releases once its writers
+        // block), so the default of 5 s would turn a loaded runner into 503. A test of the busy
+        // path sets its own short timeout on the config it gets from here.
+        "KATWORK_LOCK_TIMEOUT_MS" => Some("120000".into()),
         _ => None,
     })
     .unwrap()
@@ -128,7 +135,19 @@ pub async fn assert_code(response: Response, status: u16, code: &str) {
     assert_eq!(body(response).await, json!({"code": code}));
 }
 
+/// Login waits for an Argon2 slot shared by every test thread (5 s in production code). The clock
+/// is paused for the call so a loaded runner cannot turn that wait into `auth_busy`.
 pub async fn login(app: &Router, password: &str) -> Response {
+    let _clock = auth_clock::pause_during_io();
+    login_on_real_clock(app, password).await
+}
+
+/// Login without the paused clock, for a test whose subject is a timer (a pool acquire timeout).
+#[allow(
+    dead_code,
+    reason = "Only some test binaries test a timer through login"
+)]
+pub async fn login_on_real_clock(app: &Router, password: &str) -> Response {
     request(
         app,
         "POST",
@@ -147,4 +166,14 @@ pub fn cookie(response: &Response) -> String {
         .next()
         .unwrap()
         .to_owned()
+}
+
+/// `auth::seed_demo` hashes behind the same shared Argon2 slots, so it runs with the clock paused.
+#[allow(dead_code, reason = "Only some test binaries seed the demo data")]
+pub async fn seed_demo(
+    pool: &PgPool,
+    config: &Config,
+) -> Result<Option<String>, katwork::error::KatError> {
+    let _clock = auth_clock::pause_during_io();
+    katwork::auth::seed_demo(pool, config, false).await
 }

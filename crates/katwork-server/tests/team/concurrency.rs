@@ -18,15 +18,26 @@ pub(super) async fn lock_workspace(
     tx
 }
 
+/// Waits until `expected` backends of this database wait on a lock. It polls without a Tokio
+/// timer, so it also works under a paused clock, and bounds the wait on the real clock.
 pub(super) async fn wait_for_blocked_writers(pool: &PgPool, expected: i64) {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let blocked: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'")
-                .fetch_one(pool).await.unwrap();
-            if blocked >= expected { break; }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+    let start = std::time::Instant::now();
+    loop {
+        let blocked: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'")
+            .fetch_one(pool).await.unwrap();
+        if blocked >= expected {
+            break;
         }
-    }).await.expect("writers must overlap at database locks");
+        assert!(
+            start.elapsed() < Duration::from_secs(600),
+            "writers must overlap at database locks"
+        );
+        // A blocking sleep: no Tokio timer (a paused clock would never fire it), and no spinning,
+        // which on a loaded runner would take CPU from the hashing the writers wait for.
+        tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(10)))
+            .await
+            .unwrap();
+    }
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
@@ -132,7 +143,7 @@ async fn mixed_concurrent_writers_do_not_deadlock(pool: PgPool) {
     let member = format!("teams/{}/members/{}", id(&team["team"]), id(&kat));
     let path = format!("kats/{}", id(&kat));
     let lock = lock_workspace(&pool, f.workspace).await;
-    tokio::time::timeout(Duration::from_secs(20), async {
+    tokio::time::timeout(Duration::from_secs(600), async {
         tokio::join!(
             async {
                 for _ in 0..5 {
@@ -181,6 +192,9 @@ async fn mixed_concurrent_writers_do_not_deadlock(pool: PgPool) {
 
 #[sqlx::test(migrations = "../katwork/migrations")]
 async fn concurrent_seed_demo_creates_exactly_one_roster(pool: PgPool) {
+    // Both seeds hash with production parameters and wait for an Argon2 slot before they reach the
+    // lock; the paused clock keeps that wait from reading as `auth_busy`.
+    let _clock = auth_clock::pause_during_io();
     let mut config = config(None);
     config.demo = true;
     let mut lock = pool.begin().await.unwrap();
@@ -188,14 +202,20 @@ async fn concurrent_seed_demo_creates_exactly_one_roster(pool: PgPool) {
         .execute(&mut *lock)
         .await
         .unwrap();
-    let (a, b, ()) = tokio::join!(
-        auth::seed_demo(&pool, &config, false),
-        auth::seed_demo(&pool, &config, false),
-        async {
-            wait_for_blocked_writers(&pool, 2).await;
-            lock.rollback().await.unwrap();
-        }
-    );
+    let seeds = async {
+        tokio::join!(
+            auth::seed_demo(&pool, &config, false),
+            auth::seed_demo(&pool, &config, false)
+        )
+    };
+    tokio::pin!(seeds);
+    // Both seeds must reach the held lock; one that finishes first never waited for it.
+    tokio::select! {
+        _ = &mut seeds => panic!("seeds finished without serializing"),
+        () = wait_for_blocked_writers(&pool, 2) => {}
+    }
+    lock.rollback().await.unwrap();
+    let (a, b) = seeds.await;
     assert_eq!(
         [a.unwrap(), b.unwrap()]
             .iter()

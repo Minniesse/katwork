@@ -202,7 +202,7 @@ mod tests {
         katwork::db::guarded(&normal, async |_| {
             for _ in 0..11 {
                 support::assert_code(
-                    support::login(&unavailable, &password).await,
+                    support::login_on_real_clock(&unavailable, &password).await,
                     503,
                     "database_unavailable",
                 )
@@ -212,7 +212,12 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(support::login(&app(&normal), &password).await.status(), 200);
+        assert_eq!(
+            support::login_on_real_clock(&app(&normal), &password)
+                .await
+                .status(),
+            200
+        );
         saturated.close().await;
         normal.close().await;
     }
