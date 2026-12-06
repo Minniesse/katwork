@@ -67,11 +67,15 @@ struct Env {
 
 impl Env {
     async fn new(pool: PgPool) -> Env {
+        Env::with_limits(pool, DocLimits::default()).await
+    }
+
+    async fn with_limits(pool: PgPool, limits: DocLimits) -> Env {
         let f = Fixture::new(&pool).await;
         f.live_lease(&pool).await;
         let tenant = tenant(&pool, &f).await;
         let dir = TestDir::new();
-        let core = core(&pool, &dir, DocLimits::default());
+        let core = core(&pool, &dir, limits);
         Env {
             pool,
             f,
@@ -825,19 +829,30 @@ async fn xlsx_number_cells_outside_claims_are_uncited(pool: PgPool) {
         .await;
 }
 
-/// 99,000 figures, over the 60,000 cap, in 990 paragraphs: the cap guard works per block, and
-/// one 198,000-character paragraph costs 3.5 s of CPU in a debug build before it is counted.
-fn flood_blocks() -> Vec<Value> {
-    (0..990)
-        .map(|_| para(vec![json!("1 ".repeat(100))]))
+/// A document of `figures` figures in paragraphs of 34, for a test that lowers the claim cap:
+/// counting the production cap's 60,000 figures takes seconds of CPU in a debug build, more than
+/// the pool's 30 s timeout under the load job.
+fn flood_blocks(figures: usize) -> Vec<Value> {
+    (0..figures)
+        .step_by(34)
+        .map(|at| para(vec![json!("1 ".repeat(34.min(figures - at)))]))
         .collect()
 }
 
+const LOW_CAP: usize = 100;
+
+async fn env_with_low_cap(pool: PgPool) -> Env {
+    let limits = DocLimits {
+        max_claims: LOW_CAP,
+        ..DocLimits::default()
+    };
+    Env::with_limits(pool, limits).await
+}
+
 #[sqlx::test]
-async fn too_many_figures_are_refused(pool: PgPool) {
+async fn fifty_thousand_number_cells_stay_under_the_cap(pool: PgPool) {
     let env = Env::new(pool).await;
     let rows: Vec<Value> = (0..50_000).map(|_| json!([{"number": "1"}])).collect();
-    // 50,000 number cells stay under the cap.
     let receipt = call(
         &env.xlsx(),
         &env.ctx(),
@@ -847,16 +862,36 @@ async fn too_many_figures_are_refused(pool: PgPool) {
     .unwrap();
     assert_eq!(receipt["uncited"].as_array().unwrap().len(), 20);
     assert_eq!(env.claims().await, 50_000);
-    let result = call(&env.docx(), &env.ctx(), doc_args("flood", flood_blocks())).await;
+    env.keep_outputs("fifty_thousand_number_cells_stay_under_the_cap")
+        .await;
+}
+
+#[sqlx::test]
+async fn too_many_figures_are_refused(pool: PgPool) {
+    let env = env_with_low_cap(pool).await;
+    // The cap itself is allowed; one more is not.
+    call(
+        &env.docx(),
+        &env.ctx(),
+        doc_args("at-cap", flood_blocks(LOW_CAP)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(env.claims().await, LOW_CAP as i64);
+    let result = call(
+        &env.docx(),
+        &env.ctx(),
+        doc_args("flood", flood_blocks(LOW_CAP + 1)),
+    )
+    .await;
     assert_eq!(code(result), "invalid_args");
-    env.keep_outputs("too_many_figures_are_refused").await;
 }
 
 // The refusal comes before the render: a render that has already run out of time (a slow or
 // loaded host) must not turn it into `doc_timeout`.
 #[sqlx::test]
 async fn figure_cap_refuses_before_a_stalled_render(pool: PgPool) {
-    let env = Env::new(pool).await;
+    let env = env_with_low_cap(pool).await;
     let tool = WriteDocx::with_renderer(
         env.deps(),
         Arc::new(|content, sources| {
@@ -865,7 +900,12 @@ async fn figure_cap_refuses_before_a_stalled_render(pool: PgPool) {
             render_docx(content, sources)
         }),
     );
-    let result = call(&tool, &env.ctx(), doc_args("flood", flood_blocks())).await;
+    let result = call(
+        &tool,
+        &env.ctx(),
+        doc_args("flood", flood_blocks(LOW_CAP + 1)),
+    )
+    .await;
     assert_eq!(code(result), "invalid_args");
     assert_eq!(env.output_versions().await, 0);
 }

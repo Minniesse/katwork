@@ -85,3 +85,14 @@ impl Default for DocLimits {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::DocLimits;
+
+    /// The spec's cap on the claims, cited and uncited, one version may record.
+    #[test]
+    fn the_default_claim_cap_is_sixty_thousand() {
+        assert_eq!(DocLimits::default().max_claims, 60_000);
+    }
+}

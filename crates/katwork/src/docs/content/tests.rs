@@ -1078,7 +1078,7 @@ fn bounded_scan_equals_the_full_scan_when_it_fits() {
 
 #[test]
 fn bounded_scan_stops_after_the_block_that_passes_the_cap() {
-    let (per_block, budget) = (100, 60_000);
+    let (per_block, budget) = (100, crate::docs::DocLimits::default().max_claims);
     let content = flood(990, per_block);
     FIGURE_RUNS.set(0);
     assert!(matches!(
