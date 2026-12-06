@@ -825,6 +825,14 @@ async fn xlsx_number_cells_outside_claims_are_uncited(pool: PgPool) {
         .await;
 }
 
+/// 99,000 figures, over the 60,000 cap, in 990 paragraphs: the cap guard works per block, and
+/// one 198,000-character paragraph costs 3.5 s of CPU in a debug build before it is counted.
+fn flood_blocks() -> Vec<Value> {
+    (0..990)
+        .map(|_| para(vec![json!("1 ".repeat(100))]))
+        .collect()
+}
+
 #[sqlx::test]
 async fn too_many_figures_are_refused(pool: PgPool) {
     let env = Env::new(pool).await;
@@ -839,13 +847,7 @@ async fn too_many_figures_are_refused(pool: PgPool) {
     .unwrap();
     assert_eq!(receipt["uncited"].as_array().unwrap().len(), 20);
     assert_eq!(env.claims().await, 50_000);
-    let flood = "1 ".repeat(99_000);
-    let result = call(
-        &env.docx(),
-        &env.ctx(),
-        doc_args("flood", vec![para(vec![json!(flood)])]),
-    )
-    .await;
+    let result = call(&env.docx(), &env.ctx(), doc_args("flood", flood_blocks())).await;
     assert_eq!(code(result), "invalid_args");
     env.keep_outputs("too_many_figures_are_refused").await;
 }
@@ -863,13 +865,7 @@ async fn figure_cap_refuses_before_a_stalled_render(pool: PgPool) {
             render_docx(content, sources)
         }),
     );
-    let flood = "1 ".repeat(99_000);
-    let result = call(
-        &tool,
-        &env.ctx(),
-        doc_args("flood", vec![para(vec![json!(flood)])]),
-    )
-    .await;
+    let result = call(&tool, &env.ctx(), doc_args("flood", flood_blocks())).await;
     assert_eq!(code(result), "invalid_args");
     assert_eq!(env.output_versions().await, 0);
 }

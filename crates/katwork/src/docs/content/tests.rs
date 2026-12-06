@@ -1006,3 +1006,102 @@ fn thai_per_unit_and_count_prefixes_keep_amounts() {
         assert_eq!(ordinal_figures(text), 1, "{text}");
     }
 }
+
+fn flood(blocks: usize, figures_per_block: usize) -> WrittenContent {
+    doc((0..blocks)
+        .map(|_| ContentBlock::Paragraph {
+            text: vec![Inline::Text("1 ".repeat(figures_per_block))],
+        })
+        .collect())
+}
+
+fn varied_contents() -> Vec<WrittenContent> {
+    let t = |s: &str| Inline::Text(s.into());
+    vec![
+        doc(vec![]),
+        doc(vec![ContentBlock::Paragraph {
+            text: vec![
+                t("งบ 3,45"),
+                t("0 บาท"),
+                claim("12.5%"),
+                t(" และ 7 มกราคม 2568"),
+            ],
+        }]),
+        WrittenContent::Doc(DocContent {
+            title: Some("รายงานงบ 9,999 บาท".into()),
+            blocks: vec![
+                ContentBlock::Heading {
+                    level: 1,
+                    text: vec![t("ข้อ 2 ปี 2024 ร้อยละ 15.5")],
+                },
+                ContentBlock::List {
+                    ordered: true,
+                    items: vec![vec![t("ค่าใช้จ่าย 1,200 บาท"), claim("5"), t("3 หน่วย")]],
+                },
+                ContentBlock::Table {
+                    header: vec![vec![t("หัว 1")]],
+                    rows: vec![vec![vec![t("รวม 4,500 บาท")], vec![t("0.25 และ 1 000")]]],
+                },
+            ],
+        }),
+        flood(30, 7),
+        WrittenContent::Sheets(vec![SheetSpec {
+            name: "งบ 9,999 บาท".into(),
+            rows: vec![
+                vec![
+                    CellSpec::Text("ราว 1,250 บาท".into()),
+                    CellSpec::Number(NumberCell {
+                        number: "-0.5".into(),
+                    }),
+                ],
+                vec![CellSpec::Empty, CellSpec::Text("12.5% ของ 80".into())],
+            ],
+        }]),
+    ]
+}
+
+#[test]
+fn bounded_scan_equals_the_full_scan_when_it_fits() {
+    for content in varied_contents() {
+        let full = uncited_claims(&content).unwrap();
+        let within = uncited_claims_within(&content, full.len()).unwrap();
+        assert_eq!(within, full);
+        assert_eq!(uncited_claims_within(&content, usize::MAX).unwrap(), full);
+        if !full.is_empty() {
+            assert!(matches!(
+                uncited_claims_within(&content, full.len() - 1),
+                Err(ScanStop::Cap)
+            ));
+        }
+    }
+}
+
+#[test]
+fn bounded_scan_stops_after_the_block_that_passes_the_cap() {
+    let (per_block, budget) = (100, 60_000);
+    let content = flood(990, per_block);
+    FIGURE_RUNS.set(0);
+    assert!(matches!(
+        uncited_claims_within(&content, budget),
+        Err(ScanStop::Cap)
+    ));
+    // Block k ends with k * per_block figures, so the first block over the budget is this one:
+    // the scan never reads the other 389 blocks.
+    assert_eq!(FIGURE_RUNS.get(), budget / per_block + 1);
+}
+
+#[test]
+fn bounded_scan_polls_the_deadline_between_blocks() {
+    let content = flood(10, 3);
+    let far = std::time::Instant::now() + std::time::Duration::from_secs(600);
+    let result = crate::docs::deadline::scope(far, None, u64::MAX, || {
+        crate::docs::deadline::expire_after_checks(4);
+        FIGURE_RUNS.set(0);
+        uncited_claims_within(&content, usize::MAX)
+    });
+    assert!(matches!(
+        result,
+        Err(ScanStop::Doc(crate::docs::DocError::Timeout))
+    ));
+    assert_eq!(FIGURE_RUNS.get(), 4);
+}
