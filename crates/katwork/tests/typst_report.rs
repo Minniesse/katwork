@@ -833,6 +833,32 @@ fn figures_that_cannot_fit_their_cells_refuse_the_report() {
     );
 }
 
+#[test]
+fn a_figure_drawn_over_the_next_cell_refuses_the_report() {
+    // Nine columns: the figure's column is narrower than the figure, so it runs into column 2's
+    // wrapping words on the same baseline.
+    let id = CitationId::new();
+    let rows = [row(id, "s")];
+    for figure in ["-12,345,678.90", "-123,456,789,012.34"] {
+        let words = "alpha bravo charlie delta echo foxtrot golf hotel india juliet";
+        let cells: Vec<Value> = (0..9)
+            .map(|i| {
+                if i == 0 {
+                    json!([claim(figure, "number", &[id])])
+                } else {
+                    json!([words])
+                }
+            })
+            .collect();
+        let c = content(json!([{"type": "table", "header": [], "rows": [cells]}]));
+        assert_eq!(
+            render_pdf_report(&c, &rows, &DocLimits::default()).unwrap_err(),
+            DocError::TooComplex("overflow"),
+            "{figure}"
+        );
+    }
+}
+
 /// A row of `width` cells: `first` in the first, `neighbour` in the others. The report is either
 /// refused as too complex or drawn with no two text boxes overlapping, and the figure is not
 /// joined to the next cell's word.
@@ -884,20 +910,6 @@ fn figure_beside_words(width: usize, cited: bool, figure: &str, neighbour: &str)
         "{figure} runs into the next cell: {:?}",
         lines_of(&extracted)
     );
-}
-
-#[test]
-fn a_cited_figure_in_a_narrow_column_is_never_drawn_over_the_next_cell() {
-    // Round 1's probe: the table cannot give this column its figure's share, so the figure
-    // either gets its width or the report is refused; it is never printed over the next cell.
-    for figure in ["-12,345,678.90", "-123,456,789,012.34"] {
-        figure_beside_words(
-            9,
-            true,
-            figure,
-            "alpha bravo charlie delta echo foxtrot golf hotel india juliet",
-        );
-    }
 }
 
 #[test]
