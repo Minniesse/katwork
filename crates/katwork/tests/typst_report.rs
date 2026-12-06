@@ -950,6 +950,26 @@ fn a_figure_with_a_minus_sign_or_thai_digits_in_a_narrow_column_is_whole_and_cle
 }
 
 #[test]
+fn a_zero_width_character_inside_a_table_figure_is_dropped() {
+    // Typst may break a line at U+200B, and the scanner reads `12<U+200B>345` as one figure: in a
+    // cell it is dropped, so the figure cannot be split there. `match_key` ignores it, so the
+    // claim still reads back whole. Outside a table it stays.
+    for zw in ["\u{200B}", "\u{200C}", "\u{200D}"] {
+        let c = content(json!([
+            para(vec![json!(format!("12{zw}345"))]),
+            {"type": "table", "header": [], "rows": [[[format!("12{zw}345")], ["x"]]]},
+        ]));
+        let data: Value = serde_json::from_slice(&report_data(&c, &[]).unwrap()).unwrap();
+        assert_eq!(data["blocks"][0]["text"][0], format!("12{zw}345"));
+        assert_eq!(data["blocks"][1]["rows"][0][0][0], "12345", "{zw:?}");
+        assert_eq!(
+            data["blocks"][1]["figures"][0][0],
+            json!([["12345", false]])
+        );
+    }
+}
+
+#[test]
 fn lines_on_one_baseline_that_a_fallback_font_shifts_still_count_as_overlapping() {
     // The neighbour's first line holds U+25CC, which only the fallback font has: it sits a
     // fraction of a point lower, and the two baselines round to different points.
@@ -1455,4 +1475,115 @@ async fn write_pdf_report_refuses_characters_without_a_glyph(pool: PgPool) {
     assert!(shown.contains("unsupported_character U+0664"), "{shown}");
     assert!(!shown.contains('٤'));
     assert_eq!(env.output_versions().await, 0);
+}
+
+// ---- The claim cap, for the PDF writer ----
+
+/// `figures` uncited figures, 34 to a paragraph.
+fn flood_blocks(figures: usize) -> Vec<Value> {
+    (0..figures)
+        .step_by(34)
+        .map(|at| para(vec![json!("1 ".repeat(34.min(figures - at)))]))
+        .collect()
+}
+
+const LOW_CAP: usize = 100;
+
+fn low_cap_limits() -> DocLimits {
+    DocLimits {
+        max_claims: LOW_CAP,
+        ..patient_limits()
+    }
+}
+
+#[sqlx::test]
+async fn a_pdf_over_the_claim_cap_is_refused(pool: PgPool) {
+    let env = Env::with_limits(pool, low_cap_limits()).await;
+    // The cap itself is allowed; one more figure is not.
+    let ok = call(
+        &pdf_tool(&env),
+        &patient_ctx(&env),
+        doc_args("at-cap", flood_blocks(LOW_CAP)),
+    )
+    .await;
+    assert!(ok.is_ok(), "{ok:?}");
+    assert_eq!(env.claims().await, LOW_CAP as i64);
+    let over = call(
+        &pdf_tool(&env),
+        &patient_ctx(&env),
+        doc_args("over", flood_blocks(LOW_CAP + 1)),
+    )
+    .await;
+    assert_eq!(code(over), "invalid_args");
+    assert_eq!(env.output_versions().await, 1);
+}
+
+// The refusal comes before the render: a renderer that fails (here with `Internal`) proves the
+// refusal did not wait for it.
+#[sqlx::test]
+async fn the_pdf_claim_cap_refuses_before_the_render(pool: PgPool) {
+    let env = Env::with_limits(pool, low_cap_limits()).await;
+    let tool = WritePdfReport::with_renderer(
+        env.deps(),
+        std::sync::Arc::new(|_, _, _| Err(katwork::docs::DocError::Internal)),
+    );
+    let over = call(
+        &tool,
+        &patient_ctx(&env),
+        doc_args("over", flood_blocks(LOW_CAP + 1)),
+    )
+    .await;
+    assert_eq!(code(over), "invalid_args");
+    assert_eq!(env.output_versions().await, 0);
+}
+
+// A tone mark after SARA AM with no consonant before them has no base: the page's text layer is
+// then `Suspect("marks")`, and a block Typst writes with `/ActualText` is no longer readable, so
+// the claim after it could not be found and the write failed as `Internal`. It is refused by name.
+#[sqlx::test]
+async fn a_thai_mark_with_no_base_consonant_is_refused_by_name(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (_, source) = env.cited("12.5").await;
+    for text in [
+        "\u{0E33}\u{0E48}",
+        " \u{0E33}\u{0E48} ",
+        "a\u{0E49}",
+        "\u{0E48}",
+    ] {
+        let args = doc_args(
+            "a",
+            vec![para(vec![json!(text), claim("12.5", "number", &[source])])],
+        );
+        let error = call(&pdf_tool(&env), &env.ctx(), args).await.unwrap_err();
+        assert_eq!(error.code(), "invalid_args", "{text:?}");
+        let shown = format!("{error:?} {error}");
+        assert!(shown.contains("stray_thai_mark U+0E"), "{text:?}: {shown}");
+        assert!(
+            !shown.contains("12.5") && !shown.contains(text.trim()),
+            "{shown}"
+        );
+    }
+    assert_eq!(env.output_versions().await, 0);
+}
+
+#[sqlx::test]
+async fn a_thai_tone_mark_after_sara_am_on_a_consonant_still_renders(pool: PgPool) {
+    let env = Env::with_limits(pool, patient_limits()).await;
+    let (_, source) = env.cited("12.5").await;
+    // Consonant, SARA AM, tone mark; consonant, tone mark, SARA AM; and a tone mark on a base
+    // in the previous inline.
+    let args = doc_args(
+        "a",
+        vec![
+            para(vec![json!("ก\u{0E33}\u{0E48} ก\u{0E48}\u{0E33} น้ำ")]),
+            para(vec![
+                json!("ก"),
+                json!("\u{0E48}"),
+                claim("12.5", "number", &[source]),
+            ]),
+        ],
+    );
+    let ok = call(&pdf_tool(&env), &patient_ctx(&env), args).await;
+    assert!(ok.is_ok(), "{ok:?}");
+    assert_eq!(env.output_versions().await, 1);
 }
