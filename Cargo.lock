@@ -2291,7 +2291,6 @@ dependencies = [
  "katwork-docx-builder",
  "katwork-thai",
  "lettre",
- "log",
  "lopdf",
  "nix",
  "pdf-extract",
