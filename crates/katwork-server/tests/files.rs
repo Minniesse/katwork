@@ -319,6 +319,21 @@ async fn wait_for(mut ready: impl FnMut() -> bool) {
     .expect("state never reached");
 }
 
+/// How long a wait for an event the code under test must produce may take. It only ends a hang:
+/// a stalled CI host took an upload past 10 s to its rename (#256). A defect shows as the upload
+/// ending without the event, which [`reached_rename`] reports at once, not as this bound.
+const HANG: Duration = Duration::from_secs(600);
+
+/// Waits for the store to pass its rename, and fails at once, with what the client got, if the
+/// upload ends without reaching it.
+async fn reached_rename<T: std::fmt::Debug>(gate: &Gate, client: &mut tokio::task::JoinHandle<T>) {
+    tokio::select! {
+        () = gate.reached.notified() => {}
+        ended = &mut *client => panic!("the upload ended before its rename: {ended:?}"),
+        () = tokio::time::sleep(HANG) => panic!("the upload never reached its rename"),
+    }
+}
+
 async fn person(pool: &PgPool) -> (UserId, String) {
     let user = UserId::new();
     sqlx::query(
@@ -1225,22 +1240,23 @@ async fn upload_commits_when_its_client_leaves_after_the_rename(
         Some(bytes.len() as u64),
         Body::from(bytes.to_vec()),
     );
-    let client = tokio::spawn(env.app.clone().oneshot(request));
-    tokio::time::timeout(Duration::from_secs(10), gate.reached.notified())
-        .await
-        .expect("the upload never reached its rename");
+    let mut client = tokio::spawn(env.app.clone().oneshot(request));
+    reached_rename(&gate, &mut client).await;
     // The blob is in place and its rows are not committed when the client goes away: hyper
     // drops the request's future, as this abort does.
     client.abort();
     assert!(client.await.unwrap_err().is_cancelled());
     gate.release.notify_one();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while env.rows().await == 0 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the upload's rows never committed after its client left");
+    // The commit runs in a task of its own; once it has ended, its rows are in or never will be.
+    assert!(
+        env.core.finish_commits(HANG).await,
+        "the commit never ended after its client left"
+    );
+    assert_eq!(
+        env.rows().await,
+        1,
+        "the upload's rows were not committed after its client left"
+    );
     assert_eq!(env.blob_files(), vec![env.blob_path(&sha256(bytes))]);
     wait_for(|| {
         let first = env.core.uploads.try_acquire(env.user);
@@ -1271,10 +1287,8 @@ async fn shutdown_waits_for_an_upload_commit_whose_client_left(
         Some(bytes.len() as u64),
         Body::from(bytes.to_vec()),
     );
-    let client = tokio::spawn(env.app.clone().oneshot(request));
-    tokio::time::timeout(Duration::from_secs(10), gate.reached.notified())
-        .await
-        .expect("the upload never reached its rename");
+    let mut client = tokio::spawn(env.app.clone().oneshot(request));
+    reached_rename(&gate, &mut client).await;
     client.abort();
     assert!(client.await.unwrap_err().is_cancelled());
     // The server has stopped taking requests, as `serve` does on a shutdown signal: it waits for

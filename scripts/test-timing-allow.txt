@@ -23,7 +23,6 @@ crates/katwork-server/tests/files.rs::wait_for:Duration::from_millis(10)	short p
 crates/katwork-server/tests/files.rs::slow_upload_is_408:Duration::from_millis(200)	short Duration used as a configured value or poll interval; review if it flakes
 crates/katwork-server/tests/files.rs::permit_is_released_after_every_failure:Duration::from_millis(100)	short Duration used as a configured value or poll interval; review if it flakes
 crates/katwork-server/tests/files.rs::permit_is_released_after_every_failure:Duration::from_millis(100)	short Duration used as a configured value or poll interval; review if it flakes
-crates/katwork-server/tests/files.rs::upload_commits_when_its_client_leaves_after_the_rename:Duration::from_millis(10)	short pause between polls or to yield, not a deadline an assertion depends on
 crates/katwork-server/tests/files.rs::shutdown_waits_for_an_upload_commit_whose_client_left:Duration::from_millis(100)	short Duration used as a configured value or poll interval; review if it flakes
 crates/katwork-server/tests/files.rs::reads_before_the_body_wait_at_most_the_lock_timeout:Duration::from_millis(200)	short Duration used as a configured value or poll interval; review if it flakes
 crates/katwork-server/tests/health.rs::healthz_reports_a_wedged_document_pool:Duration::from_millis(50)	short Duration used as a configured value or poll interval; review if it flakes
