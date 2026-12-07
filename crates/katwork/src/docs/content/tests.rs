@@ -1815,9 +1815,19 @@ fn well_formed_thai_is_never_refused_by_any_writer() {
 /// The name and code point of a refusal, without its place.
 fn kind_of(result: &Result<(), String>) -> Option<String> {
     result.as_ref().err().map(|e| {
-        e.rsplit_once(' ')
-            .map_or(e.clone(), |(kind, _)| kind.to_owned())
+        let mut words = e.splitn(3, ' ');
+        match (words.next(), words.next(), words.next()) {
+            (Some(name), Some(mark), Some(_)) => format!("{name} {mark}"),
+            _ => e.clone(),
+        }
     })
+}
+
+/// Whether a writer's result is PDF's, by name and code point. PDF refuses a SARA AM that a word
+/// joiner left unreordered with `thai_mark_order`, and so must the Office writers; they may also
+/// refuse that shape where PDF, which strips the joiner first, reorders it (the safe side).
+fn same_refusal(got: &Result<(), String>, pdf: &Result<(), String>, joiner: bool) -> bool {
+    got == pdf || (joiner && pdf.is_ok() && got.as_ref().is_err_and(|e| e == "thai_mark_order"))
 }
 
 #[test]
@@ -1844,13 +1854,13 @@ fn the_three_writers_refuse_the_same_text_with_the_same_name_and_mark() {
             json!([{"type": "paragraph", "text": text}]),
         );
         let pdf = pdf_chain(&content);
-        // Only the Thai mark checks are compared, not the content checks `check_doc` makes
-        // (`thai_mark_order` reads the text with its word joiners, which PDF has stripped).
-        if pdf.as_ref().err().is_some_and(|e| !e.contains(' ')) {
-            continue;
-        }
+        let joiner = inlines.iter().any(|(t, _)| t.contains('\u{2060}'))
+            || title.as_deref().is_some_and(|t| t.contains('\u{2060}'));
         let docx = docx_chain(&content);
-        assert_eq!(docx, pdf, "docx: {inlines:?} {title:?}");
+        assert!(
+            same_refusal(&docx, &pdf, joiner),
+            "docx: {inlines:?} {title:?} {docx:?} {pdf:?}"
+        );
         if pdf.is_ok() {
             accepted += 1
         } else {
@@ -1863,15 +1873,37 @@ fn the_three_writers_refuse_the_same_text_with_the_same_name_and_mark() {
             )
             .unwrap();
             let xlsx = xlsx_chain(&sheets);
-            assert_eq!(kind_of(&xlsx), kind_of(&pdf), "xlsx: {inlines:?}");
+            let (xk, pk) = (kind_of(&xlsx), kind_of(&pdf));
+            assert!(
+                same_refusal(
+                    &xk.map_or(Ok(()), |k| Err(k)),
+                    &pk.map_or(Ok(()), Err),
+                    joiner
+                ),
+                "xlsx: {inlines:?} {xlsx:?} {pdf:?}"
+            );
             if let Some(place) = xlsx.as_ref().err().filter(|e| e.contains(' ')) {
                 assert!(place.ends_with("cell:S!A1"), "{place}");
             }
-            // A sheet name is a run of its own: the same rule, a different place.
+            // A sheet name is a run of its own: the same rules as a paragraph of that text,
+            // a different place. A name another rule refuses (empty, too long) is skipped.
             let named: Vec<SheetSpec> =
                 serde_json::from_value(json!([{"name": text, "rows": [["x"]]}])).unwrap();
-            if let Ok(()) = xlsx_chain(&named) {
-                assert_eq!(kind_of(&xlsx_chain(&named)), None);
+            let name = xlsx_chain(&named);
+            if name.as_ref().err().is_none_or(|e| e.contains("thai_mark")) {
+                let plain = doc_of(None, json!([{"type": "paragraph", "text": [text]}]));
+                let (nk, pk) = (kind_of(&name), kind_of(&pdf_chain(&plain)));
+                assert!(
+                    same_refusal(
+                        &nk.map_or(Ok(()), |k| Err(k)),
+                        &pk.map_or(Ok(()), Err),
+                        joiner
+                    ),
+                    "sheet name: {text:?} {name:?}"
+                );
+                if let Some(place) = name.as_ref().err().filter(|e| e.contains(' ')) {
+                    assert!(place.contains("sheet:"), "{place}");
+                }
             }
         }
     }
@@ -1988,4 +2020,44 @@ fn a_cited_claim_is_read_by_the_run_rule_in_a_doc_and_a_workbook() {
         xlsx_chain(&sheets),
         Err("stray_thai_mark U+0E48 cell:S!A1".to_owned())
     );
+}
+
+#[test]
+fn a_word_joiner_does_not_hide_a_sara_am_that_needs_a_reorder_in_any_office_path() {
+    // PDF strips U+2060, reorders `กำ่` and refuses it as `thai_mark_order` when a mark follows
+    // the tone. The Office writers keep the joiner in the text but refuse the same shapes.
+    for text in [
+        "ข้อ กำ\u{2060}\u{0E48}\u{0E34}",
+        "ก\u{2060}ำ\u{0E48}\u{0E34}",
+    ] {
+        let doc = |inline: serde_json::Value| {
+            doc_of(None, json!([{"type": "paragraph", "text": [inline]}]))
+        };
+        let sheet = |name: &str, cell: serde_json::Value| -> Vec<SheetSpec> {
+            serde_json::from_value(json!([{"name": name, "rows": [[cell]]}])).unwrap()
+        };
+        let refused = Err("thai_mark_order".to_owned());
+        assert_eq!(pdf_chain(&doc(json!(text))), refused, "pdf {text:?}");
+        assert_eq!(docx_chain(&doc(json!(text))), refused, "docx text {text:?}");
+        assert_eq!(
+            docx_chain(&doc(inline_json(text, true))),
+            refused,
+            "docx cited {text:?}"
+        );
+        assert_eq!(
+            xlsx_chain(&sheet("S", json!(text))),
+            refused,
+            "xlsx cell {text:?}"
+        );
+        assert_eq!(
+            xlsx_chain(&sheet("S", inline_json(text, true))),
+            refused,
+            "xlsx cited {text:?}"
+        );
+        assert_eq!(
+            xlsx_chain(&sheet(text, json!("x"))),
+            refused,
+            "xlsx name {text:?}"
+        );
+    }
 }

@@ -3383,3 +3383,46 @@ async fn docx_and_xlsx_read_the_text_of_a_cited_claim_for_stray_marks(pool: PgPo
     );
     assert_eq!(env.output_versions().await, 0);
 }
+
+#[sqlx::test]
+async fn a_word_joiner_does_not_let_a_sara_am_that_needs_a_reorder_through(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (_, a) = env.cited("แหล่ง").await;
+    for text in [
+        "ข้อ กำ\u{2060}\u{0E48}\u{0E34}",
+        "ก\u{2060}ำ\u{0E48}\u{0E34}",
+    ] {
+        let docx_args = [
+            doc_args("d", vec![para(vec![json!(text)])]),
+            doc_args("d", vec![para(vec![claim(text, "fact", &[a])])]),
+        ];
+        for args in docx_args {
+            let error = call(&env.docx(), &env.ctx(), args).await.unwrap_err();
+            assert_eq!(
+                error.model_text(),
+                "invalid_args: thai_mark_order",
+                "{text:?}"
+            );
+        }
+        let sheets = [
+            json!([{"name": "S", "rows": [[text]]}]),
+            json!([{"name": "S", "rows": [[claim(text, "fact", &[a])]]}]),
+            json!([{"name": text, "rows": [["x"]]}]),
+        ];
+        for sheets in sheets {
+            let error = call(
+                &env.xlsx(),
+                &env.ctx(),
+                json!({"name": "x", "sheets": sheets}),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(
+                error.model_text(),
+                "invalid_args: thai_mark_order",
+                "{text:?}"
+            );
+        }
+    }
+    assert_eq!(env.output_versions().await, 0);
+}
