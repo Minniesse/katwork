@@ -1233,3 +1233,32 @@ fn letters_touching_a_figure_belong_to_it_and_a_long_word_with_a_digit_is_no_fig
     let word = pieces("abcdefghij5klmnopqrst");
     assert_eq!(word.len(), 21, "{word:?}");
 }
+
+#[test]
+fn a_figure_inside_a_span_with_many_letters_stays_whole_and_only_the_letters_break() {
+    for (run, whole) in [
+        ("Total1,234,567.89", "1,234,567.89"),
+        ("ABCDE12345678", "12345678"),
+        ("123456789012kilograms", "123456789012"),
+        ("abcdefghij12345678klmnop", "12345678"),
+    ] {
+        let found = pieces(run);
+        assert!(found.iter().any(|p| p == whole), "{run}: {found:?}");
+    }
+    // A date is one figure, letters and all.
+    assert_eq!(
+        pieces("1Jan2024\u{2013}31Dec2024"),
+        ["1Jan2024\u{2013}31Dec2024"]
+    );
+}
+
+#[test]
+fn a_short_unit_after_a_no_break_space_belongs_to_the_figure_before_it() {
+    for run in [
+        "123456789012\u{A0}kg",
+        "123456789012\u{A0}%",
+        "123456789012\u{A0}\u{2030}",
+    ] {
+        assert_eq!(pieces(run), [run], "{run}");
+    }
+}

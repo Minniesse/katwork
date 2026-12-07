@@ -2007,7 +2007,10 @@ fn drawn(width: usize, cited: bool, shape: &str) -> Option<Vec<String>> {
     Some(
         lines_of(&pdf_text(&rendered.bytes))
             .iter()
-            .map(|l| l.replace(['\u{200B}', '\u{2060}'], ""))
+            .map(|l| {
+                l.replace(['\u{200B}', '\u{2060}'], "")
+                    .replace('\u{A0}', " ")
+            })
             .collect(),
     )
 }
@@ -2227,4 +2230,95 @@ fn a_figure_with_unit_letters_in_it_that_cannot_be_broken_is_refused_by_name_bef
         render_pdf_report(&c, &[], &DocLimits::default()).err(),
         Some(DocError::TooComplex("overflow"))
     );
+}
+
+// ---- Fix round 1 of PR 243 ----
+
+#[test]
+fn a_figure_inside_a_word_is_whole_and_only_the_letters_break() {
+    // The scanner reads each as one figure with more than four letters in it: the digits stay
+    // whole, the letters may break. `1Jan2024\u{2013}31Dec2024` is one date.
+    for (shape, figures) in [
+        ("Total1,234,567.89", &["1,234,567.89"][..]),
+        ("ABCDE12345678", &["12345678"][..]),
+        ("123456789012kilograms", &["123456789012"][..]),
+        (
+            "1Jan2024\u{2013}31Dec2024",
+            &["1Jan2024\u{2013}31Dec2024"][..],
+        ),
+    ] {
+        assert!(
+            whole_renders(&[6, 8, 10], shape, figures) > 0,
+            "{shape} is refused everywhere"
+        );
+    }
+}
+
+#[test]
+fn a_short_unit_after_a_space_stays_on_the_line_of_its_figure() {
+    for shape in [
+        "123456789012 kg",
+        "123456789012 %",
+        "123456789012 \u{2030}",
+        "123456789012 THB",
+    ] {
+        assert!(
+            whole_renders(&[6, 8, 10], shape, &[shape]) > 0,
+            "{shape} is refused everywhere"
+        );
+    }
+}
+
+#[test]
+fn a_run_of_zero_width_characters_inside_a_figure_is_dropped_before_layout() {
+    // Six groups of 15 digits parted by two or three zero-width characters: one figure to the
+    // scanner, so drawn whole on a line or refused, never on six lines.
+    let figure = "123456789012345".repeat(6);
+    for zw in [
+        "\u{200B}\u{200B}",
+        "\u{200B}\u{200C}\u{200D}",
+        "\u{200D}\u{200D}\u{200D}",
+    ] {
+        let shape = vec!["123456789012345"; 6].join(zw);
+        assert!(
+            whole_renders(&[6, 8], &shape, &[&figure]) + whole_renders(&[1], &shape, &[&figure])
+                > 0,
+            "{zw:?}: refused everywhere"
+        );
+    }
+}
+
+#[test]
+fn a_wide_chain_does_not_squeeze_a_table_of_unbreakable_thai_words_into_a_refusal() {
+    // Main draws this table, the chain broken at the arrows.
+    let word = "ประชาธิปไตยสมบูรณ์แบบ";
+    let row = || -> Vec<Value> {
+        let mut cells = vec![json!(["1,000\u{2192}\u{2013}2,000\u{2192}\u{2013}3,000"])];
+        cells.extend((0..4).map(|_| json!([word])));
+        cells
+    };
+    let c = content(json!([{"type": "table", "header": [], "rows": [row(), row()]}]));
+    let rendered = render_pdf_report(&c, &[], &DocLimits::default())
+        .unwrap_or_else(|e| panic!("the table is refused: {e:?}"));
+    assert!(all_pages_ok(&rendered.bytes));
+}
+
+#[test]
+fn a_cited_thai_claim_the_pdf_text_cannot_give_back_is_a_named_refusal_not_internal() {
+    // U+0E35 twice around a tone mark: the extracted text differs from the claim.
+    let thai = "\u{0E01}\u{0E49}\u{0E32}\u{0E01}\u{0E35}\u{0E49}\u{0E35}\u{0E01}\u{0E39}\u{0E49}";
+    for table in [false, true] {
+        let id = CitationId::new();
+        let inline = json!([claim(thai, "number", &[id])]);
+        let block = if table {
+            json!({"type": "table", "header": [], "rows": [[inline]]})
+        } else {
+            para(vec![claim(thai, "number", &[id])])
+        };
+        let c = content(json!([block]));
+        match render_pdf_report(&c, &[row(id, "s")], &DocLimits::default()) {
+            Ok(rendered) => assert_eq!(rendered.claims[0].location, "page:1"),
+            Err(e) => assert_ne!(e, DocError::Internal, "table {table}"),
+        }
+    }
 }
