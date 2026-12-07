@@ -3235,3 +3235,38 @@ async fn docx_and_xlsx_refuse_a_sara_am_split_from_its_consonant_as_stray(pool: 
     );
     assert_eq!(env.output_versions().await, 0);
 }
+
+#[sqlx::test]
+async fn docx_refuses_a_mark_after_a_zero_width_space_as_the_pdf_does(pool: PgPool) {
+    let env = Env::new(pool).await;
+    for text in [
+        vec![json!("ก\u{200B}\u{0E33}\u{0E48}")],
+        vec![json!("ก"), json!("\u{200B}\u{0E33}\u{0E48}")],
+    ] {
+        let error = call(&env.docx(), &env.ctx(), doc_args("d", vec![para(text)]))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.model_text(),
+            "invalid_args: stray_thai_mark U+0E48 block:1"
+        );
+    }
+    assert_eq!(env.output_versions().await, 0);
+}
+
+#[sqlx::test]
+async fn xlsx_refuses_a_sheet_name_of_marks_only(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let error = call(
+        &env.xlsx(),
+        &env.ctx(),
+        json!({"name": "x", "sheets": [{"name": "\u{0E33}\u{0E48}", "rows": [["x"]]}]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.model_text(),
+        "invalid_args: stray_thai_mark U+0E48 sheet:\u{0E33}\u{0E48}"
+    );
+    assert_eq!(env.output_versions().await, 0);
+}

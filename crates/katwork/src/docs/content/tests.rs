@@ -1632,3 +1632,103 @@ fn an_inline_that_starts_with_sara_am_is_refused_as_stray() {
         Err("stray_thai_mark U+0E33 cell:S!B1".to_owned())
     );
 }
+
+#[test]
+fn a_mark_after_a_zero_width_space_is_stray_in_a_doc_as_in_a_pdf() {
+    // A ZWSP is not a base, so the tone under it has no consonant: the PDF writer refuses
+    // this shape, and so must the DOCX one, in one inline or across two.
+    for text in [
+        json!(["ก\u{200B}\u{0E33}\u{0E48}"]),
+        json!(["ก", "\u{200B}\u{0E33}\u{0E48}"]),
+    ] {
+        let mut content = doc_of(None, json!([{"type": "paragraph", "text": text}]));
+        check_doc(&mut content).unwrap();
+        assert_eq!(
+            stray_mark_in_doc(&content),
+            Err("stray_thai_mark U+0E48 block:1".to_owned())
+        );
+    }
+    let mut content = doc_of(
+        Some("ก\u{200B}\u{0E33}\u{0E48}"),
+        json!([{"type": "paragraph", "text": ["ok"]}]),
+    );
+    check_doc(&mut content).unwrap();
+    assert_eq!(
+        stray_mark_in_doc(&content),
+        Err("stray_thai_mark U+0E48 block:0".to_owned())
+    );
+    let mut sheets: Vec<SheetSpec> = serde_json::from_value(
+        json!([{"name": "S", "rows": [["x", "ก\u{200B}\u{0E33}\u{0E48}"]]}]),
+    )
+    .unwrap();
+    check_sheets(&mut sheets).unwrap();
+    assert_eq!(
+        stray_mark_in_sheets(&sheets),
+        Err("stray_thai_mark U+0E48 cell:S!B2".to_owned())
+    );
+}
+
+#[test]
+fn a_sheet_name_of_marks_only_is_stray() {
+    let mut sheets: Vec<SheetSpec> =
+        serde_json::from_value(json!([{"name": "\u{0E33}\u{0E48}", "rows": [["x"]]}])).unwrap();
+    check_sheets(&mut sheets).unwrap();
+    assert_eq!(
+        stray_mark_in_sheets(&sheets),
+        Err("stray_thai_mark U+0E48 sheet:\u{0E33}\u{0E48}".to_owned())
+    );
+}
+
+#[test]
+fn well_formed_thai_is_never_refused_as_stray() {
+    // SplitMix64, seeded: the same 20,000 texts on every run. Each syllable is well formed:
+    // an optional leading vowel, a consonant, then a vowel and a tone, or a tone and SARA AM
+    // (typed either way round), separated by a space, a ZWSP or nothing.
+    let mut state = 0x273u64;
+    let mut next = move || {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        usize::try_from(z ^ (z >> 31)).unwrap()
+    };
+    let consonants = ['ก', 'ข', 'น', 'ท', 'ฤ', 'ฦ', 'ร', 'อ'];
+    let leading = ['เ', 'แ', 'โ'];
+    let vowels = ['\u{0E31}', '\u{0E34}', '\u{0E38}', '\u{0E32}', '\u{0E30}'];
+    let tones = ['\u{0E48}', '\u{0E49}', '\u{0E4A}', '\u{0E4B}'];
+    let gaps = ["", " ", "\u{200B}", "a", "1"];
+    for _ in 0..20_000 {
+        let mut text = String::new();
+        for _ in 0..=next() % 5 {
+            if next() % 4 == 0 {
+                text.push(leading[next() % leading.len()]);
+            }
+            text.push(consonants[next() % consonants.len()]);
+            match next() % 4 {
+                0 => {
+                    text.push(vowels[next() % vowels.len()]);
+                    text.push(tones[next() % tones.len()]);
+                }
+                1 => {
+                    text.push('\u{0E33}');
+                    text.push(tones[next() % tones.len()]);
+                }
+                2 => {
+                    text.push(tones[next() % tones.len()]);
+                    text.push('\u{0E33}');
+                }
+                _ => {}
+            }
+            text.push_str(gaps[next() % gaps.len()]);
+        }
+        let mut content = doc_of(None, json!([{"type": "paragraph", "text": [text]}]));
+        check_doc(&mut content).unwrap();
+        assert_eq!(stray_start_in_doc(&content), Ok(()), "{text:?}");
+        assert_eq!(stray_mark_in_doc(&content), Ok(()), "{text:?}");
+        assert_eq!(doubled_mark_in_doc(&content), Ok(()), "{text:?}");
+        let mut sheets: Vec<SheetSpec> =
+            serde_json::from_value(json!([{"name": "S", "rows": [[text]]}])).unwrap();
+        check_sheets(&mut sheets).unwrap();
+        assert_eq!(stray_mark_in_sheets(&sheets), Ok(()), "{text:?}");
+    }
+}
