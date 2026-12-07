@@ -131,17 +131,25 @@ impl ModelProvider for FakeProvider {
                 #[cfg(feature = "smoke-fixtures")]
                 if self.demo && !self.hold.is_zero() {
                     let hold = match &self.hold_once {
-                        // create_new succeeds once: later calls and restarts are not held.
-                        Some(marker)
-                            if std::fs::OpenOptions::new()
+                        // create_new succeeds once: a later call or a restart finds the marker
+                        // (AlreadyExists) and is not held. Any other error is a broken fixture.
+                        Some(marker) => {
+                            match std::fs::OpenOptions::new()
                                 .write(true)
                                 .create_new(true)
                                 .open(marker)
-                                .is_err() =>
-                        {
-                            std::time::Duration::ZERO
+                            {
+                                Ok(_) => self.hold,
+                                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                                    std::time::Duration::ZERO
+                                }
+                                Err(error) => {
+                                    tracing::error!(target: "katwork::smoke", %error, marker = %marker.display(), "smoke_hold_marker_failed");
+                                    return Err(ModelError::ProviderUnavailable);
+                                }
+                            }
                         }
-                        _ => self.hold,
+                        None => self.hold,
                     };
                     return Ok(async_stream::stream! {
                         tracing::debug!(target: "katwork::smoke", "smoke_fixture_started");
