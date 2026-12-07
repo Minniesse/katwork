@@ -722,8 +722,8 @@ fn lines_overlap(blocks: &[Block]) -> bool {
     false
 }
 
-/// What the compiled document shows of its tables: whether a text run crosses a vertical table
-/// rule, the blocks of the tables it was drawn in (`crossed`) and those the old widths would lay
+/// What the compiled document shows of its tables: whether the ink of a line of text crosses a
+/// vertical table rule, the blocks of the tables it was drawn in (`crossed`) and those the old widths would lay
 /// out differently (`differs`).
 #[derive(Default)]
 struct Scan {
@@ -751,18 +751,88 @@ impl Scan {
     }
 }
 
-/// Whether a run from `x0` to `x1` reaches a vertical rule at `rule`. No tolerance: legitimate
-/// text keeps the cell inset from the rule, and a tolerance would miss a rule at the point where
-/// two runs of one line meet (a script, font or weight change, a footnote mark).
-fn crosses(x0: f64, x1: f64, rule: f64) -> bool {
-    x0 <= rule && rule <= x1
+/// Whether the ink of a line, from `ink.0` to `ink.1`, touches a vertical rule at `rule` whose
+/// stroke is `2 * half` wide. No tolerance: legitimate text keeps the cell inset from the rule,
+/// and a tolerance would miss a rule at the point where two runs of one line meet (a script, font
+/// or weight change, a footnote mark; `lines` joins those runs).
+fn crosses(ink: (f64, f64), rule: f64, half: f64) -> bool {
+    ink.0 <= rule + half && rule - half <= ink.1
 }
 
-/// The vertical rules `(x, y0, y1)` and text runs `(x0, x1, baseline, table)` of one page, in the
-/// page's own coordinates, with the block of the last `kw-table` marker before each run.
+/// One text run of a page: where its advance starts and ends, the ink of its glyphs (`None` for
+/// a run of spaces, which draws nothing), its baseline, its font size and its column group.
+struct Run {
+    x0: f64,
+    x1: f64,
+    ink: Option<(f64, f64)>,
+    baseline: f64,
+    size: f64,
+    group: Option<usize>,
+}
+
+/// Runs whose advances meet, joined: how Typst draws one line of text that changed font, script
+/// or weight, or took a footnote mark.
+struct Line {
+    ink: Option<(f64, f64)>,
+    baseline: f64,
+    group: Option<usize>,
+}
+
+/// Joins the runs whose advances abut (`<= 0.01` pt apart) and whose baselines are at most one
+/// font size apart (a footnote mark sits on a raised baseline). The ink of a line is the union
+/// of its runs' ink; a run of spaces joins and adds none, so trailing spaces never count.
+fn lines(runs: &mut [Run]) -> Vec<Line> {
+    runs.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+    let bin = |x: f64| (x / 0.01).round() as i64;
+    // The open lines, by the bin of the advance end of their last run: a run joins in O(1).
+    let mut open: std::collections::HashMap<i64, Vec<usize>> = std::collections::HashMap::new();
+    // Each line with the advance end, baseline and size of its last run.
+    let mut out: Vec<(Line, f64, f64, f64)> = Vec::new();
+    for run in runs.iter() {
+        let near = (bin(run.x0) - 1..=bin(run.x0) + 1).find_map(|k| {
+            open.get(&k)?.iter().copied().find(|&i| {
+                let (_, end, baseline, size) = out[i];
+                (run.x0 - end).abs() <= 0.01
+                    && (run.baseline - baseline).abs() <= run.size.max(size)
+            })
+        });
+        let at = match near {
+            Some(i) => {
+                if let Some(list) = open.get_mut(&bin(out[i].1)) {
+                    list.retain(|&j| j != i);
+                }
+                let (line, end, baseline, size) = &mut out[i];
+                line.ink = match (line.ink, run.ink) {
+                    (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.max(b.1))),
+                    (a, b) => a.or(b),
+                };
+                (*end, *baseline, *size) = (run.x1, run.baseline, run.size);
+                i
+            }
+            None => {
+                out.push((
+                    Line {
+                        ink: run.ink,
+                        baseline: run.baseline,
+                        group: run.group,
+                    },
+                    run.x1,
+                    run.baseline,
+                    run.size,
+                ));
+                out.len() - 1
+            }
+        };
+        open.entry(bin(out[at].1)).or_default().push(at);
+    }
+    out.into_iter().map(|(line, ..)| line).collect()
+}
+
+/// The vertical rules `(x, y0, y1, half stroke width, table)` and text runs of one page, in the
+/// page's own coordinates, with the block of the last `kw-table` marker before each.
 struct Walk {
-    rules: Vec<(f64, f64, f64)>,
-    runs: Vec<(f64, f64, f64, Option<usize>)>,
+    rules: Vec<(f64, f64, f64, f64, Option<usize>)>,
+    runs: Vec<Run>,
     current: Option<usize>,
     differs: Vec<usize>,
     label: Label,
@@ -785,14 +855,35 @@ impl Walk {
                         let at = pos.transform(ts);
                         let y0 = at.y.to_pt();
                         let y1 = y0 + line.y.to_pt() * ts.sy.get();
-                        self.rules.push((at.x.to_pt(), y0.min(y1), y0.max(y1)));
+                        let half = shape
+                            .stroke
+                            .as_ref()
+                            .map_or(0.0, |stroke| stroke.thickness.to_pt() / 2.0);
+                        self.rules
+                            .push((at.x.to_pt(), y0.min(y1), y0.max(y1), half, self.current));
                     }
                 }
                 FrameItem::Text(text) => {
                     let at = pos.transform(ts);
-                    let x0 = at.x.to_pt();
-                    let x1 = x0 + text.width().to_pt() * ts.sx.get();
-                    self.runs.push((x0, x1, at.y.to_pt(), self.current));
+                    let (x0, sx) = (at.x.to_pt(), ts.sx.get());
+                    let bbox = text.bbox();
+                    let grown = text
+                        .stroke
+                        .as_ref()
+                        .map_or(0.0, |stroke| stroke.thickness.to_pt() / 2.0);
+                    // A run with no glyph outline has an empty box (`min` is +inf).
+                    let ink = bbox.min.x.to_pt().is_finite().then(|| {
+                        let (a, b) = (x0 + bbox.min.x.to_pt() * sx, x0 + bbox.max.x.to_pt() * sx);
+                        (a.min(b) - grown, a.max(b) + grown)
+                    });
+                    self.runs.push(Run {
+                        x0,
+                        x1: x0 + text.width().to_pt() * sx,
+                        ink,
+                        baseline: at.y.to_pt(),
+                        size: text.size.to_pt(),
+                        group: self.current,
+                    });
                 }
                 FrameItem::Tag(Tag::Start(content, _)) if content.label() == Some(self.label) => {
                     let meta = content
@@ -815,10 +906,13 @@ impl Walk {
     }
 }
 
-/// Finds the text runs that cross a vertical table rule on their page, or end past the right
-/// margin: a Thai word the line breaker cannot break, or a figure wider than its column, is
-/// drawn over the next cell. A run outside any table past the margin is given to the last table
-/// seen (shortcut: a needless redraw at most, and the second draw refuses it again).
+/// Finds the lines of text whose ink crosses a vertical table rule on their page, or ends past
+/// the right margin: a Thai word the line breaker cannot break, or a figure wider than its
+/// column, is drawn over the next cell. Ink, not advance: the box of the glyphs Typst draws, so
+/// the spaces after a figure and the side bearing of a letter at the cell's edge do not count,
+/// and a symbol whose ink overhangs its advance does. A line outside any table past the margin
+/// is given to the last table seen (shortcut: a needless redraw at most, and the second draw
+/// refuses it again).
 /// No `deadline::check` here: `after_compile` refuses a report over the page cap as `pages`
 /// before it checks the deadline, on a slow host too, and the walk is linear.
 fn scan(document: &PagedDocument) -> Scan {
@@ -837,15 +931,19 @@ fn scan(document: &PagedDocument) -> Scan {
         seen.differs = std::mem::take(&mut walk.differs);
         let right = page.frame.width().to_pt() - f64::from(PAGE_MARGIN_PT) + 2.0;
         walk.rules.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for &(x0, x1, baseline, table) in &walk.runs {
-            let first = walk.rules.partition_point(|rule| rule.0 < x0);
+        let widest = walk.rules.iter().map(|rule| rule.3).fold(0.0, f64::max);
+        for line in lines(&mut walk.runs) {
+            let Some(ink) = line.ink else { continue };
+            let first = walk.rules.partition_point(|rule| rule.0 < ink.0 - widest);
             let hit = walk.rules[first..]
                 .iter()
-                .take_while(|rule| rule.0 <= x1)
-                .any(|&(x, y0, y1)| crosses(x0, x1, x) && y0 <= baseline && baseline <= y1);
-            if hit || x1 > right {
+                .take_while(|rule| rule.0 <= ink.1 + widest)
+                .any(|&(x, y0, y1, half, _)| {
+                    crosses(ink, x, half) && y0 <= line.baseline && line.baseline <= y1
+                });
+            if hit || ink.1 > right {
                 seen.crossings = true;
-                if let Some(block) = table
+                if let Some(block) = line.group
                     && !seen.crossed.contains(&block)
                 {
                     seen.crossed.push(block);
@@ -856,7 +954,7 @@ fn scan(document: &PagedDocument) -> Scan {
     seen
 }
 
-/// One compile and export of `content`. The compiled document is checked first: a text run that
+/// One compile and export of `content`. The compiled document is checked first: a line of text whose ink
 /// crosses a vertical table rule is `overflow` (`seen` keeps what `scan` found). The PDF is then
 /// read back and checked for text off the page or lines on top of each other, which stay as
 /// backstops. `fixed` lists the blocks whose tables the template gives every figure
@@ -1166,9 +1264,68 @@ mod tests {
 
     #[test]
     fn a_run_that_reaches_a_rule_crosses_it_and_one_inside_the_inset_does_not() {
-        assert!(crosses(100.0, 150.0, 150.0));
-        assert!(crosses(150.0, 160.0, 150.0));
-        assert!(!crosses(100.0, 148.0, 150.0));
-        assert!(!crosses(152.0, 200.0, 150.0));
+        assert!(crosses((100.0, 150.0), 150.0, 0.0));
+        assert!(crosses((150.0, 160.0), 150.0, 0.0));
+        assert!(!crosses((100.0, 148.0), 150.0, 0.0));
+        assert!(!crosses((152.0, 200.0), 150.0, 0.0));
+        // Codex's name: its ink ends 0.277 pt before the edge of a 1 pt stroke.
+        assert!(!crosses((100.0, 161.757), 162.534, 0.5));
+        // The slash: its ink runs 1.3 pt past the stroke.
+        assert!(crosses((72.9, 166.245), 164.446, 0.5));
+        // Ink inside the stroke, short of its centre.
+        assert!(crosses((100.0, 162.2), 162.534, 0.5));
+    }
+
+    fn run(x0: f64, x1: f64, ink: Option<(f64, f64)>, baseline: f64, size: f64) -> Run {
+        Run {
+            x0,
+            x1,
+            ink,
+            baseline,
+            size,
+            group: None,
+        }
+    }
+
+    #[test]
+    fn runs_that_meet_on_one_baseline_are_one_line_and_a_line_across_a_rule_crosses_it() {
+        // Two runs that meet at a rule at 150: one line, whose ink spans both sides.
+        let mut met = [
+            run(100.0, 150.0, Some((101.0, 149.6)), 200.0, 11.0),
+            run(150.0, 170.0, Some((150.4, 169.0)), 200.0, 11.0),
+        ];
+        let joined = lines(&mut met);
+        assert_eq!(joined.len(), 1);
+        assert_eq!(joined[0].ink, Some((101.0, 169.0)));
+        assert!(crosses(joined[0].ink.unwrap(), 150.0, 0.5));
+        // Trailing spaces end at 141.9 and the next cell starts at 139.6: two lines.
+        let mut apart = [
+            run(100.0, 141.9, Some((101.0, 135.6)), 200.0, 11.0),
+            run(139.6, 190.0, Some((141.6, 189.0)), 200.0, 11.0),
+        ];
+        assert_eq!(lines(&mut apart).len(), 2);
+        // A run of spaces between two abutting runs keeps the chain joined and adds no ink.
+        let mut spaced = [
+            run(100.0, 120.0, Some((101.0, 119.0)), 200.0, 11.0),
+            run(120.0, 124.0, None, 200.0, 11.0),
+            run(124.0, 150.0, Some((125.0, 149.0)), 200.0, 11.0),
+        ];
+        let joined = lines(&mut spaced);
+        assert_eq!(joined.len(), 1);
+        assert_eq!(joined[0].ink, Some((101.0, 149.0)));
+        // A footnote mark on a raised baseline joins the text before it.
+        let mut marked = [
+            run(100.0, 150.0, Some((101.0, 149.0)), 200.0, 8.0),
+            run(150.0, 155.0, Some((150.2, 154.8)), 196.0, 5.6),
+        ];
+        let joined = lines(&mut marked);
+        assert_eq!(joined.len(), 1);
+        assert!(crosses(joined[0].ink.unwrap(), 152.0, 0.5));
+        // The next row, one line height down, is no part of it.
+        let mut rows = [
+            run(100.0, 150.0, Some((101.0, 149.0)), 200.0, 11.0),
+            run(150.0, 190.0, Some((151.0, 189.0)), 214.85, 11.0),
+        ];
+        assert_eq!(lines(&mut rows).len(), 2);
     }
 }
