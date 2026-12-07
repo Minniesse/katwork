@@ -1293,7 +1293,11 @@ fn a_unit_over_a_unit_after_a_figure_is_never_broken_inside() {
         assert_eq!(pieces(run), [run], "{run}");
     }
     // A longer word after a slash is still prose.
-    assert!(pieces("12/abcdefgh").len() > 2, "{:?}", pieces("12/abcdefgh"));
+    assert!(
+        pieces("12/abcdefgh").len() > 2,
+        "{:?}",
+        pieces("12/abcdefgh")
+    );
 }
 
 #[test]

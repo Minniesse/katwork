@@ -199,7 +199,7 @@ fn soften(text: &str, fit: usize) -> String {
     soften_runs(text, fit, false)
 }
 
-/// `text` with a zero-width space before a Thai consonant at least `fit` characters after the
+/// `text` with a zero-width space before a Thai consonant, leading vowel or digit at least `fit` characters after the
 /// last break in a run of Thai script, never after a leading vowel (which belongs to the consonant
 /// after it) and never before a mark. The line breaker finds the breaks of real Thai words; a
 /// long file name with none (`ก่ก่ก่…`) would otherwise run off the page and be refused. A break
@@ -213,9 +213,12 @@ fn thai_breaks(text: &str, fit: usize) -> String {
         if !thai(c) {
             since = 0;
         } else {
-            let consonant = ('\u{0E01}'..='\u{0E2E}').contains(&c);
+            // A syllable starts at a consonant, a leading vowel or a Thai digit.
+            let starts = ('\u{0E01}'..='\u{0E2E}').contains(&c)
+                || ('\u{0E40}'..='\u{0E44}').contains(&c)
+                || ('\u{0E50}'..='\u{0E59}').contains(&c);
             let leading = before.is_some_and(|b| ('\u{0E40}'..='\u{0E44}').contains(&b));
-            if consonant && since >= fit && before.is_some_and(thai) && !leading {
+            if starts && since >= fit && before.is_some_and(thai) && !leading {
                 out.push('\u{200B}');
                 since = 0;
             }

@@ -979,6 +979,13 @@ fn figure_atoms(found: &[(u32, u32, ClaimKind)], chars: &[char]) -> Vec<(usize, 
             if unit && after <= FIGURE_UNIT_LETTERS {
                 stop += after;
             }
+            // `12.5mg/kg`: a slash and a listed unit right after the figure.
+            if chars.get(stop) == Some(&'/') {
+                let unit = unit_len(&chars[stop + 1..]);
+                if unit > 0 {
+                    stop += 1 + unit;
+                }
+            }
             // `12\u{A0}kg`: the no-break space and a listed unit.
             if chars.get(stop) == Some(&'\u{A0}') {
                 let unit = unit_len(&chars[stop + 1..]);
@@ -1044,11 +1051,17 @@ pub(crate) fn figure_breaks(run: &str) -> Vec<u32> {
         let leads = if last {
             0
         } else {
-            gap.iter()
+            let mut leads = gap
+                .iter()
                 .rev()
                 .take_while(|&&c| leads_figure(c))
                 .count()
-                .min(gap.len() - unit)
+                .min(gap.len() - unit);
+            // `5~10`: a tilde touching the figure before it is a range, not "about" the next.
+            if !first && leads == gap.len() && gap[0] == '~' {
+                leads -= 1;
+            }
+            leads
         };
         let end = gap.len() - leads;
         if !letters {
