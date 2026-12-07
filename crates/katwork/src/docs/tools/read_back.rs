@@ -174,6 +174,8 @@ fn pdf_readable(block: &Block, own_render: bool, page_ok: bool) -> bool {
 thread_local! {
     /// Times a PDF block was normalised to a match key (a test bounds the work of many claims).
     static BLOCK_KEYS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Bytes of text normalised to match keys.
+    static KEY_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The blocks of one extraction, indexed by where a claim may be.
@@ -277,6 +279,8 @@ impl<'a> Placed<'a> {
             let own = block.key.get_or_init(|| {
                 #[cfg(test)]
                 BLOCK_KEYS.with(|n| n.set(n.get() + 1));
+                #[cfg(test)]
+                KEY_BYTES.with(|n| n.set(n.get() + block.text.len()));
                 match_key(&block.text).text
             });
             if own.contains(want) {
@@ -288,6 +292,8 @@ impl<'a> Placed<'a> {
             let joined = block.joined.get_or_init(|| {
                 #[cfg(test)]
                 BLOCK_KEYS.with(|n| n.set(n.get() + 1));
+                #[cfg(test)]
+                KEY_BYTES.with(|n| n.set(n.get() + block.text.len() + next.len()));
                 match_key(&format!("{} {next}", block.text)).text
             });
             let own_len = own.chars().count();
@@ -592,6 +598,26 @@ mod tests {
         }
         let keys = BLOCK_KEYS.with(|n| n.get());
         assert!(keys <= 3 * 300, "{keys} normalisations for 300 blocks");
+    }
+
+    #[test]
+    fn a_long_first_block_on_the_next_page_is_normalised_once_not_once_per_block() {
+        let mut blocks: Vec<Block> = (0..300)
+            .map(|i| pdf(i + 1, 0, 1, &format!("block {i} alpha bravo"), None, None))
+            .collect();
+        let long = "x".repeat(100_000);
+        blocks.push(pdf(301, 0, 2, &long, None, None));
+        let extracted = extraction(blocks, &[(1, TextLayer::Ok), (2, TextLayer::Ok)]);
+        let pages = PdfPages::new(&extracted, false).unwrap();
+        KEY_BYTES.with(|n| n.set(0));
+        for claim in 0..50 {
+            assert!(!pages.holds(1, &format!("missing claim {claim}")));
+        }
+        let bytes = KEY_BYTES.with(|n| n.get());
+        assert!(
+            bytes <= 3 * (100_000 + 300 * 30),
+            "{bytes} bytes normalised"
+        );
     }
 
     #[test]

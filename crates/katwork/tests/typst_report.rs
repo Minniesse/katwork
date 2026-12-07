@@ -2998,14 +2998,56 @@ fn cell_row(width: usize, first: &str) -> DocContent {
 
 #[test]
 fn a_thai_unit_word_after_a_figure_in_a_table_cell_renders() {
-    for figure in ["1,000บาท", "๑,๒๓๔บาท"] {
-        for width in [1, 2, 4, 6, 9] {
-            let rendered = render_pdf_report(&cell_row(width, figure), &[], &DocLimits::default())
-                .unwrap_or_else(|e| panic!("{figure} in {width} columns: {e:?}"));
-            let lines = lines_of(&pdf_text(&rendered.bytes));
+    // The shape of the first refusal: a cited or plain figure beside wordy cells. The figure
+    // needs its width reserved, so a plant that reserves none for cell figures turns it red.
+    let words = "alpha bravo charlie delta echo foxtrot golf hotel india";
+    let id = CitationId::new();
+    for figure in ["1,000บาท", "๑,๒๓๔บาท", "12,345,678บาท"] {
+        for width in [1, 2, 4, 6, 8, 10, 12] {
+            for cited in [false, true] {
+                let first = if cited {
+                    json!([claim(figure, "number", &[id])])
+                } else {
+                    json!([figure])
+                };
+                let cells: Vec<Value> = (0..width)
+                    .map(|i| {
+                        if i == 0 {
+                            first.clone()
+                        } else {
+                            json!([words])
+                        }
+                    })
+                    .collect();
+                let c = content(json!([{"type": "table", "header": [], "rows": [cells]}]));
+                let Ok(rendered) = render_pdf_report(&c, &[row(id, "s")], &DocLimits::default())
+                else {
+                    panic!("{figure} in {width} columns, cited {cited}: refused");
+                };
+                let lines = lines_of(&pdf_text(&rendered.bytes));
+                assert!(
+                    lines.iter().any(|l| key(l).contains(&key(figure))),
+                    "{figure} in {width} columns, cited {cited}: {lines:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_table_of_amounts_with_currency_codes_renders_in_narrow_cells() {
+    // Main draws these in 6 and 8 columns; each amount is whole on its line.
+    let figure = "USD100/USD200/USD300";
+    for width in [6, 8] {
+        let cells: Vec<Value> = (0..width).map(|_| json!([figure])).collect();
+        let c = content(json!([{"type": "table", "header": [], "rows": [cells]}]));
+        let rendered = render_pdf_report(&c, &[], &DocLimits::default())
+            .unwrap_or_else(|e| panic!("{width} columns: {e:?}"));
+        let lines = lines_of(&pdf_text(&rendered.bytes));
+        for amount in ["USD100", "USD200", "USD300"] {
             assert!(
-                lines.iter().any(|l| key(l).contains(&key(figure))),
-                "{figure} in {width} columns: {lines:?}"
+                lines.iter().any(|l| l.contains(amount)),
+                "{width}: {lines:?}"
             );
         }
     }
@@ -3022,5 +3064,37 @@ fn a_footnote_name_of_a_leading_vowel_and_consonant_repeated_renders() {
             .unwrap_or_else(|e| panic!("{display}: {e:?}"));
         assert!(all_pages_ok(&rendered.bytes), "{display}");
         assert!(widest_line(&pdf_text(&rendered.bytes)) <= RIGHT_MARGIN + 1.0);
+    }
+}
+
+#[test]
+fn a_thai_digit_year_in_a_long_footnote_name_is_never_split() {
+    let id = CitationId::new();
+    let thai_claim = claim("ค่าน้ำ 12.5 บาท", "number", &[id]);
+    let year = "๒๕๖๗";
+    let names = (74..=80)
+        .flat_map(|k| {
+            [
+                format!("{}{year}", "ก".repeat(k)),
+                format!("{}เก{year}", "ก".repeat(k)),
+            ]
+        })
+        .chain([format!("รายงานสรุปผลการดำเนินงานประจำปีงบประมาณ{year}")]);
+    for display in names {
+        let c = content(json!([para(vec![json!("ผู้ใหญ่ "), thai_claim.clone()])]));
+        let rendered = render_pdf_report(&c, &[row(id, &display)], &DocLimits::default())
+            .unwrap_or_else(|e| panic!("{display}: {e:?}"));
+        let lines: Vec<String> = lines_of(&pdf_text(&rendered.bytes))
+            .iter()
+            .flat_map(|b| {
+                b.split('\n')
+                    .map(|l| l.replace('\u{200B}', ""))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert!(
+            lines.iter().any(|l| l.contains(year)),
+            "{display}: {lines:?}"
+        );
     }
 }

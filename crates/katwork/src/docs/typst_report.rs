@@ -1459,6 +1459,77 @@ mod tests {
     }
 
     #[test]
+    fn a_figure_with_a_thai_unit_word_is_reserved_its_width() {
+        // The renderer's retry would hide a missing reservation, so check the template's input:
+        // the figure, which the cell's column is made as wide as; the Thai unit word may break.
+        for figure in ["1,000บาท", "๑,๒๓๔บาท", "12,345,678บาท"] {
+            let found = cell_figures(&[Inline::Text(figure.to_owned())], 40);
+            let pieces: Vec<String> = found
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| {
+                    f[0].to_string()
+                        .replace(['"', ',', '[', ']', '\u{2060}'], "")
+                })
+                .collect();
+            assert_eq!(pieces.len(), 1, "{figure}: {found}");
+            let digits = figure.trim_end_matches(char::is_alphabetic);
+            assert_eq!(pieces[0], digits.replace(',', ""), "{figure}: {found}");
+        }
+    }
+
+    #[test]
+    fn a_box_that_starts_lower_and_reaches_into_a_later_one_overlaps() {
+        // The earlier box (by left edge) sits lower: the lookup must reach down by the tallest
+        // box, or the box at bottom 100 is skipped for the one whose bottom is 102.
+        assert!(lines_overlap(&[block_of(&[
+            (1, [0.0, 100.0, 50.0, 110.0]),
+            (1, [10.0, 102.0, 60.0, 112.0]),
+        ])]));
+        // Boxes of different heights: a tall one reaches the short one beside it.
+        assert!(lines_overlap(&[block_of(&[
+            (1, [0.0, 100.0, 50.0, 140.0]),
+            (1, [10.0, 130.0, 60.0, 138.0]),
+        ])]));
+        assert!(!lines_overlap(&[block_of(&[
+            (1, [0.0, 100.0, 50.0, 140.0]),
+            (1, [10.0, 141.0, 60.0, 150.0]),
+        ])]));
+    }
+
+    #[test]
+    fn stacked_upward_or_side_by_side_the_overlap_check_still_compares_a_bounded_number_of_pairs() {
+        // Lines stacked upward: the boxes below the current one are out of its range.
+        let up: Vec<(u32, [f32; 4])> = (0..3_000)
+            .map(|i| {
+                let y = 12.0 * i as f32;
+                (1, [72.0, y, 500.0, y + 10.0])
+            })
+            .collect();
+        assert!(!lines_overlap(&[block_of(&up)]));
+        let pairs = OVERLAP_COMPARISONS.get();
+        assert!(
+            pairs <= 10 * 3_000,
+            "{pairs} pairs for 3,000 lines stacked upward"
+        );
+        // A row of cells, one box after the other at one height: a box that no longer reaches
+        // the next leaves the set.
+        let row: Vec<(u32, [f32; 4])> = (0..3_000)
+            .map(|i| {
+                let x = 20.0 * i as f32;
+                (1, [x, 100.0, x + 10.0, 110.0])
+            })
+            .collect();
+        assert!(!lines_overlap(&[block_of(&row)]));
+        let pairs = OVERLAP_COMPARISONS.get();
+        assert!(
+            pairs <= 10 * 3_000,
+            "{pairs} pairs for 3,000 boxes in a row"
+        );
+    }
+
+    #[test]
     fn own_pdf_vouches_for_its_bytes_only() {
         let own = own_pdf_for_test(b"%PDF-1.7 a");
         assert!(own.vouches_for(b"%PDF-1.7 a"));
