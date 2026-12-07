@@ -17,8 +17,8 @@ use super::pdf_layer::StrayMarks;
 use super::{
     Block, DocError, DocLimits, Locator, MediaKind, PageInfo, Rendered,
     content::{
-        ContentBlock, DocContent, Inline, PlacedClaim, WrittenContent, block_runs, cited_ordinals,
-        claim_specs, clean_text, is_bidi_control, uncited_claims,
+        ContentBlock, DocContent, Inline, PlacedClaim, UNIT_WINDOW, WrittenContent, block_runs,
+        cited_ordinals, claim_specs, clean_text, is_bidi_control, uncited_claims, unit_len,
     },
     deadline,
     tools::PdfPages,
@@ -307,34 +307,25 @@ fn drop_joined_zero_widths(text: &str) -> String {
     out
 }
 
-/// Characters `join_figure_units` examined for a unit: a test bounds the work of one call.
+// Characters `join_figure_units` examined for a unit: a test bounds the work of one call.
 #[cfg(test)]
 thread_local! {
     static UNIT_SCAN_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// `text` with the space between a figure and a short unit after it (`%`, `\u{2030}`, `\u{00B0}` or one to
-/// three Latin letters: `12 kg`) made a no-break space, so the unit is never left alone at the
-/// start of the next line.
+/// `text` with the space between a figure and a listed unit after it (`FIGURE_UNITS`: `12 kg`)
+/// made a no-break space, so the unit is never left alone at the start of the next line.
 fn join_figure_units(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     for (i, &c) in chars.iter().enumerate() {
-        let unit = &chars[(i + 1).min(chars.len())..];
-        let letters = unit
-            .iter()
-            .take_while(|c| {
-                #[cfg(test)]
-                UNIT_SCAN_STEPS.with(|steps| steps.set(steps.get() + 1));
-                c.is_ascii_alphabetic()
-            })
-            .count();
-        let short_word =
-            (1..=3).contains(&letters) && !unit.get(letters).is_some_and(|c| c.is_alphabetic());
-        let symbol = unit
-            .first()
-            .is_some_and(|c| matches!(c, '%' | '\u{2030}' | '\u{00B0}'));
-        let joins = c == ' ' && i > 0 && chars[i - 1].is_numeric() && (short_word || symbol);
+        // Only a space after a numeral looks ahead, and by a unit's length at most.
+        let joins = c == ' ' && i > 0 && chars[i - 1].is_numeric() && {
+            let window = &chars[i + 1..(i + 1 + UNIT_WINDOW).min(chars.len())];
+            #[cfg(test)]
+            UNIT_SCAN_STEPS.with(|steps| steps.set(steps.get() + window.len()));
+            unit_len(window) > 0
+        };
         out.push(if joins { '\u{A0}' } else { c });
     }
     out
@@ -623,7 +614,11 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
 /// The JSON the template reads: the title (always present, `null` when none), the laid-out
 /// blocks and, for each cited id in first-use order, its footnote text; and the claims'
 /// indexes in the order they are drawn.
-fn data(content: &DocContent, sources: &[CitationRow]) -> Result<(Vec<u8>, Vec<usize>), DocError> {
+fn data(
+    content: &DocContent,
+    sources: &[CitationRow],
+    fixed_only: bool,
+) -> Result<(Vec<u8>, Vec<usize>), DocError> {
     let by_id: HashMap<CitationId, &CitationRow> =
         sources.iter().map(|row| (row.id, row)).collect();
     let written = WrittenContent::Doc(content.clone());
@@ -638,15 +633,17 @@ fn data(content: &DocContent, sources: &[CitationRow]) -> Result<(Vec<u8>, Vec<u
     }
     let (blocks, order) = lay_out(content);
     let title = content.title.as_deref().map(|t| soften(t, HEADING_FIT));
-    let bytes = serde_json::to_vec(&json!({"title": title, "blocks": blocks, "sources": listed}))
-        .map_err(|_| DocError::Internal)?;
+    let bytes = serde_json::to_vec(
+        &json!({"title": title, "blocks": blocks, "sources": listed, "fixed_only": fixed_only}),
+    )
+    .map_err(|_| DocError::Internal)?;
     Ok((bytes, order))
 }
 
 /// `data`'s JSON, for tests that build a World of their own.
 #[doc(hidden)]
 pub fn report_data(content: &DocContent, sources: &[CitationRow]) -> Result<Vec<u8>, DocError> {
-    data(content, sources).map(|(bytes, _)| bytes)
+    data(content, sources, false).map(|(bytes, _)| bytes)
 }
 
 /// Refuses a table cell that holds a run of figures, or a piece the template cannot break (a
@@ -714,31 +711,16 @@ fn lines_overlap(blocks: &[Block]) -> bool {
     false
 }
 
-/// Renders `content` as an A4 PDF/A-2b report, with each citation a footnote after its claim.
-/// In order: refuses more than `MAX_FOOTNOTES` citation references and an estimate far past
-/// `limits.max_output_pages`; compiles (the World's font hook is the deadline's backstop);
-/// refuses more than `limits.max_output_pages` pages before exporting; exports PDF/A-2b and
-/// refuses a file over `limits.max_input_bytes`; reads the PDF back with the PDF reader and puts
-/// each cited claim on the first page, from the previous claim's, that holds its text and
-/// footnote markers. The result carries the `OwnPdf` witness for those bytes.
-pub fn render_pdf_report(
+/// One compile and export of `content`, read back and checked for text off the page or lines on
+/// top of each other. `fixed_only` makes the template give every figure column only its widest
+/// piece. Returns the PDF, what the reader found in it and the order the claims are drawn in.
+fn draw(
     content: &DocContent,
     sources: &[CitationRow],
     limits: &DocLimits,
-) -> Result<Rendered, DocError> {
-    let written = WrittenContent::Doc(content.clone());
-    let specs = claim_specs(&written);
-    let uncited = uncited_claims(&written).map_err(|_| DocError::TooComplex("text"))?;
-    let ordinals = cited_ordinals(specs.len(), &uncited);
-    let footnotes: usize = specs.iter().map(|s| s.cite.len()).sum();
-    if footnotes > MAX_FOOTNOTES {
-        return Err(DocError::TooComplex("footnotes"));
-    }
-    if page_estimate(content) > limits.max_output_pages as usize * 3 / 2 {
-        return Err(DocError::TooComplex("pages"));
-    }
-    check_cell_figures(content)?;
-    let (data, order) = data(content, sources)?;
+    fixed_only: bool,
+) -> Result<(Vec<u8>, super::Extracted, Vec<usize>), DocError> {
+    let (data, order) = data(content, sources, fixed_only)?;
     let world = ReportWorld::new(data);
     let _evict = EvictOnDrop;
     let compiled = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -783,6 +765,43 @@ pub fn render_pdf_report(
     if lines_overlap(&extracted.blocks) {
         return Err(DocError::TooComplex("overflow"));
     }
+    Ok((bytes, extracted, order))
+}
+
+/// Renders `content` as an A4 PDF/A-2b report, with each citation a footnote after its claim.
+/// In order: refuses more than `MAX_FOOTNOTES` citation references and an estimate far past
+/// `limits.max_output_pages`; compiles (the World's font hook is the deadline's backstop);
+/// refuses more than `limits.max_output_pages` pages before exporting; exports PDF/A-2b and
+/// refuses a file over `limits.max_input_bytes`; reads the PDF back with the PDF reader and puts
+/// each cited claim on the first page, from the previous claim's, that holds its text and
+/// footnote markers. The result carries the `OwnPdf` witness for those bytes.
+pub fn render_pdf_report(
+    content: &DocContent,
+    sources: &[CitationRow],
+    limits: &DocLimits,
+) -> Result<Rendered, DocError> {
+    let written = WrittenContent::Doc(content.clone());
+    let specs = claim_specs(&written);
+    let uncited = uncited_claims(&written).map_err(|_| DocError::TooComplex("text"))?;
+    let ordinals = cited_ordinals(specs.len(), &uncited);
+    let footnotes: usize = specs.iter().map(|s| s.cite.len()).sum();
+    if footnotes > MAX_FOOTNOTES {
+        return Err(DocError::TooComplex("footnotes"));
+    }
+    if page_estimate(content) > limits.max_output_pages as usize * 3 / 2 {
+        return Err(DocError::TooComplex("pages"));
+    }
+    check_cell_figures(content)?;
+    // A table gets the width of its whole figures when it has room. If that layout overflows, the
+    // table is drawn once more with the width of the widest piece of each figure, as before.
+    let has_table = content
+        .blocks
+        .iter()
+        .any(|block| matches!(block, ContentBlock::Table { .. }));
+    let (bytes, extracted, order) = match draw(content, sources, limits, false) {
+        Err(DocError::TooComplex("overflow")) if has_table => draw(content, sources, limits, true)?,
+        drawn => drawn?,
+    };
     let pages = PdfPages::new(&extracted, true)?;
     let last = extracted.pages.len() as u32;
     let mut claims: Vec<Option<PlacedClaim>> = vec![None; specs.len()];

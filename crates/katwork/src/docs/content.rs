@@ -883,6 +883,32 @@ const FIGURE_SPAN_LETTERS: usize = 4;
 /// `5kg`): a unit or a currency code. A longer stretch is a word.
 const FIGURE_UNIT_LETTERS: usize = 3;
 
+/// The units and currency codes that stay with the figure before them across a space (`12 kg`,
+/// `5 %`, `1,000 THB`), written as here: any other word after a figure (`12 and 13`) is prose and
+/// may start the next line.
+pub(crate) const FIGURE_UNITS: [&str; 22] = [
+    "%", "\u{2030}", "\u{00B0}", "kg", "g", "mg", "km", "m", "cm", "mm", "l", "ml", "h", "min",
+    "s", "ms", "USD", "THB", "EUR", "JPY", "GBP", "CNY",
+];
+/// The characters `unit_len` looks at: the longest unit and the one after it.
+pub(crate) const UNIT_WINDOW: usize = 4;
+
+/// The length in characters of the listed unit that `after` starts with, 0 for none. A unit of
+/// letters must not run into a longer word (`12 mins`, `12 kgs`). Looks at `UNIT_WINDOW` characters.
+pub(crate) fn unit_len(after: &[char]) -> usize {
+    let after = &after[..after.len().min(UNIT_WINDOW)];
+    FIGURE_UNITS
+        .iter()
+        .filter_map(|unit| {
+            let n = unit.chars().count();
+            let hit = after.len() >= n && unit.chars().zip(after).all(|(u, &c)| u == c);
+            let word = unit.ends_with(|c: char| c.is_alphabetic());
+            (hit && !(word && after.get(n).is_some_and(|c| c.is_alphabetic()))).then_some(n)
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 /// Whether `c` stays with the figure after it where a line breaks: a sign, a comparison sign
 /// or a currency symbol (`+5`, `<5`, `$5`).
 fn leads_figure(c: char) -> bool {
@@ -902,7 +928,7 @@ fn leads_figure(c: char) -> bool {
 
 /// The figures of `chars` as the template keeps them whole, as code-point ranges, merged where
 /// they overlap or touch: each span of the scanner (a date is one) with the stretch of up to
-/// `FIGURE_UNIT_LETTERS` letters that touches it, and a short unit after a no-break space
+/// `FIGURE_UNIT_LETTERS` letters that touches it, and a listed unit after a no-break space
 /// (`12\u{A0}kg`, `12\u{A0}%`). A span with more than `FIGURE_SPAN_LETTERS` letters in it that is no
 /// date is a word that holds numbers (`Total1,234.50`, `123456789012kilograms`, a hash): each run
 /// of non-letters with a numeral in it stays whole, with no letters joined to it, and only the
@@ -951,19 +977,11 @@ fn figure_atoms(found: &[(u32, u32, ClaimKind)], chars: &[char]) -> Vec<(usize, 
             if unit && after <= FIGURE_UNIT_LETTERS {
                 stop += after;
             }
-            // `12\u{A0}kg`: the no-break space and a short unit that is no word.
+            // `12\u{A0}kg`: the no-break space and a listed unit.
             if chars.get(stop) == Some(&'\u{A0}') {
-                let unit = &chars[stop + 1..];
-                let letters = unit.iter().take_while(|c| c.is_ascii_alphabetic()).count();
-                if (1..=FIGURE_UNIT_LETTERS).contains(&letters)
-                    && !unit.get(letters).is_some_and(|c| c.is_alphabetic())
-                {
-                    stop += 1 + letters;
-                } else if unit
-                    .first()
-                    .is_some_and(|c| matches!(c, '%' | '\u{2030}' | '\u{00B0}'))
-                {
-                    stop += 2;
+                let unit = unit_len(&chars[stop + 1..]);
+                if unit > 0 {
+                    stop += 1 + unit;
                 }
             }
             (start, stop)

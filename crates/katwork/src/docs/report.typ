@@ -56,12 +56,17 @@
       let fixed = range(n).map(j => calc.max(0pt, ..b.figures.map(r => figure_width(r.at(j)))))
       let whole = range(n).map(j => calc.max(0pt, ..b.figures.map(r => whole_width(r.at(j)))))
       let fits = natural.sum() + n * 4pt <= size.width
-      // The widest word a column cannot break (a Thai word counts whole, which only over-estimates).
-      let word(c) = plain(c).replace("\u{200b}", " ").split(" ").map(w => measure(w).width)
+      // The widest word a column cannot break. A word with a Thai letter in it breaks where Typst
+      // finds a word inside it, so it counts as one syllable; one that cannot break at all runs
+      // off the page, and the render is then made again with `fixed_only`.
+      let thai(w) = w.clusters().any(k => k >= "\u{0e00}" and k <= "\u{0e7f}")
+      let syllable = measure("\u{0e01}\u{0e35}\u{0e49}").width
+      let word(c) = plain(c).replace("\u{200b}", " ").split(" ").map(w => if thai(w) { syllable } else { measure(w).width })
       let widest = range(n).map(j => calc.max(0pt, ..b.rows.map(r => calc.max(0pt, ..word(r.at(j))))))
       // Whole tokens only where every column still keeps its widest word, else the pieces.
       let roomy = range(n).map(j => calc.max(whole.at(j), widest.at(j)) + 4pt).sum() <= size.width
-      let given = if roomy { whole } else { fixed }
+      let roomy = roomy and not data.fixed_only
+      let given = range(n).map(j => if roomy { calc.max(whole.at(j), widest.at(j)) } else { fixed.at(j) })
       let columns = range(n).map(j => if fits or fixed.at(j) == 0pt { auto } else { given.at(j) + 4pt })
       table(columns: columns, inset: 2pt,
         ..b.rows.enumerate().map(((i, r)) => r.map(c => cell(i, c))).flatten())
