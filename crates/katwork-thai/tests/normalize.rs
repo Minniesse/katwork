@@ -753,6 +753,13 @@ fn the_sara_am_reorder_loses_nothing_and_agrees_with_the_match_key() {
         after.sort_unstable();
         assert_eq!(before, after, "a permutation: {text:?}");
         assert_eq!(fix_sara_am_order(&once), once, "idempotent: {text:?}");
+        // Only the four tone marks ever move: without them the text is as typed.
+        let bare = |t: &str| -> String {
+            t.chars()
+                .filter(|c| !('\u{0E48}'..='\u{0E4B}').contains(c))
+                .collect()
+        };
+        assert_eq!(bare(&text), bare(&once), "only tone marks move: {text:?}");
         assert_eq!(
             match_key(&text).text,
             match_key(&once).text,
