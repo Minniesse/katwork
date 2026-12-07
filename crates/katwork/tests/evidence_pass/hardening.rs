@@ -207,6 +207,82 @@ async fn one_slow_output_does_not_starve_the_next(opts: PgPoolOptions, conn: PgC
     env.pool.close().await;
 }
 
+/// A cut-off output's `unavailable` record starts inside the reserve its slot keeps back and
+/// runs under the slot's end, not the pass's expired deadline. No clock decides it: another
+/// connection holds the output's artifact row, so the pass waits for its lock until its deadline,
+/// and the record then waits for the same lock until the slot's end. Seeing a second lock wait,
+/// after the pass's own, shows the record started with time left; a slot with no reserve, or a
+/// record given the pass's deadline, never sends it (#244).
+#[sqlx::test(migrations = "./migrations")]
+async fn a_cut_off_output_gets_its_reserve_to_record_unavailable(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let env = patient(opts, conn).await;
+    let (src, cite) = env.cited(THAI).await;
+    let version = env
+        .write_docx_claims("a", json!([claim(THAI, "number", &[cite])]))
+        .await;
+    let artifact: Uuid =
+        sqlx::query_scalar("SELECT artifact_id FROM artifact_versions WHERE id = $1")
+            .bind(version)
+            .fetch_one(&env.pool)
+            .await
+            .unwrap();
+    let mut holder = sqlx::PgConnection::connect_with(&env.pool.connect_options())
+        .await
+        .unwrap();
+    sqlx::query("BEGIN").execute(&mut holder).await.unwrap();
+    sqlx::query("SELECT 1 FROM artifacts WHERE id = $1 FOR UPDATE")
+        .bind(artifact)
+        .execute(&mut holder)
+        .await
+        .unwrap();
+    let mut observer = sqlx::PgConnection::connect_with(&env.pool.connect_options())
+        .await
+        .unwrap();
+    let ex = fake(&[&src]);
+    // One output, so its slot is the whole window: the pass ends 2 s before it (the reserve).
+    let timed = pass::PassEnv {
+        deadline: Some(tokio::time::Instant::now() + std::time::Duration::from_secs(10)),
+        // Longer than the window, so only the deadline ends a lock wait.
+        lock_timeout: std::time::Duration::from_secs(60),
+        ..env.env(&ex)
+    };
+    let work = pass::verify_run(&timed, RunId(env.f.run));
+    tokio::pin!(work);
+    let mut waits = std::collections::BTreeSet::new();
+    let outcomes = loop {
+        tokio::select! {
+            biased;
+            done = &mut work => break done.unwrap(),
+            () = tokio::task::yield_now() => {
+                // Transactions that queue on a row lock in this test's own database; sibling
+                // tests of the cluster queue in theirs.
+                let queued: Vec<String> = sqlx::query_scalar(
+                    "SELECT pid::text || ' ' || xact_start::text FROM pg_stat_activity
+                      WHERE datname = current_database() AND wait_event_type = 'Lock'
+                        AND query ILIKE '%FOR SHARE%'",
+                )
+                .fetch_all(&mut observer)
+                .await
+                .unwrap();
+                waits.extend(queued);
+            }
+        }
+    };
+    sqlx::query("ROLLBACK").execute(&mut holder).await.unwrap();
+    // The lock never came, so the record could not commit: the pass leaves no outcome.
+    assert!(outcomes.is_empty(), "{outcomes:?}");
+    assert!(
+        waits.len() >= 2,
+        "the record of the cut-off output never waited on its lock: {waits:?}"
+    );
+    observer.close().await.unwrap();
+    holder.close().await.unwrap();
+    env.pool.close().await;
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn frozen_stable_ids_must_match_the_fresh_block(pool: PgPool) {
     use katwork::docs::Locator;
