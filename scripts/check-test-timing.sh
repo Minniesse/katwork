@@ -62,6 +62,41 @@ TEST_ATTR = re.compile(r'#!?\[\s*(?:cfg\s*\(([^\]]*)\)|((?:\w+::)*test)\b[^\]]*)
 FN = re.compile(r'\bfn\s+(\w+)')
 
 
+CLOSURE = re.compile(r'(?:(?<=[(,={;])|(?<=\bmove)|(?<=\breturn))\s*(?:move\s+)?\|([^|{}();]*)\|')
+
+
+def delimiter_spans(code):
+    """(open, close) offsets of every balanced (), [] and {} pair."""
+    out, stack = [], []
+    for i, ch in enumerate(code):
+        if ch in '([{':
+            stack.append((ch, i))
+        elif ch in ')]}' and stack:
+            out.append((stack.pop()[1], i))
+    return out
+
+
+def closure_end(code, k):
+    """The end of a closure body that starts at k: its block, or the expression up to the first
+    `;` or `,` outside brackets, or the bracket that closes the enclosing call."""
+    m = re.match(r'\s*(?:->[^{;]*)?', code[k:])
+    k += m.end()
+    if code[k:k + 1] == '{':
+        return match_close(code, k, '{', '}')
+    depth = 0
+    for i in range(k, len(code)):
+        c = code[i]
+        if c in '([{':
+            depth += 1
+        elif c in ')]}':
+            if depth == 0:
+                return i
+            depth -= 1
+        elif c in ';,' and depth == 0:
+            return i
+    return len(code)
+
+
 def split_args(text):
     args, depth, cur = [], 0, ''
     for ch in text:
@@ -161,24 +196,41 @@ def hits_in(rel, raw):
     def owner(p):  # the innermost fn containing p, or None outside any fn
         inside = [f for f in fns if f[0] <= p <= f[1]]
         return max(inside, key=lambda f: f[0]) if inside else None
-    binds = [(m.start(), owner(m.start()), m) for m in BIND.finditer(code)]
+    spans = delimiter_spans(code)
+
+    def scope_end(p):  # the close of the innermost (), [] or {} holding p; the file's end outside any
+        inside = [c for o, c in spans if o < p < c]
+        return min(inside) if inside else len(code)
+    # (visible from, owner fn, name, resolvable initializer or None, visible until)
+    binds = []
+    for m in BIND.finditer(code):
+        init = None if re.match(r'let\s+mut\b', m.group(0)) else m.group(2)
+        binds.append((m.end(), owner(m.start()), m.group(1), init, scope_end(m.start())))
+    for m in CLOSURE.finditer(code):
+        # a closure parameter shadows an outer name inside the closure body and nothing after it
+        end = closure_end(code, m.end())
+        for arg in split_args(m.group(1)):
+            for name in re.findall(r'\b(?!mut\b|ref\b)[A-Za-z_]\w*\b', arg.split(':', 1)[0]):
+                binds.append((m.end(), owner(m.start()), name, None, end))
+    binds.sort(key=lambda b: b[0])
     env_cache = {}
 
     def env_at(p):
-        """Names usable at p: file-level const/static, and the `let`/const bindings of the same fn
-        before p (the last one wins). A `let mut` is unresolved. shortcut: block scopes inside a
-        fn are not tracked, so a binding in a closed inner block still resolves after it."""
+        """Names usable at p: the const/static/`let` bindings whose block (or macro body, or closure
+        body) holds p, declared before it, and those of the same fn; the last one wins. A `let mut`
+        and a closure parameter are unresolved. shortcut: a binding is visible from its end to the
+        end of its block, so `let` inside a loop body is read as straight-line code."""
         here = owner(p)
         if (here, p) in env_cache:
             return env_cache[(here, p)]
         env = {}
-        for pos, own, m in binds:
-            if own is None or (own == here and pos < p):
-                v = None if re.match(r'let\s+mut\b', m.group(0)) else number(m.group(2), env)
+        for pos, own, name, init, until in binds:
+            if pos < p <= until and (own is None or own == here):
+                v = None if init is None else number(init, env)
                 if v is None:
-                    env.pop(m.group(1), None)
+                    env.pop(name, None)
                 else:
-                    env[m.group(1)] = v
+                    env[name] = v
         env_cache[(here, p)] = env
         return env
     skip = []
