@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Plan for the test-under-load job.
 
-  git diff --name-only BASE...HEAD | ci-load-plan.py targets   one line per package: `<package> <cargo target args>`
+  git diff --name-only BASE...HEAD | ci-load-plan.py targets   one line per target: `<package> <cargo target args>`
   ci-load-plan.py skips LISTING PACKAGE [CARGO TARGET ARGS]    full test paths to pass as `--skip P --exact`; LISTING is
                                                                the `cargo test -- --list` output of one package and
                                                                target run (for example `a --test one`)
@@ -67,7 +67,7 @@ def closure(src):
 
 
 def targets(paths, meta, root):
-    """One line per package: `<package> <cargo target args>`, for the tests the paths change."""
+    """One line per package and target: `<package> <one cargo target arg>`, for the tests the paths change."""
     root = root.rstrip('/') + '/'
     members = {p['name']: p for p in meta['packages'] if p['id'] in meta['workspace_members']}
     by_dir = {os.path.dirname(p['manifest_path']).removeprefix(root): n for n, p in members.items()}
@@ -154,7 +154,9 @@ def targets(paths, meta, root):
         else:
             if not path.endswith('.rs'):
                 all_tests(crate)
-    return [f'{n} ' + ' '.join(sorted(a, key=lambda x: (x != '--lib', x))) for n, a in sorted(chosen.items()) if a]
+    # one line per target: libtest applies one skip list to every binary of an invocation, so a
+    # line naming two targets would drop a debt test's namesake in the other one
+    return [f'{n} {arg}' for n, a in sorted(chosen.items()) for arg in sorted(a, key=lambda x: (x != '--lib', x))]
 
 
 def render(lines):
