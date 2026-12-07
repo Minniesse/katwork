@@ -21,7 +21,7 @@ from rust_test_source import item_end, strip
 TIMERS = ('sleep', 'sleep_until', 'timeout', 'timeout_at', 'interval', 'interval_at')
 ANY = '|'.join(TIMERS)
 USE = re.compile(r'\buse\s[^;]*;')
-QUALIFIED = re.compile(r'\b(?:tokio\s*::\s*)?time\s*::\s*(' + ANY + r')\b')
+IMPL = re.compile(r'\bmod\s+(\w+)\s*\{|(?:^|(?<=[;{}\]]))\s*(?:unsafe\s+)?impl\b([^{;]*)\{', re.M)
 FN = re.compile(r'\bfn\s+(\w+)')
 
 # (name, files, allow-list text, expected new hits, expected allow-list problems)
@@ -83,26 +83,87 @@ CASES = [
 ]
 
 
+def use_paths(text):
+    """(path, alias or None) for every leaf of one `use` statement's tree."""
+    toks = re.findall(r'::|[{},*;]|\w+', text)[1:]  # without `use`
+    pos = 0
+
+    def tree(prefix):
+        nonlocal pos
+        path, out = list(prefix), []
+        while pos < len(toks):
+            t = toks[pos]
+            if t == '::':
+                pos += 1
+            elif t == '{':
+                pos += 1
+                while True:
+                    out += tree(path)
+                    if pos < len(toks) and toks[pos] == ',':
+                        pos += 1
+                        continue
+                    break
+                if pos < len(toks) and toks[pos] == '}':
+                    pos += 1
+                return out
+            elif t in (',', '}', ';'):
+                break
+            elif t == 'as' and pos + 1 < len(toks):
+                out.append((tuple(path), toks[pos + 1]))
+                pos += 2
+                return out
+            else:
+                path.append(t)
+                pos += 1
+        if len(path) > len(prefix):
+            out.append((tuple(path), None))
+        return out
+    return tree([])
+
+
 def imported(code):
-    """{local name: timer} from the `use tokio::time...` statements; shortcut: `use tokio::time as t`
-    is not followed, upgrade to a syn-based scan if it shows up."""
-    names = {}
-    for u in USE.finditer(code):
-        if 'tokio' not in u.group(0):
+    """(functions, modules): {local name: timer} and the local names of the tokio::time module,
+    from the file's `use` statements. shortcut: a re-export (`pub use tokio::time::sleep as nap;`
+    in one file, `use super::nap;` in another) and a timer function bound to a local are not
+    followed; upgrade to a syn-based scan if they show up."""
+    funcs, mods, roots = {}, set(), {'tokio'}
+    leaves = [leaf for u in USE.finditer(code) if 'tokio' in u.group(0) for leaf in use_paths(u.group(0))]
+    for path, alias in leaves:  # `use tokio as tk;`
+        if path == ('tokio',) and alias:
+            roots.add(alias)
+    for path, alias in leaves:
+        if not path or path[0] not in roots:
             continue
-        for m in re.finditer(r'\btime\s*::\s*(\*|\{[^}]*\}|\w+(?:\s+as\s+\w+)?)', u.group(0)):
-            body = m.group(1)
-            if body == '*':
-                names.update({t: t for t in TIMERS})
-                continue
-            for item in re.findall(r'\b(\w+)(?:\s+as\s+(\w+))?', body.strip('{}')):
-                if item[0] in TIMERS:
-                    names[item[1] or item[0]] = item[0]
-    return names
+        rest = path[1:]
+        if rest == ('time',) or rest == ('time', 'self'):
+            mods.add(alias or 'time')
+        elif rest == ('*',):
+            mods.add('time')
+        elif len(rest) == 2 and rest[0] == 'time' and rest[1] in TIMERS:
+            funcs[alias or rest[1]] = rest[1]
+        elif rest == ('time', '*'):
+            funcs.update({t: t for t in TIMERS})
+    return funcs, mods, roots
+
+
+def owners(code):
+    """(start, end, name) of every `mod x {}` and `impl [Trait for] Type {}` block."""
+    out = []
+    for m in IMPL.finditer(code):
+        name = m.group(1)
+        if name is None:
+            head = re.sub(r'^\s*<[^{]*?>(?=\s)', '', m.group(2))
+            head = head.split(' for ', 1)[-1]
+            paths = re.findall(r'[A-Za-z_]\w*(?:::\w+)*', re.sub(r'\b(?:dyn|mut|where)\b.*', '', head))
+            name = paths[0].split('::')[-1] if paths else '?'
+        out.append((m.start(), item_end(code, m.start()), name))
+    return out
 
 
 def scan(root):
-    """(relative path, line, enclosing fn or -, matched text) for every timer in a support file."""
+    """(relative path, line, key of the enclosing fn, matched text) for every timer in a support file.
+    The key is `Owner::fn` inside a module or impl (outermost first), `fn` at file level, and `-`
+    outside any fn."""
     root = pathlib.Path(root)
     out = []
     for path in sorted((root / 'crates').rglob('*.rs')):
@@ -110,17 +171,24 @@ def scan(root):
         if '/tests/support/' not in '/' + rel or '/target/' in rel:
             continue
         code = strip(path.read_text(errors='replace'))
-        names = imported(code)
+        funcs, mods, roots = imported(code)
         body = USE.sub(lambda m: ' ' * len(m.group(0)), code)
-        hits = [(m.start(), m.group(0)) for m in QUALIFIED.finditer(body)]
-        for local in names:
+        head = r'(?<![\w:])(?:::)?(?:(?:' + '|'.join(map(re.escape, roots)) + r')\s*::\s*time'
+        if mods:
+            head += '|' + '|'.join(map(re.escape, sorted(mods)))
+        qualified = re.compile(head + r')\s*::\s*(' + ANY + r')\b')
+        hits = [(m.start(), m.group(0)) for m in qualified.finditer(body)]
+        for local in funcs:
             for m in re.finditer(r'(?<![\w:.])' + local + r'\s*\(', body):
                 if not re.search(r'\bfn\s*\Z', body[:m.start()]):
                     hits.append((m.start(), local))
         fns = [(m.start(), item_end(code, m.start()), m.group(1)) for m in FN.finditer(code)]
+        blocks = owners(code)
         for pos, text in sorted(hits):
             inside = [(b - a, name) for a, b, name in fns if a <= pos <= b]
-            out.append((rel, code.count('\n', 0, pos) + 1, min(inside)[1] if inside else '-', re.sub(r'\s+', '', text)))
+            fn = min(inside)[1] if inside else '-'
+            chain = [name for a, b, name in sorted(blocks) if a <= pos <= b]
+            out.append((rel, code.count('\n', 0, pos) + 1, '::'.join(chain + [fn]), re.sub(r'\s+', '', text)))
     return out
 
 
