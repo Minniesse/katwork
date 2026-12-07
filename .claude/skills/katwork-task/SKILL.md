@@ -46,7 +46,11 @@ One plan task per branch, one PR, stacked on the task it depends on. Sonnet buil
    git fetch origin && python3 -IB scripts/check-test-first.py "$(git merge-base origin/<PR base> HEAD)" HEAD
    ```
 
-   `scripts/tests/test-first.py` only tests the guard itself and passes on any branch, so it proves nothing here. If the PR changes `scripts/check-test-first.py` or its test classification, also run the base branch's copy (`git show origin/<PR base>:scripts/check-test-first.py > <scratch file>` and run that), because CI runs the base's copy.
+   `scripts/tests/test-first.py` only tests the guard itself and passes on any branch, so it proves nothing here. If the PR changes `scripts/check-test-first.py`, `scripts/rust_test_source.py` or its test classification, also run the base branch's copy of both files from an empty scratch folder, because CI runs the base's copy, and push only on `test-first: OK` from that run too:
+
+   ```sh
+   g=$(mktemp -d) && for f in check-test-first.py rust_test_source.py; do git show origin/<PR base>:scripts/$f > "$g/$f"; done && python3 -IB "$g/check-test-first.py" "$(git merge-base origin/<PR base> HEAD)" HEAD
+   ```
 
 7. **Push and open the PR** against the base from step 2:
 
@@ -64,7 +68,7 @@ One plan task per branch, one PR, stacked on the task it depends on. Sonnet buil
    - **Tests**: each new test file and what its tests prove, the red output of each new test from before its code existed, then each check from step 5 and the test-first guard with its result
    - **Ambiguity rulings**: every place the plan was unclear and what you chose
    - **Out of scope**: what the task leaves for later tasks
-   - **Written by**: your model and the task's Builder line; trust-core changes (approval, policy, evidence, sandbox) also flag that they need a security review, which the Opus reviewer gives
+   - **Written by**: your model and the task's Builder line; on an `Opus` Builder line, state that you followed the Opus planner's step plan given with the task; trust-core changes (approval, policy, evidence, sandbox) also flag that they need a security review, which the Opus reviewer gives
 
    Done when the PR is open against the right base, CI is green on its head (`gh pr checks <n>`; without GraphQL, `gh api 'repos/{owner}/{repo}/commits/<sha>/check-runs?per_page=100'`), and the body has every item. Then hand off: the two reviewers, the verifier and the coordinator's merge gate take it from here.
 
