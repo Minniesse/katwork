@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::{DocError, deadline};
+use super::{DocError, deadline, pdf_layer::StrayMarks};
 use crate::{
     evidence::{
         claim::{ClaimKind, Derive, MAX_CLAIM_CHARS, NewClaim},
@@ -566,16 +566,73 @@ pub fn stray_start_in_sheets(sheets: &[SheetSpec]) -> Result<(), String> {
     Ok(())
 }
 
+/// The first Thai mark with no consonant base in a run, given as its texts and whether each is
+/// a cited claim. The one rule of the PDF, DOCX and XLSX writers: the run is read as one line, and
+/// a cited claim is followed by its footnote marker `[n]`, so a mark right after it stands on `]`.
+pub(crate) fn first_stray_in_run<'a>(
+    parts: impl IntoIterator<Item = (&'a str, bool)>,
+) -> Option<char> {
+    let mut marks = StrayMarks::default();
+    for (text, cited) in parts {
+        if let Some(c) = text.chars().find_map(|c| marks.push(c)) {
+            return Some(c);
+        }
+        if cited {
+            marks.push(']');
+        }
+    }
+    None
+}
+
+fn stray_in_run(run: &[Inline], at: impl FnOnce() -> String) -> Result<(), String> {
+    let parts = run.iter().map(|inline| match inline {
+        Inline::Text(text) => (text.as_str(), false),
+        Inline::Claim(c) => (c.claim.text.as_str(), !c.claim.cite.is_empty()),
+    });
+    match first_stray_in_run(parts) {
+        Some(c) => Err(format!("stray_thai_mark U+{:04X} {}", c as u32, at())),
+        None => Ok(()),
+    }
+}
+
+fn stray_in_text(text: &str, at: impl FnOnce() -> String) -> Result<(), String> {
+    match first_stray_in_run([(text, false)]) {
+        Some(c) => Err(format!("stray_thai_mark U+{:04X} {}", c as u32, at())),
+        None => Ok(()),
+    }
+}
+
 /// Refuses a Thai mark with no consonant base in a run (a paragraph, list item or cell, its
-/// inlines joined), by the rule the PDF writer applies: `stray_thai_mark U+XXXX <place>`.
-/// Run after `check_doc` and `stray_start_in_doc`.
-pub fn stray_mark_in_doc(_content: &DocContent) -> Result<(), String> {
+/// inlines joined), by the rule the PDF writer applies: `stray_thai_mark U+XXXX <place>`
+/// (`block:<n>`, 0 for the title). Run after `check_doc` and `stray_start_in_doc`.
+pub fn stray_mark_in_doc(content: &DocContent) -> Result<(), String> {
+    if let Some(title) = &content.title {
+        stray_in_text(title, || "block:0".into())?;
+    }
+    for (n, block) in content.blocks.iter().enumerate() {
+        for run in block_runs(block) {
+            stray_in_run(run, || format!("block:{}", n + 1))?;
+        }
+    }
     Ok(())
 }
 
 /// `stray_mark_in_doc` for a workbook: the place is `cell:<Sheet>!<A1>` or `sheet:<Sheet>`.
 /// Run after `check_sheets` and `stray_start_in_sheets`.
-pub fn stray_mark_in_sheets(_sheets: &[SheetSpec]) -> Result<(), String> {
+pub fn stray_mark_in_sheets(sheets: &[SheetSpec]) -> Result<(), String> {
+    for sheet in sheets {
+        stray_in_text(&sheet.name, || format!("sheet:{}", sheet.name))?;
+        for (r, row) in sheet.rows.iter().enumerate() {
+            for (c, cell) in row.iter().enumerate() {
+                let text = match cell {
+                    CellSpec::Text(text) => text,
+                    CellSpec::Claim(inline) => &inline.claim.text,
+                    CellSpec::Empty | CellSpec::Number(_) => continue,
+                };
+                stray_in_text(text, || cell_location(&sheet.name, r, c))?;
+            }
+        }
+    }
     Ok(())
 }
 
