@@ -446,6 +446,7 @@ impl Tool for WritePdfReport {
         let args: DocxArgs = serde_json::from_value(args)
             .map_err(|_| ToolError::InvalidArgs("write_pdf_report".into()))?;
         let mut content = args.content;
+        crate::docs::typst_report::strip_word_joiners(&mut content);
         check_doc(&mut content).map_err(|e| ToolError::InvalidArgs(e.0.into()))?;
         crate::docs::typst_report::check_pdf_content(&content).map_err(ToolError::InvalidArgs)?;
         let name = output_name(&args.name, "pdf")?;

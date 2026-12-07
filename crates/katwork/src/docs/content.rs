@@ -875,35 +875,200 @@ fn spans(
     Ok(found)
 }
 
-/// Where a renderer may break a line in `run`, a run of figures: the code-point offsets, one
-/// between each figure the scanner finds and the next that starts after it, with something between
-/// them that is no comma (`–`, `→`, `-`; a comma is a digit separator the scanner may split a long
-/// figure at, `-1012,456.890,2`). The break goes after the gap's own dash, arrow or symbol, and
-/// before a sign or currency symbol that leads the next figure (`€`, `+`, `±`) even where the
-/// scanner leaves it out of the figure, so a sign stays with its digits. Never inside a figure.
-/// Empty when the scan is too long.
+/// The most letters a span of the scanner may hold and still be one unbreakable figure
+/// (`1920x1080x2160`, `ID12345678`): a longer stretch of letters with a digit in it is a word
+/// that happens to hold a number (`abcdefghij5klmnopqrst`), and breaks like any other word.
+const FIGURE_SPAN_LETTERS: usize = 4;
+/// The most letters in one stretch touching a figure that belong to it (`USD1,234,567.89`,
+/// `5kg`): a unit or a currency code. A longer stretch is a word.
+const FIGURE_UNIT_LETTERS: usize = 3;
+
+/// The units and currency codes that stay with the figure before them across a space (`12 kg`,
+/// `5 %`, `1,000 THB`), written as here: any other word after a figure (`12 and 13`) is prose and
+/// may start the next line.
+pub(crate) const FIGURE_UNITS: [&str; 49] = [
+    "%", "\u{2030}", "\u{00B0}", "kg", "g", "mg", "km", "m", "cm", "mm", "l", "ml", "L", "mL", "t",
+    "h", "min", "s", "ms", "kW", "kWh", "MW", "GW", "GB", "MB", "TB", "MHz", "M", "bn", "K", "B",
+    "pp", "bps", "USD", "THB", "EUR", "JPY", "GBP", "CNY", "SGD", "HKD", "AUD", "CHF", "MYR",
+    "KRW", "INR", "VND", "IDR", "PHP",
+];
+/// The characters `unit_len` looks at: the longest unit and the one after it.
+pub(crate) const UNIT_WINDOW: usize = 4;
+
+/// The length in characters of the listed unit that `after` starts with, 0 for none. A unit of
+/// letters must not run into a longer word (`12 mins`, `12 kgs`). Looks at `UNIT_WINDOW` characters.
+pub(crate) fn unit_len(after: &[char]) -> usize {
+    let after = &after[..after.len().min(UNIT_WINDOW)];
+    FIGURE_UNITS
+        .iter()
+        .filter_map(|unit| {
+            let n = unit.chars().count();
+            let hit = after.len() >= n && unit.chars().zip(after).all(|(u, &c)| u == c);
+            let word = unit.ends_with(|c: char| c.is_alphabetic());
+            (hit && !(word && after.get(n).is_some_and(|c| c.is_alphabetic()))).then_some(n)
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// Whether `c` stays with the figure after it where a line breaks: a sign, a comparison sign
+/// or a currency symbol (`+5`, `<5`, `$5`).
+fn leads_figure(c: char) -> bool {
+    matches!(
+        c,
+        '+' | '\u{00B1}'
+            | '\u{2213}'
+            | '<'
+            | '>'
+            | '~'
+            | '\u{2264}'
+            | '\u{2265}'
+            | '\u{2248}'
+            | '\u{2260}'
+    ) || is_currency(c)
+}
+
+/// The figures of `chars` as the template keeps them whole, as code-point ranges, merged where
+/// they overlap or touch: each span of the scanner (a date is one) with the stretch of up to
+/// `FIGURE_UNIT_LETTERS` letters that touches it, and a listed unit after a no-break space
+/// (`12\u{A0}kg`, `12\u{A0}%`). A span with more than `FIGURE_SPAN_LETTERS` letters in it that is no
+/// date is a word that holds numbers (`Total1,234.50`, `123456789012kilograms`, a hash): each run
+/// of non-letters with a numeral in it stays whole, with no letters joined to it, and only the
+/// letters may break.
+fn figure_atoms(found: &[(u32, u32, ClaimKind)], chars: &[char]) -> Vec<(usize, usize)> {
+    let letters = |range: &[char]| range.iter().filter(|c| c.is_alphabetic()).count();
+    // Each core with whether the letters touching it may join it.
+    let mut cores: Vec<(usize, usize, bool)> = Vec::with_capacity(found.len());
+    for &(start, stop, kind) in found {
+        let (start, stop) = (start as usize, stop as usize);
+        if kind == ClaimKind::Date || letters(&chars[start..stop]) <= FIGURE_SPAN_LETTERS {
+            cores.push((start, stop, true));
+            continue;
+        }
+        let mut at = start;
+        while at < stop {
+            if chars[at].is_alphabetic() {
+                at += 1;
+                continue;
+            }
+            let end = chars[at..stop]
+                .iter()
+                .position(|c| c.is_alphabetic())
+                .map_or(stop, |n| at + n);
+            if chars[at..end].iter().any(|c| c.is_numeric()) {
+                cores.push((at, end, false));
+            }
+            at = end;
+        }
+    }
+    let mut atoms: Vec<(usize, usize)> = cores
+        .into_iter()
+        .map(|(mut start, mut stop, unit)| {
+            let before = chars[..start]
+                .iter()
+                .rev()
+                .take_while(|c| c.is_alphabetic())
+                .count();
+            if unit && before <= FIGURE_UNIT_LETTERS {
+                start -= before;
+            }
+            let after = chars[stop..]
+                .iter()
+                .take_while(|c| c.is_alphabetic())
+                .count();
+            if unit && after <= FIGURE_UNIT_LETTERS {
+                stop += after;
+            }
+            // `12\u{A0}kg`: the no-break space and a listed unit.
+            if chars.get(stop) == Some(&'\u{A0}') {
+                let unit = unit_len(&chars[stop + 1..]);
+                if unit > 0 {
+                    stop += 1 + unit;
+                }
+            }
+            (start, stop)
+        })
+        .collect();
+    atoms.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(atoms.len());
+    for (start, stop) in atoms {
+        match merged.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(stop),
+            _ => merged.push((start, stop)),
+        }
+    }
+    merged
+}
+
+/// Where a renderer may break a line in `run`, a token of a table cell that holds a numeral: the
+/// code-point offsets before which a break is allowed. Never inside a figure the scanner finds
+/// (with the unit letters touching it), nor between a leading sign, comparison sign or currency
+/// symbol and its figure, nor beside a comma (a comma is a digit separator the scanner may split
+/// a long figure at, `-1012,456.890,2`). Between two figures one break goes after the gap's own
+/// dash, arrow, slash or semicolon, before a sign that leads the next figure (`+`, `\u{00B1}`,
+/// `<`, `\u{2264}`, `\u{2248}`, a currency symbol) and after a currency symbol that is the
+/// previous figure's unit. A stretch of letters outside a figure breaks at every character, like
+/// any word. Empty when the scan is too long.
 pub(crate) fn figure_breaks(run: &str) -> Vec<u32> {
     // The parts of a date are inside the date's own span, not figures of their own.
     let Ok(found) = spans(run, |role, _| role != NumberRole::DatePart) else {
         return Vec::new();
     };
     let chars: Vec<char> = run.chars().collect();
-    let mut breaks = Vec::new();
-    let mut end = 0u32;
-    for (i, &(start, stop, _)) in found.iter().enumerate() {
-        let gap = chars.get(end as usize..start as usize).unwrap_or_default();
-        if i > 0 && start > end && !gap.contains(&',') {
-            let leading = gap
-                .iter()
-                .rev()
-                .take_while(|&&c| c == '+' || c == '\u{00B1}' || c == '\u{2213}' || is_currency(c))
-                .count();
-            // A gap of only such symbols is the previous figure's unit (`100€–200€`), not a sign.
-            let leading = if leading == gap.len() { 0 } else { leading };
-            breaks.push(start - leading as u32);
-        }
-        end = end.max(stop);
+    let atoms = figure_atoms(&found, &chars);
+    let mut breaks: Vec<u32> = Vec::new();
+    if atoms.is_empty() {
+        breaks.extend(1..chars.len() as u32);
+        return breaks;
     }
+    // The stretches outside the figures: before the first, between two, after the last.
+    for (i, region) in std::iter::once(0)
+        .chain(atoms.iter().map(|&(_, stop)| stop))
+        .zip(atoms.iter().map(|&(start, _)| start).chain([chars.len()]))
+        .enumerate()
+    {
+        let (from, to) = region;
+        let gap = &chars[from..to];
+        if gap.is_empty() {
+            continue;
+        }
+        let (first, last) = (i == 0, i == atoms.len());
+        let letters = gap.iter().any(|c| c.is_alphabetic());
+        // The currency symbols right after the figure before are its unit, the signs and
+        // currency symbols right before the figure after belong to it.
+        let unit = if first {
+            0
+        } else {
+            gap.iter().take_while(|&&c| is_currency(c)).count()
+        };
+        let leads = if last {
+            0
+        } else {
+            gap.iter()
+                .rev()
+                .take_while(|&&c| leads_figure(c))
+                .count()
+                .min(gap.len() - unit)
+        };
+        let end = gap.len() - leads;
+        if !letters {
+            // Between two figures: one break. Before the first or after the last: none.
+            if !first && !last && !gap.contains(&',') {
+                breaks.push((from + end) as u32);
+            }
+            continue;
+        }
+        for at in unit..=end {
+            let beside_comma = (at > 0 && gap[at - 1] == ',') || gap.get(at) == Some(&',');
+            // A break before the gap's first character is a break after the figure before it; one
+            // after its last is a break before the figure after it. Neither exists at the ends.
+            let outside = (first && at == 0) || (last && at == gap.len());
+            if !beside_comma && !outside {
+                breaks.push((from + at) as u32);
+            }
+        }
+    }
+    breaks.dedup();
     breaks
 }
 

@@ -29,26 +29,54 @@
     // cell. Where the table fits, every column stays `auto`. Where it does not, a column with a
     // figure gets that figure's width (plus the insets), the others share the rest, and a table
     // whose figures alone are wider than the page runs past the margin and is refused.
-    // The figures of each cell come from the data (`figures`, one `(text, cited)` pair per
-    // figure), read by the same rule that softens long runs and that is held to the scanner's
-    // `uncited_claims` by a test: one definition of a figure's characters, not a copy here.
+    // The figures of each cell come from the data (`figures`, one `(pieces, cited)` pair per token
+    // that holds a numeral: the pieces it may break between, a figure with its unit letters being
+    // one), made by the same rule that softens long runs and held to the scanner's `uncited_claims`
+    // by a test: one definition of a figure's characters, not a copy here.
     let plain(c) = c.map(x => if type(x) == str { x } else { x.claim.text }).join("")
+    let mark(cited) = if cited { measure(super[\[00\]]).width } else { 0pt }
+    // The widest piece of a column's figures: what the column must give at least.
     let figure_width(c) = {
       let w = 0pt
-      for (f, cited) in c {
-        let mark = if cited { measure(super[\[00\]]).width } else { 0pt }
-        w = calc.max(w, measure(f).width + mark)
+      for (pieces, cited) in c {
+        for piece in pieces { w = calc.max(w, measure(piece).width + mark(cited)) }
       }
+      w
+    }
+    // The widest whole token: what the column gives when the table has room, so that a range such
+    // as `2019–2023` that fits is not drawn on two lines.
+    let whole_width(c) = {
+      let w = 0pt
+      for (pieces, cited) in c { w = calc.max(w, measure(pieces.join("")).width + mark(cited)) }
       w
     }
     let n = b.rows.at(0).len()
     text(size: b.size * 1pt, layout(size => {
       let natural = range(n).map(j => calc.max(0pt, ..b.rows.map(r => measure(plain(r.at(j))).width)))
       let fixed = range(n).map(j => calc.max(0pt, ..b.figures.map(r => figure_width(r.at(j)))))
+      let whole = range(n).map(j => calc.max(0pt, ..b.figures.map(r => whole_width(r.at(j)))))
       let fits = natural.sum() + n * 4pt <= size.width
-      let columns = range(n).map(j => if fits or fixed.at(j) == 0pt { auto } else { fixed.at(j) + 4pt })
-      table(columns: columns, inset: 2pt,
-        ..b.rows.enumerate().map(((i, r)) => r.map(c => cell(i, c))).flatten())
+      // The widest word of a column, to choose roomy widths. A Thai word counts as one syllable:
+      // where it breaks is Typst's to find. A guess that is wrong draws a word across a rule,
+      // which the renderer refuses, and the table is drawn again with the old widths.
+      let thai(w) = w.clusters().any(k => k >= "\u{0e00}" and k <= "\u{0e7f}")
+      let syllable = measure("\u{0e01}\u{0e35}\u{0e49}").width
+      let words(c) = plain(c).replace("\u{200b}", " ").split(" ")
+      let word(c) = words(c).map(w => if thai(w) { syllable } else { measure(w).width })
+      let widest = range(n).map(j => calc.max(0pt, ..b.rows.map(r => calc.max(0pt, ..word(r.at(j))))))
+      // Whole tokens only where every column still keeps its widest word, else the pieces.
+      let room = range(n).map(j => calc.max(whole.at(j), widest.at(j)) + 4pt).sum() <= size.width
+      let pick(r) = range(n).map(j => if fits or fixed.at(j) == 0pt { auto }
+        else if r { calc.max(whole.at(j), widest.at(j)) + 4pt } else { fixed.at(j) + 4pt })
+      // A group crossed with no other widths to try gets, in its retry, the width its crossing
+      // line needs, measured by the renderer (`need`, per column, 0 where nothing crossed).
+      let need = data.need.at(str(b.group), default: none)
+      let columns = if need == none { pick(room and not data.fixed.contains(b.group)) }
+        else { pick(false).enumerate().map(((j, c)) => if need.at(j, default: 0) > 0 { need.at(j) * 1pt } else { c }) }
+      // The marker tells the renderer which table the text after it belongs to, and whether the
+      // old widths would lay it out differently.
+      { [#metadata((group: b.group, differs: columns != pick(false))) <kw-table>]; table(columns: columns, inset: 2pt,
+        ..b.rows.enumerate().map(((i, r)) => r.map(c => cell(i, c))).flatten()) }
     }))
   }
 }

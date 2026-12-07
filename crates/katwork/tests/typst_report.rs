@@ -964,7 +964,7 @@ fn a_zero_width_character_inside_a_table_figure_is_dropped() {
         assert_eq!(data["blocks"][1]["rows"][0][0][0], "12345", "{zw:?}");
         assert_eq!(
             data["blocks"][1]["figures"][0][0],
-            json!([["12345", false]])
+            json!([[["12345"], false]])
         );
     }
 }
@@ -1967,5 +1967,968 @@ fn a_very_long_chain_of_figures_in_one_cell_is_refused_by_name_before_the_render
             Some(DocError::TooComplex("overflow")),
             "{n}"
         );
+    }
+}
+
+// ---- Table cell figures (#238, #239) ----
+
+/// `shape` in the first cell of a `width`-column row (the others words), cited or not: `None` when
+/// the report is refused by name, else the lines of the drawn PDF with the invisible joiners
+/// removed. Any other error, a page that is not `Ok` or a cited claim off page 1 fails the test.
+fn drawn(width: usize, cited: bool, shape: &str) -> Option<Vec<String>> {
+    let id = CitationId::new();
+    let first = if cited {
+        json!([claim(shape, "number", &[id])])
+    } else {
+        json!([shape])
+    };
+    let cells: Vec<Value> = (0..width)
+        .map(|i| {
+            if i == 0 {
+                first.clone()
+            } else {
+                json!(["alpha bravo charlie"])
+            }
+        })
+        .collect();
+    let c = content(json!([{"type": "table", "header": [], "rows": [cells]}]));
+    let rendered = match render_pdf_report(&c, &[row(id, "s")], &DocLimits::default()) {
+        Ok(rendered) => rendered,
+        Err(DocError::TooComplex("overflow")) => return None,
+        Err(e) => panic!("{shape} at {width} columns, cited {cited}: {e:?}"),
+    };
+    assert!(
+        all_pages_ok(&rendered.bytes),
+        "{shape} at {width}: a page is not Ok"
+    );
+    if cited {
+        assert_eq!(rendered.claims[0].location, "page:1", "{shape} at {width}");
+    }
+    Some(
+        lines_of(&pdf_text(&rendered.bytes))
+            .iter()
+            .map(|l| {
+                l.replace(['\u{200B}', '\u{2060}'], "")
+                    .replace('\u{A0}', " ")
+            })
+            .collect(),
+    )
+}
+
+/// How many of the `widths` x cited-or-not renders of `shape` draw every one of `figures` whole on
+/// a line. A refused render counts nowhere; one that draws a figure across lines fails the test.
+fn whole_renders(widths: &[usize], shape: &str, figures: &[&str]) -> usize {
+    let mut whole = 0;
+    for &width in widths {
+        for cited in [false, true] {
+            let Some(lines) = drawn(width, cited, shape) else {
+                continue;
+            };
+            for figure in figures {
+                assert!(
+                    lines.iter().any(|l| l.contains(figure)),
+                    "{shape} at {width} columns, cited {cited}: {figure} is broken across lines: {lines:?}"
+                );
+            }
+            whole += 1;
+        }
+    }
+    whole
+}
+
+#[test]
+fn a_figure_with_letters_attached_is_whole_or_refused_and_a_long_word_with_a_digit_still_breaks() {
+    // The scanner reads each of these as one figure: drawn whole at 8 to 10 columns, cited or not.
+    for shape in ["USD1,234,567.89", "1920x1080x2160", "ID12345678"] {
+        assert!(
+            whole_renders(&[8, 9, 10], shape, &[shape]) > 0,
+            "{shape} is refused in every cell"
+        );
+    }
+    // An ordinary long word with a digit in it is no figure: it breaks and is accepted.
+    // Longer than any of these cells, so it must break to be drawn.
+    let word = format!("abcdefghij5{}", "klmnopqrst".repeat(8));
+    let word = word.as_str();
+    for width in [8, 9, 10] {
+        for cited in [false, true] {
+            let lines = drawn(width, cited, word)
+                .unwrap_or_else(|| panic!("{word} at {width} columns is refused"));
+            assert!(
+                !lines.iter().any(|l| l.contains(word)),
+                "{word} at {width} columns was not broken: {lines:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_short_range_stays_whole_when_it_fits() {
+    for width in [4, 6, 8] {
+        assert_eq!(
+            whole_renders(&[width], "2019\u{2013}2023", &["2019\u{2013}2023"]),
+            2,
+            "{width} columns"
+        );
+    }
+}
+
+#[test]
+fn a_d_m_y_date_range_in_a_cell_is_whole_or_refused_by_name() {
+    let range = "1/1/2024\u{2013}31/12/2024";
+    for width in [4, 6, 8, 10] {
+        whole_renders(&[width], range, &[range]);
+    }
+    assert!(
+        whole_renders(&[4], range, &[range]) > 0,
+        "refused at 4 columns"
+    );
+}
+
+#[test]
+fn a_long_run_of_digits_or_of_one_comma_pairs_is_refused_by_name_before_the_render() {
+    for run in ["7".repeat(20_000), "1,".repeat(20_000), "7".repeat(4_001)] {
+        let c = content(json!([{"type": "table", "header": [], "rows": [[[run], ["a"]]]}]));
+        assert_eq!(
+            render_pdf_report(&c, &[], &DocLimits::default()).err(),
+            Some(DocError::TooComplex("overflow"))
+        );
+    }
+}
+
+#[test]
+fn a_run_joined_by_zero_width_characters_is_measured_as_the_renderer_draws_it() {
+    // The renderer drops a zero-width character between figure characters, so ten runs of 3,999
+    // digits joined by one are a 39,990-digit run: refused by name, as one run of it is.
+    for zw in ["\u{200B}", "\u{200C}", "\u{200D}"] {
+        let run = ["7".repeat(3_999), zw.to_owned()].concat().repeat(10);
+        let c = content(json!([{"type": "table", "header": [], "rows": [[[run], ["a"]]]}]));
+        assert_eq!(
+            render_pdf_report(&c, &[], &DocLimits::default()).err(),
+            Some(DocError::TooComplex("overflow")),
+            "{zw:?}"
+        );
+    }
+}
+
+#[test]
+fn a_comparison_sign_stays_with_its_figure_in_a_narrow_cell() {
+    for (shape, figures) in [
+        (
+            "5\u{2013}<6\u{2013}<7\u{2013}<8\u{2013}<9\u{2013}<10",
+            &["<6", "<7", "<8", "<9"][..],
+        ),
+        (
+            "5\u{2013}\u{2264}6\u{2013}\u{2264}7\u{2013}\u{2264}8\u{2013}\u{2264}9",
+            &["\u{2264}6", "\u{2264}7", "\u{2264}8"][..],
+        ),
+        (
+            "5\u{2013}\u{2248}6\u{2013}\u{2248}7\u{2013}\u{2248}8\u{2013}\u{2248}9",
+            &["\u{2248}6", "\u{2248}7", "\u{2248}8"][..],
+        ),
+    ] {
+        assert!(
+            whole_renders(&[6, 8, 10], shape, figures) > 0,
+            "{shape} is refused everywhere"
+        );
+    }
+}
+
+#[test]
+fn figures_parted_by_a_slash_or_a_semicolon_break_between_them_and_stay_whole() {
+    for (shape, figures) in [
+        (
+            "1,000/\u{2013}2,000/\u{2013}3,000/\u{2013}4,000",
+            &["1,000", "\u{2013}2,000", "\u{2013}3,000"][..],
+        ),
+        ("11;22;33;44;55;66;77;88", &["11", "22", "33", "44"][..]),
+        (
+            "100\u{00A5}/200\u{00A5}",
+            &["100\u{00A5}", "200\u{00A5}"][..],
+        ),
+        (
+            "100\u{00A5}/200\u{00A5}/300\u{00A5}",
+            &["100\u{00A5}", "200\u{00A5}", "300\u{00A5}"][..],
+        ),
+    ] {
+        assert!(
+            whole_renders(&[4, 6, 8, 9, 10], shape, figures) > 0,
+            "{shape} is refused everywhere"
+        );
+    }
+}
+
+#[test]
+fn a_sign_or_a_plus_minus_between_two_figures_leads_the_second_and_a_unit_stays_with_the_first() {
+    for (shape, figures) in [
+        ("5%+6%+7%+8%+9%", &["5%", "+6%", "+7%", "+8%"][..]),
+        (
+            "10%\u{00B1}2%\u{00B1}3%\u{00B1}4%\u{00B1}5%",
+            &["10%", "\u{00B1}2%", "\u{00B1}3%"][..],
+        ),
+        (
+            "100\u{20AC}+200\u{20AC}+300\u{20AC}+400\u{20AC}",
+            &["100\u{20AC}", "+200\u{20AC}", "+300\u{20AC}"][..],
+        ),
+    ] {
+        assert!(
+            whole_renders(&[6, 8, 10], shape, figures) > 0,
+            "{shape} is refused everywhere"
+        );
+    }
+}
+
+#[test]
+fn a_long_footnote_file_name_of_thai_with_no_break_point_renders_instead_of_overflowing() {
+    // A cited file name the Kat cannot change: a break is allowed between its syllables.
+    let id = CitationId::new();
+    let thai_claim = claim("ค่าน้ำ 12.5 บาท", "number", &[id]);
+    for display in [
+        "ก\u{0E48}".repeat(300),
+        "ก".repeat(400),
+        format!("รายงาน{}.pdf", "ก\u{0E48}".repeat(80)),
+    ] {
+        let c = content(json!([para(vec![json!("ผู้ใหญ่ "), thai_claim.clone()])]));
+        let rendered = render_pdf_report(&c, &[row(id, &display)], &DocLimits::default())
+            .unwrap_or_else(|e| panic!("{display}: {e:?}"));
+        assert!(all_pages_ok(&rendered.bytes), "{display}");
+        assert_eq!(rendered.claims[0].location, "page:1");
+        // No line of the footnote runs past the right margin.
+        assert!(widest_line(&pdf_text(&rendered.bytes)) <= RIGHT_MARGIN + 1.0);
+    }
+}
+
+#[sqlx::test]
+async fn a_word_joiner_in_report_content_is_stripped_not_refused(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (_, source) = env.cited("12.5").await;
+    let args = doc_args(
+        "joiner",
+        vec![para(vec![
+            json!("net \u{2060}\u{2013}\u{2060}5,000 baht "),
+            claim("1\u{2060}2.5", "number", &[source]),
+        ])],
+    );
+    let receipt = call(&pdf_tool(&env), &env.ctx(), args).await.unwrap();
+    let stored = env.stored_claims(&file_id(&receipt)).await;
+    assert_eq!(stored.len(), 2, "{stored:?}");
+    assert!(
+        stored
+            .iter()
+            .all(|s| !format!("{s:?}").contains('\u{2060}')),
+        "{stored:?}"
+    );
+    assert!(stored.iter().any(|s| s.2 == "12.5"), "{stored:?}");
+}
+
+#[test]
+fn a_figure_with_unit_letters_in_it_that_cannot_be_broken_is_refused_by_name_before_the_render() {
+    // Runs of 3,999 digits, none over the cap, joined by `x`: one figure to the scanner, kept whole
+    // by the template and 19,999 characters wide, so it is refused as `overflow`, not `Internal`.
+    let run = ["7".repeat(3_999), "x".to_owned()].concat().repeat(4) + &"7".repeat(3_999);
+    let c = content(json!([{"type": "table", "header": [], "rows": [[[run], ["a"]]]}]));
+    assert_eq!(
+        render_pdf_report(&c, &[], &DocLimits::default()).err(),
+        Some(DocError::TooComplex("overflow"))
+    );
+}
+
+// ---- Fix round 1 of PR 243 ----
+
+#[test]
+fn a_figure_inside_a_word_is_whole_and_only_the_letters_break() {
+    // The scanner reads each as one figure with more than four letters in it: the digits stay
+    // whole, the letters may break. `1Jan2024\u{2013}31Dec2024` is one date.
+    for (shape, figures) in [
+        ("Total1,234,567.89", &["1,234,567.89"][..]),
+        ("ABCDE12345678", &["12345678"][..]),
+        ("123456789012kilograms", &["123456789012"][..]),
+        (
+            "1Jan2024\u{2013}31Dec2024",
+            &["1Jan2024\u{2013}31Dec2024"][..],
+        ),
+    ] {
+        assert!(
+            whole_renders(&[6, 8, 10], shape, figures) > 0,
+            "{shape} is refused everywhere"
+        );
+    }
+}
+
+#[test]
+fn a_short_unit_after_a_space_stays_on_the_line_of_its_figure() {
+    for shape in [
+        "123456789012 kg",
+        "123456789012 %",
+        "123456789012 \u{2030}",
+        "123456789012 THB",
+    ] {
+        assert!(
+            whole_renders(&[6, 8, 10], shape, &[shape]) > 0,
+            "{shape} is refused everywhere"
+        );
+    }
+}
+
+#[test]
+fn a_run_of_zero_width_characters_inside_a_figure_is_dropped_before_layout() {
+    // Six groups of 15 digits parted by two or three zero-width characters: one figure to the
+    // scanner, so drawn whole on a line or refused, never on six lines.
+    let figure = "123456789012345".repeat(6);
+    for zw in [
+        "\u{200B}\u{200B}",
+        "\u{200B}\u{200C}\u{200D}",
+        "\u{200D}\u{200D}\u{200D}",
+    ] {
+        let shape = ["123456789012345"; 6].join(zw);
+        // 90 digits fit no cell: refused by name, and never drawn across lines.
+        whole_renders(&[1, 6, 8], &shape, &[&figure]);
+    }
+}
+
+#[test]
+fn a_wide_chain_does_not_squeeze_a_table_of_unbreakable_thai_words_into_a_refusal() {
+    // Main draws this table, the chain broken at the arrows.
+    let word = "ประชาธิปไตยสมบูรณ์แบบ";
+    let row = || -> Vec<Value> {
+        let mut cells = vec![json!(["1,000\u{2192}\u{2013}2,000\u{2192}\u{2013}3,000"])];
+        cells.extend((0..4).map(|_| json!([word])));
+        cells
+    };
+    let c = content(json!([{"type": "table", "header": [], "rows": [row(), row()]}]));
+    let rendered = render_pdf_report(&c, &[], &DocLimits::default())
+        .unwrap_or_else(|e| panic!("the table is refused: {e:?}"));
+    assert!(all_pages_ok(&rendered.bytes));
+}
+
+#[test]
+fn a_cited_thai_claim_the_pdf_text_cannot_give_back_is_a_named_refusal_not_internal() {
+    // U+0E35 twice around a tone mark: the extracted text differs from the claim.
+    let thai = "\u{0E01}\u{0E49}\u{0E32}\u{0E01}\u{0E35}\u{0E49}\u{0E35}\u{0E01}\u{0E39}\u{0E49}";
+    for table in [false, true] {
+        let id = CitationId::new();
+        let inline = json!([claim(thai, "number", &[id])]);
+        let block = if table {
+            json!({"type": "table", "header": [], "rows": [[inline]]})
+        } else {
+            para(vec![claim(thai, "number", &[id])])
+        };
+        let c = content(json!([block]));
+        match render_pdf_report(&c, &[row(id, "s")], &DocLimits::default()) {
+            Err(e) => assert_eq!(e, DocError::Malformed("claim_unreadable"), "table {table}"),
+            Ok(_) => panic!("table {table}: the claim the PDF text cannot give back was placed"),
+        }
+    }
+}
+
+#[test]
+fn a_hash_with_digit_runs_between_letters_is_a_word_that_breaks_and_is_accepted() {
+    for hash in [
+        "62a7790e1e2f83f7a0d3919e7258ceffd7e6c548",
+        "A1B2C3D4E5F6G7H8",
+    ] {
+        for width in [6, 8, 10] {
+            for cited in [false, true] {
+                assert!(
+                    drawn(width, cited, hash).is_some(),
+                    "{hash} at {width} columns is refused"
+                );
+            }
+        }
+    }
+}
+
+/// The `drawn` lines of a one-row table: `cells` in order, none cited.
+fn row_lines(cells: &[Value]) -> Result<Vec<String>, DocError> {
+    let c = content(json!([{"type": "table", "header": [], "rows": [cells]}]));
+    let rendered = render_pdf_report(&c, &[], &DocLimits::default())?;
+    assert!(all_pages_ok(&rendered.bytes));
+    Ok(lines_of(&pdf_text(&rendered.bytes))
+        .iter()
+        .map(|l| {
+            l.replace(['\u{200B}', '\u{2060}'], "")
+                .replace('\u{A0}', " ")
+        })
+        .collect())
+}
+
+#[test]
+fn an_ordinary_word_after_a_figure_is_no_unit_and_may_wrap() {
+    // 72 fives fill the line; `the` and `answer` are words, so they go to the next line.
+    for text in [format!("{} the answer", "5".repeat(72)), "12 and 13".into()] {
+        row_lines(&[json!([text])]).unwrap_or_else(|e| panic!("{text:?} is refused: {e:?}"));
+    }
+}
+
+#[test]
+fn a_chain_of_figures_beside_a_wide_label_is_drawn_where_the_old_layout_drew_it() {
+    let chain = "100,000\u{2192}\u{2013}200,000\u{2192}\u{2013}300,000\u{2192}\u{2013}400,000\u{2192}\u{2013}500,000";
+    let prose = "alpha bravo charlie delta echo foxtrot";
+    let lines = row_lines(&[
+        json!([chain]),
+        json!(["WWWWWWWWW WWWWWWWWW WWWWWWWWW"]),
+        json!([prose]),
+        json!([prose]),
+    ])
+    .unwrap_or_else(|e| panic!("the table is refused: {e:?}"));
+    // Every figure whole, whichever way the chain breaks.
+    for figure in ["100,000", "200,000", "300,000", "400,000", "500,000"] {
+        assert!(
+            lines.iter().any(|l| l.contains(figure)),
+            "{figure}: {lines:?}"
+        );
+    }
+}
+
+#[test]
+fn a_range_that_fits_stays_on_one_line_beside_a_breakable_thai_cell() {
+    let thai = "ภาษาไทย".repeat(10);
+    let mut cells = vec![json!(["2019\u{2013}2023"]), json!([thai])];
+    cells.extend((0..6).map(|_| json!(["alpha bravo"])));
+    let lines = row_lines(&cells).unwrap_or_else(|e| panic!("the table is refused: {e:?}"));
+    assert!(
+        lines.iter().any(|l| l.contains("2019\u{2013}2023")),
+        "the range is broken across lines: {lines:?}"
+    );
+}
+
+/// Each drawn line with its text and box.
+fn boxed_lines(extracted: &Extracted) -> Vec<(String, [f32; 4])> {
+    extracted
+        .blocks
+        .iter()
+        .flat_map(|b| {
+            b.lines.iter().map(|l| {
+                let text: String = b
+                    .text
+                    .chars()
+                    .skip(l.start as usize)
+                    .take((l.end - l.start) as usize)
+                    .collect();
+                (text, l.rect)
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn a_thai_word_is_never_drawn_across_the_border_of_an_empty_neighbouring_cell() {
+    let chain = "100,000\u{2192}\u{2013}200,000\u{2192}\u{2013}300,000\u{2192}\u{2013}400,000\u{2192}\u{2013}500,000";
+    let word = "\u{0e01}\u{0e48}".repeat(20);
+    let prose = "alpha bravo charlie delta echo foxtrot golf hotel india";
+    let c = content(json!([{"type": "table", "header": [], "rows": [
+        [[chain], [word], [""], [""]],
+        [[""], [""], [prose], [prose]],
+    ]}]));
+    let rendered = match render_pdf_report(&c, &[], &DocLimits::default()) {
+        Ok(rendered) => rendered,
+        Err(e) => {
+            assert_eq!(e, DocError::TooComplex("overflow"));
+            return;
+        }
+    };
+    let lines = boxed_lines(&pdf_text(&rendered.bytes));
+    let third = lines
+        .iter()
+        .filter(|(t, _)| t.contains("alpha"))
+        .map(|(_, r)| r[0])
+        .fold(f32::MAX, f32::min);
+    for (text, rect) in lines.iter().filter(|(t, _)| t.contains('\u{0e01}')) {
+        assert!(
+            rect[2] <= third + 0.5,
+            "{text:?} ends at {} past the third column at {third}",
+            rect[2]
+        );
+    }
+}
+
+#[test]
+fn a_report_over_the_page_cap_with_the_wide_figure_columns_is_drawn_with_the_narrow_ones() {
+    // The whole chain is one wide column and the prose beside it wraps onto a fourth page; with
+    // the chain broken at its arrows the prose has room and the report is three pages.
+    let chain = "123,456\u{2192}\u{2013}234,567\u{2192}\u{2013}345,678";
+    let prose = "alpha bravo ".repeat(25);
+    let rows: Vec<Value> = (0..30).map(|_| json!([[chain], [prose]])).collect();
+    let c = content(json!([{"type": "table", "header": [], "rows": rows}]));
+    let limits = DocLimits {
+        max_output_pages: 3,
+        ..DocLimits::default()
+    };
+    let rendered = render_pdf_report(&c, &[], &limits)
+        .unwrap_or_else(|e| panic!("a report that fits three pages is refused: {e:?}"));
+    assert_eq!(pdf_text(&rendered.bytes).pages.len(), 3);
+}
+
+#[test]
+fn a_table_that_overflows_leaves_the_widths_of_the_other_tables_alone() {
+    let thai = "ภาษาไทย".repeat(10);
+    let mut healthy = vec![json!(["2019\u{2013}2023"]), json!([thai])];
+    healthy.extend((0..6).map(|_| json!(["alpha bravo"])));
+    let chain = "100,000\u{2192}\u{2013}200,000\u{2192}\u{2013}300,000\u{2192}\u{2013}400,000\u{2192}\u{2013}500,000";
+    let prose = "alpha bravo charlie delta echo foxtrot";
+    let wide = vec![
+        json!([chain]),
+        json!(["WWWWWWWWW WWWWWWWWW WWWWWWWWW"]),
+        json!([prose]),
+        json!([prose]),
+    ];
+    let c = content(json!([
+        {"type": "table", "header": [], "rows": [healthy]},
+        {"type": "table", "header": [], "rows": [wide]},
+    ]));
+    let rendered = render_pdf_report(&c, &[], &DocLimits::default())
+        .unwrap_or_else(|e| panic!("the report is refused: {e:?}"));
+    let lines: Vec<String> = lines_of(&pdf_text(&rendered.bytes))
+        .iter()
+        .map(|l| l.replace(['\u{200B}', '\u{2060}'], ""))
+        .collect();
+    assert!(
+        lines.iter().any(|l| l.contains("2019\u{2013}2023")),
+        "the range of the healthy table is broken across lines: {lines:?}"
+    );
+    assert!(
+        lines.iter().any(|l| l.contains("500,000")),
+        "the chain of the other table is not drawn whole: {lines:?}"
+    );
+}
+
+// ---- Escalation round: a Thai run never crosses a cell border ----
+
+const CHAIN: &str = "100,000\u{2192}\u{2013}200,000\u{2192}\u{2013}300,000\u{2192}\u{2013}400,000\u{2192}\u{2013}500,000";
+const PROSE9: &str = "alpha bravo charlie delta echo foxtrot golf hotel india";
+const PROSE6: &str = "alpha bravo charlie delta echo foxtrot";
+
+/// How far the drawn Thai text reaches past the border before the third column: the third
+/// column's text starts at the border plus the cell inset (`CELL_INSET_PT`, 2 pt). The lines
+/// counted are those with a Thai letter, or those `filter` accepts when it is given.
+fn thai_past_border(lines: &[(String, [f32; 4])], filter: Option<fn(&str) -> bool>) -> f32 {
+    let border = lines
+        .iter()
+        .filter(|(t, _)| t.contains("alpha"))
+        .map(|(_, r)| r[0])
+        .fold(f32::MAX, f32::min)
+        - 2.0;
+    let is_thai = |t: &str| t.chars().any(|c| ('\u{0e00}'..='\u{0e7f}').contains(&c));
+    lines
+        .iter()
+        .filter(|(t, _)| filter.map_or_else(|| is_thai(t), |f| f(t)))
+        .map(|(_, r)| r[2] - border)
+        .fold(f32::MIN, f32::max)
+}
+
+/// A table of a figure chain, a Thai word and two empty cells above two columns of prose.
+fn thai_beside_a_chain(word: &str) -> DocContent {
+    content(json!([{"type": "table", "header": [], "rows": [
+        [[CHAIN], [word], [""], [""]],
+        [[""], [""], [PROSE9], [PROSE9]],
+    ]}]))
+}
+
+#[test]
+fn an_ordinary_thai_name_beside_a_long_figure_is_drawn_inside_its_cell() {
+    let c = thai_beside_a_chain("นายสมชายศรีสุวรรณวงศ์ชัยกุล");
+    let rendered = render_pdf_report(&c, &[], &DocLimits::default())
+        .unwrap_or_else(|e| panic!("the table is refused: {e:?}"));
+    let past = thai_past_border(&boxed_lines(&pdf_text(&rendered.bytes)), None);
+    assert!(past <= 0.5, "the name is drawn {past} pt across the border");
+}
+
+#[test]
+fn a_thai_name_wider_than_its_cell_with_any_widths_is_refused_by_name() {
+    let c = thai_beside_a_chain("กรุงเทพมหานครอมรรัตนโกสินทร์มหินทรายุธยามหาดิลกภพ");
+    let refused = render_pdf_report(&c, &[], &DocLimits::default());
+    assert_eq!(refused.map(|_| ()), Err(DocError::TooComplex("overflow")));
+}
+
+#[test]
+fn a_report_under_a_page_cap_never_draws_thai_across_an_empty_cell() {
+    let eight = [
+        "100,000", "200,000", "300,000", "400,000", "500,000", "600,000", "700,000", "800,000",
+    ]
+    .join("\u{2192}\u{2013}");
+    let thai = "ภาษาไทย".repeat(40);
+    let word = "\u{0e01}\u{0e48}".repeat(24);
+    let c = content(json!([
+        {"type": "table", "header": [], "rows": [[[eight], [thai]]]},
+        {"type": "table", "header": [], "rows": [
+            [[CHAIN], [word], [""], [""]],
+            [[""], [""], [PROSE6], [PROSE6]],
+        ]},
+    ]));
+    let limits = DocLimits {
+        max_output_pages: 1,
+        ..DocLimits::default()
+    };
+    match render_pdf_report(&c, &[], &limits) {
+        Ok(rendered) => {
+            let text = pdf_text(&rendered.bytes);
+            assert_eq!(text.pages.len(), 1);
+            let past =
+                thai_past_border(&boxed_lines(&text), Some(|t: &str| t.contains('\u{0e01}')));
+            assert!(past <= 0.5, "Thai is drawn {past} pt across the border");
+        }
+        Err(e) => assert_eq!(e, DocError::TooComplex("overflow")),
+    }
+}
+
+#[test]
+fn a_lone_column_of_thai_that_breaks_once_is_drawn() {
+    let word = format!("{}คน{}", "ก".repeat(40), "ก".repeat(40));
+    let c = content(json!([{"type": "table", "header": [], "rows": [[[word]]]}]));
+    render_pdf_report(&c, &[], &DocLimits::default())
+        .unwrap_or_else(|e| panic!("the table is refused: {e:?}"));
+}
+
+// ---- Round B: a crossing is measured by ink, per line, and retried per column group ----
+
+const NAME: &str = "ประภัสสรศิริวัฒนกุล";
+const LONG: &str = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa";
+
+/// One table of one row of six cells: a long Thai name in the first, an empty second, then
+/// four cells of prose and Thai that make the table too wide for `auto` columns.
+fn six(name: &str, last: &str) -> DocContent {
+    content(json!([{"type": "table", "header": [], "rows": [
+        [[name], [""],
+         ["Monthly operating expenses for the regional office including facilities and payroll"],
+         ["Total expenditure after adjustments"],
+         ["รายงานผลการดำเนินงานประจำเดือนสำหรับหน่วยงานในพื้นที่และสรุปค่าใช้จ่าย"],
+         [last]],
+    ]}]))
+}
+
+/// The name whose advance reaches a rule that its ink clears.
+fn n6w() -> DocContent {
+    six(NAME, "Warranty claims.")
+}
+
+/// A name that cannot break and does not fit its cell, so it crosses the rule.
+fn n6() -> DocContent {
+    six(NAME, "Annual income before tax and pension contributions")
+}
+
+/// A name ending in U+2215, whose advance stops short of the rule and whose ink does not.
+fn n6s() -> DocContent {
+    six(&format!("{NAME}\u{2215}"), "Annual income")
+}
+
+/// A figure followed by two spaces, in a column that is only as wide as the figure.
+fn amt2() -> DocContent {
+    content(
+        json!([{"type": "table", "header": [["Amount"], ["Note"]], "rows": [
+            [["1,234,567.89  "], [LONG]],
+            [["7"], [LONG]],
+        ]}]),
+    )
+}
+
+/// A 16-column table, drawn as two groups of eight: the first group overflows alone.
+fn g16() -> DocContent {
+    let mut first = vec![json!(["2019\u{2013}2023"])];
+    first.extend((0..7).map(|_| json!(["Monthly operating expenses for the regional office"])));
+    first.push(json!([CHAIN]));
+    first.push(json!(["\u{0e01}\u{0e48}".repeat(24)]));
+    first.extend((0..6).map(|_| json!([""])));
+    let mut second = vec![json!(["Monthly"])];
+    second.extend((0..9).map(|_| json!([""])));
+    second.push(json!([PROSE6]));
+    second.push(json!([PROSE6]));
+    second.extend((0..4).map(|_| json!([""])));
+    content(json!([{"type": "table", "header": [], "rows": [first, second]}]))
+}
+
+/// What the first draw of a table shows around one text run, in page points: Typst's own ink
+/// box of the line the run starts (runs whose advances meet to its right are joined), the first
+/// vertical rule to its right on its baseline, and where the first run holding "Monthly" starts.
+/// Expected values come from here, never from the renderer's scan.
+#[derive(Debug)]
+struct Ink {
+    adv1: f64,
+    ink0: f64,
+    ink1: f64,
+    rule: f64,
+    half: f64,
+    next_x0: f64,
+}
+
+struct Seen {
+    rules: Vec<(f64, f64, f64, f64)>,
+    runs: Vec<(String, f64, f64, f64, f64, f64)>,
+}
+
+fn walk_frame(seen: &mut Seen, frame: &typst::layout::Frame, ts: typst::layout::Transform) {
+    use typst::{
+        layout::{FrameItem, Transform},
+        visualize::Geometry,
+    };
+    for (pos, item) in frame.items() {
+        match item {
+            FrameItem::Group(group) => {
+                let inner = ts
+                    .pre_concat(Transform::translate(pos.x, pos.y))
+                    .pre_concat(group.transform);
+                walk_frame(seen, &group.frame, inner);
+            }
+            FrameItem::Shape(shape, _) => {
+                if let Geometry::Line(line) = &shape.geometry
+                    && line.x.to_pt() == 0.0
+                {
+                    let at = pos.transform(ts);
+                    let (y0, y1) = (at.y.to_pt(), at.y.to_pt() + line.y.to_pt() * ts.sy.get());
+                    let half = shape
+                        .stroke
+                        .as_ref()
+                        .map_or(0.0, |s| s.thickness.to_pt() / 2.0);
+                    seen.rules
+                        .push((at.x.to_pt(), y0.min(y1), y0.max(y1), half));
+                }
+            }
+            FrameItem::Text(text) => {
+                let at = pos.transform(ts);
+                let (x0, sx) = (at.x.to_pt(), ts.sx.get());
+                let bbox = text.bbox();
+                seen.runs.push((
+                    text.text.to_string(),
+                    x0,
+                    x0 + text.width().to_pt() * sx,
+                    x0 + bbox.min.x.to_pt() * sx,
+                    x0 + bbox.max.x.to_pt() * sx,
+                    at.y.to_pt(),
+                ));
+            }
+            _ => {}
+        }
+    }
+}
+
+fn first_draw_ink(c: &DocContent, needle: &str) -> Ink {
+    first_draw_ink_next(c, needle, "Monthly")
+}
+
+/// `first_draw_ink`, with `next_needle` the text whose first run sets `next_x0`.
+fn first_draw_ink_next(c: &DocContent, needle: &str, next_needle: &str) -> Ink {
+    let world = ReportWorld::new(report_data(c, &[]).unwrap());
+    let document = typst::compile::<typst_layout::PagedDocument>(&world)
+        .output
+        .unwrap();
+    let mut seen = Seen {
+        rules: Vec::new(),
+        runs: Vec::new(),
+    };
+    walk_frame(
+        &mut seen,
+        &document.pages()[0].frame,
+        typst::layout::Transform::identity(),
+    );
+    let at = seen
+        .runs
+        .iter()
+        .position(|r| r.0.replace('\u{200b}', "").contains(needle))
+        .unwrap_or_else(|| panic!("no run holds {needle:?}"));
+    let (mut adv1, mut ink0, mut ink1, baseline) = (
+        seen.runs[at].2,
+        seen.runs[at].3,
+        seen.runs[at].4,
+        seen.runs[at].5,
+    );
+    for run in &seen.runs[at + 1..] {
+        if (run.1 - adv1).abs() <= 0.01 && (run.5 - baseline).abs() < 0.5 {
+            // A run with no ink has an empty box: its `min` is +inf and its `max` -inf.
+            (adv1, ink0, ink1) = (run.2, ink0.min(run.3), ink1.max(run.4));
+        }
+    }
+    let start = seen.runs[at].1;
+    let (rule, _, _, half) = seen
+        .rules
+        .iter()
+        .filter(|r| r.0 > start && r.1 <= baseline && baseline <= r.2)
+        .copied()
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .expect("a rule right of the run");
+    let next_x0 = seen
+        .runs
+        .iter()
+        .find(|r| r.0.replace('\u{200b}', "").contains(next_needle))
+        .map_or(f64::NAN, |r| r.1);
+    Ink {
+        adv1,
+        ink0,
+        ink1,
+        rule,
+        half,
+        next_x0,
+    }
+}
+
+fn without_joiners(extracted: &Extracted) -> Vec<String> {
+    lines_of(extracted)
+        .iter()
+        .map(|l| l.replace(['\u{200B}', '\u{2060}'], ""))
+        .collect()
+}
+
+#[test]
+fn a_figure_followed_by_spaces_that_fills_its_column_is_drawn() {
+    let ink = first_draw_ink(&amt2(), "1,234,567.89");
+    assert!(
+        ink.adv1 >= ink.rule && ink.rule - ink.half - ink.ink1 >= 1.0,
+        "{ink:?}"
+    );
+    let rendered = render_pdf_report(&amt2(), &[], &DocLimits::default())
+        .unwrap_or_else(|e| panic!("the table is refused: {e:?}"));
+    let lines = without_joiners(&pdf_text(&rendered.bytes));
+    assert!(
+        lines.iter().any(|l| l.contains("1,234,567.89")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_name_whose_ink_clears_the_rule_is_drawn() {
+    let ink = first_draw_ink(&n6w(), "ประ");
+    assert!(
+        ink.adv1 >= ink.rule && ink.rule - ink.half - ink.ink1 >= 0.2,
+        "{ink:?}"
+    );
+    render_pdf_report(&n6w(), &[], &DocLimits::default())
+        .unwrap_or_else(|e| panic!("the table is refused: {e:?}"));
+}
+
+#[test]
+fn a_slash_whose_ink_crosses_the_rule_is_refused_or_drawn_inside() {
+    let ink = first_draw_ink(&n6s(), "\u{2215}");
+    assert!(
+        ink.adv1 < ink.rule && ink.ink1 - (ink.rule + ink.half) >= 1.0,
+        "{ink:?}"
+    );
+    match render_pdf_report(&n6s(), &[], &DocLimits::default()) {
+        Err(e) => assert_eq!(e, DocError::TooComplex("overflow")),
+        Ok(r) => {
+            // The "Monthly" cell moved right by at least the ink past the stroke. Its later lines
+            // start alone, so the smallest start of a line without the name is its column.
+            let col2 = boxed_lines(&pdf_text(&r.bytes))
+                .iter()
+                .filter(|(t, _)| !t.contains("ประ"))
+                .map(|(_, rect)| f64::from(rect[0]))
+                .fold(f64::MAX, f64::min);
+            assert!(
+                col2 - ink.next_x0 >= ink.ink1 - ink.rule + ink.half,
+                "the column starts at {col2}, it began at {}: {ink:?}",
+                ink.next_x0
+            );
+        }
+    }
+}
+
+#[test]
+fn a_thai_name_table_with_no_figure_is_drawn() {
+    let ink = first_draw_ink(&n6(), "ประ");
+    assert!(ink.ink1 >= ink.rule - ink.half, "{ink:?}");
+    let rendered = render_pdf_report(&n6(), &[], &DocLimits::default())
+        .unwrap_or_else(|e| panic!("the table is refused: {e:?}"));
+    let lines = lines_of(&pdf_text(&rendered.bytes));
+    assert!(
+        lines.iter().any(|l| l.contains("ประ") && l.contains("ฒนก")),
+        "the name is broken: {lines:?}"
+    );
+}
+
+#[test]
+fn a_retry_of_one_column_group_leaves_the_other_group_alone() {
+    let rendered = render_pdf_report(&g16(), &[], &DocLimits::default())
+        .unwrap_or_else(|e| panic!("the table is refused: {e:?}"));
+    let text = pdf_text(&rendered.bytes);
+    assert_eq!(text.pages.len(), 1);
+    assert!(
+        without_joiners(&text)
+            .iter()
+            .any(|l| l.contains("2019\u{2013}2023"))
+    );
+}
+
+const MONTHLY: &str =
+    "Monthly operating expenses for the regional office including facilities and payroll";
+const THAI_LINE: &str = "รายงานผลการดำเนินงานประจำเดือนสำหรับหน่วยงานในพื้นที่และสรุปค่าใช้จ่าย";
+
+/// A figure with three trailing spaces beside a label: the advance of the spaces ends 0.01 pt
+/// from the label's, so the two runs abut though the rule between the cells runs through the
+/// spaces.
+fn eight() -> DocContent {
+    content(json!([{"type": "table", "header": [], "rows": [
+        [["42   "], ["Control"], [CHAIN], [CHAIN], [""], [""], [""], [""]],
+    ]}]))
+}
+
+/// Two long Thai names side by side: the first crosses its rule, and the second is 0.167 pt
+/// clear of its own stroke until the retry shrinks its column.
+fn two_names() -> DocContent {
+    content(json!([{"type": "table", "header": [], "rows": [
+        [[NAME], ["ประภัสจรศิริวัฒนกุง"], [""], [MONTHLY],
+         ["Total expenditure after adjustments"], [THAI_LINE]],
+    ]}]))
+}
+
+/// A name cut to 14 letters and given U+2215, whose advance stops 1.5 pt short of the stroke
+/// and whose ink reaches 0.37 pt into it.
+fn slash14() -> DocContent {
+    let short: String = NAME.chars().take(14).collect();
+    content(json!([{"type": "table", "header": [], "rows": [
+        [[format!("{short}\u{2215}")], [""], [PROSE9], [PROSE9], [PROSE9], ["Annual income"]],
+    ]}]))
+}
+
+#[test]
+fn a_figure_with_trailing_spaces_beside_a_label_is_drawn() {
+    let ink = first_draw_ink(&eight(), "42");
+    // The fixture's premise: the old join of `42   ` and `Control` straddles the rule, though
+    // the figure's own ink is inside its cell.
+    assert!(
+        ink.ink0 < ink.rule - ink.half && ink.ink1 > ink.rule + ink.half,
+        "{ink:?}"
+    );
+    let rendered = render_pdf_report(&eight(), &[], &DocLimits::default())
+        .unwrap_or_else(|e| panic!("the table is refused: {e:?}"));
+    let lines = without_joiners(&pdf_text(&rendered.bytes));
+    assert!(lines.iter().any(|l| l.contains("42")), "{lines:?}");
+    // The label's column is 28 pt wide, so the word wraps (`Contr` / `ol`) in the drawn table.
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.replace('\n', "").contains("Control")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_name_beside_a_name_that_needs_more_room_is_drawn_on_one_page() {
+    let first = first_draw_ink_next(&two_names(), "ประภัสส", "Monthly");
+    assert!(first.ink1 >= first.rule - first.half, "{first:?}");
+    let second = first_draw_ink_next(&two_names(), "จรศ", "Monthly");
+    assert!(second.rule - second.half - second.ink1 >= 0.1, "{second:?}");
+    let rendered = render_pdf_report(&two_names(), &[], &DocLimits::default())
+        .unwrap_or_else(|e| panic!("the table is refused: {e:?}"));
+    assert_eq!(pdf_text(&rendered.bytes).pages.len(), 1);
+}
+
+#[test]
+fn a_slash_whose_ink_reaches_the_rule_past_its_advance_is_redrawn() {
+    let ink = first_draw_ink_next(&slash14(), "\u{2215}", "alpha");
+    assert!(
+        ink.adv1 < ink.rule - ink.half && ink.ink1 >= ink.rule - ink.half,
+        "{ink:?}"
+    );
+    match render_pdf_report(&slash14(), &[], &DocLimits::default()) {
+        Err(e) => assert_eq!(e, DocError::TooComplex("overflow")),
+        Ok(r) => {
+            // The prose column moved right: the smallest start of a line without the name.
+            let col2 = boxed_lines(&pdf_text(&r.bytes))
+                .iter()
+                .filter(|(t, _)| !t.contains("ประ"))
+                .map(|(_, rect)| f64::from(rect[0]))
+                .fold(f64::MAX, f64::min);
+            assert!(
+                col2 - ink.next_x0 > 0.01,
+                "the column starts at {col2}, it began at {}: {ink:?}",
+                ink.next_x0
+            );
+        }
     }
 }
