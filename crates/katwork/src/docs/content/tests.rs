@@ -1139,3 +1139,90 @@ fn the_pdf_figure_set_holds_every_character_the_scanner_reads_as_part_of_a_figur
     }
     assert!(missing.is_empty(), "{missing:?}");
 }
+
+/// Where `figure_breaks` puts each break, as the text before it and the text after it.
+fn pieces(run: &str) -> Vec<String> {
+    let chars: Vec<char> = run.chars().collect();
+    let mut at = 0usize;
+    let mut out = Vec::new();
+    for b in figure_breaks(run) {
+        out.push(chars[at..b as usize].iter().collect());
+        at = b as usize;
+    }
+    out.push(chars[at..].iter().collect());
+    out
+}
+
+#[test]
+fn a_gap_of_only_a_sign_leads_the_next_figure_and_only_currency_is_the_previous_ones_unit() {
+    // `+`, `\u{00B1}` and the comparison signs lead the figure after them; only a currency symbol
+    // written right after a figure is that figure's unit.
+    for (run, expected) in [
+        ("5%+6%", vec!["5%", "+6%"]),
+        ("10%\u{00B1}2%", vec!["10%", "\u{00B1}2%"]),
+        ("5+6+7", vec!["5", "+6", "+7"]),
+        (
+            "100\u{20AC}+200\u{20AC}",
+            vec!["100\u{20AC}", "+200\u{20AC}"],
+        ),
+        (
+            "100\u{20AC}+\u{20AC}200",
+            vec!["100\u{20AC}", "+\u{20AC}200"],
+        ),
+        (
+            "100\u{20AC}\u{2013}200\u{20AC}",
+            vec!["100\u{20AC}\u{2013}", "200\u{20AC}"],
+        ),
+        (
+            "5\u{2013}<6\u{2013}<7",
+            vec!["5\u{2013}", "<6\u{2013}", "<7"],
+        ),
+        ("5\u{2013}\u{2264}6", vec!["5\u{2013}", "\u{2264}6"]),
+        ("5\u{2013}\u{2248}6", vec!["5\u{2013}", "\u{2248}6"]),
+    ] {
+        assert_eq!(pieces(run), expected, "{run}");
+    }
+}
+
+#[test]
+fn a_slash_or_a_semicolon_between_figures_breaks_after_it_and_a_unit_stays_with_its_figure() {
+    for (run, expected) in [
+        ("1,000/\u{2013}2,000", vec!["1,000/", "\u{2013}2,000"]),
+        (
+            "100\u{00A5}/200\u{00A5}",
+            vec!["100\u{00A5}/", "200\u{00A5}"],
+        ),
+        ("1;2;3", vec!["1;", "2;", "3"]),
+        ("5/6", vec!["5/", "6"]),
+    ] {
+        assert_eq!(pieces(run), expected, "{run}");
+    }
+}
+
+#[test]
+fn a_date_or_a_date_range_is_one_figure_and_never_broken() {
+    // The scanner reads each as one date. Parts of a date are no figures of their own.
+    for run in [
+        "1/1/2024",
+        "1/1/2024\u{2013}31/12/2024",
+        "2024-01-01\u{2013}2024-12-31",
+    ] {
+        assert_eq!(pieces(run), [run], "{run}");
+    }
+}
+
+#[test]
+fn letters_touching_a_figure_belong_to_it_and_a_long_word_with_a_digit_is_no_figure() {
+    for run in [
+        "USD1,234,567.89",
+        "1920x1080x2160",
+        "ID12345678",
+        "THB1,000kg",
+    ] {
+        assert_eq!(pieces(run), [run], "{run}");
+    }
+    // `abcdefghij5klmnopqrst` is one `Code` span to the scanner, and breaks like any long word:
+    // between every character.
+    let word = pieces("abcdefghij5klmnopqrst");
+    assert_eq!(word.len(), 21, "{word:?}");
+}

@@ -1969,3 +1969,248 @@ fn a_very_long_chain_of_figures_in_one_cell_is_refused_by_name_before_the_render
         );
     }
 }
+
+// ---- Table cell figures (#238, #239) ----
+
+/// `shape` in the first cell of a `width`-column row (the others words), cited or not: `None` when
+/// the report is refused by name, else the lines of the drawn PDF with the invisible joiners
+/// removed. Any other error, a page that is not `Ok` or a cited claim off page 1 fails the test.
+fn drawn(width: usize, cited: bool, shape: &str) -> Option<Vec<String>> {
+    let id = CitationId::new();
+    let first = if cited {
+        json!([claim(shape, "number", &[id])])
+    } else {
+        json!([shape])
+    };
+    let cells: Vec<Value> = (0..width)
+        .map(|i| {
+            if i == 0 {
+                first.clone()
+            } else {
+                json!(["alpha bravo charlie"])
+            }
+        })
+        .collect();
+    let c = content(json!([{"type": "table", "header": [], "rows": [cells]}]));
+    let rendered = match render_pdf_report(&c, &[row(id, "s")], &DocLimits::default()) {
+        Ok(rendered) => rendered,
+        Err(DocError::TooComplex("overflow")) => return None,
+        Err(e) => panic!("{shape} at {width} columns, cited {cited}: {e:?}"),
+    };
+    assert!(
+        all_pages_ok(&rendered.bytes),
+        "{shape} at {width}: a page is not Ok"
+    );
+    if cited {
+        assert_eq!(rendered.claims[0].location, "page:1", "{shape} at {width}");
+    }
+    Some(
+        lines_of(&pdf_text(&rendered.bytes))
+            .iter()
+            .map(|l| l.replace(['\u{200B}', '\u{2060}'], ""))
+            .collect(),
+    )
+}
+
+/// How many of the `widths` x cited-or-not renders of `shape` draw every one of `figures` whole on
+/// a line. A refused render counts nowhere; one that draws a figure across lines fails the test.
+fn whole_renders(widths: &[usize], shape: &str, figures: &[&str]) -> usize {
+    let mut whole = 0;
+    for &width in widths {
+        for cited in [false, true] {
+            let Some(lines) = drawn(width, cited, shape) else {
+                continue;
+            };
+            for figure in figures {
+                assert!(
+                    lines.iter().any(|l| l.contains(figure)),
+                    "{shape} at {width} columns, cited {cited}: {figure} is broken across lines: {lines:?}"
+                );
+            }
+            whole += 1;
+        }
+    }
+    whole
+}
+
+#[test]
+fn a_figure_with_letters_attached_is_whole_or_refused_and_a_long_word_with_a_digit_still_breaks() {
+    // The scanner reads each of these as one figure: drawn whole at 8 to 10 columns, cited or not.
+    for shape in ["USD1,234,567.89", "1920x1080x2160", "ID12345678"] {
+        assert!(
+            whole_renders(&[8, 9, 10], shape, &[shape]) > 0,
+            "{shape} is refused in every cell"
+        );
+    }
+    // An ordinary long word with a digit in it is no figure: it breaks and is accepted.
+    let word = "abcdefghij5klmnopqrstuvwxyz";
+    for width in [8, 9, 10] {
+        for cited in [false, true] {
+            let lines = drawn(width, cited, word)
+                .unwrap_or_else(|| panic!("{word} at {width} columns is refused"));
+            assert!(
+                !lines.iter().any(|l| l.contains(word)),
+                "{word} at {width} columns was not broken: {lines:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_short_range_stays_whole_when_it_fits() {
+    for width in [4, 6, 8] {
+        assert_eq!(
+            whole_renders(&[width], "2019\u{2013}2023", &["2019\u{2013}2023"]),
+            2,
+            "{width} columns"
+        );
+    }
+}
+
+#[test]
+fn a_d_m_y_date_range_in_a_cell_is_whole_or_refused_by_name() {
+    let range = "1/1/2024\u{2013}31/12/2024";
+    for width in [4, 6, 8, 10] {
+        whole_renders(&[width], range, &[range]);
+    }
+    assert!(
+        whole_renders(&[4], range, &[range]) > 0,
+        "refused at 4 columns"
+    );
+}
+
+#[test]
+fn a_long_run_of_digits_or_of_one_comma_pairs_is_refused_by_name_before_the_render() {
+    for run in ["7".repeat(20_000), "1,".repeat(20_000), "7".repeat(4_001)] {
+        let c = content(json!([{"type": "table", "header": [], "rows": [[[run], ["a"]]]}]));
+        assert_eq!(
+            render_pdf_report(&c, &[], &DocLimits::default()).err(),
+            Some(DocError::TooComplex("overflow"))
+        );
+    }
+}
+
+#[test]
+fn a_run_joined_by_zero_width_characters_is_measured_as_the_renderer_draws_it() {
+    // The renderer drops a zero-width character between figure characters, so ten runs of 3,999
+    // digits joined by one are a 39,990-digit run: refused by name, as one run of it is.
+    for zw in ["\u{200B}", "\u{200C}", "\u{200D}"] {
+        let run = ["7".repeat(3_999), zw.to_owned()].concat().repeat(10);
+        let c = content(json!([{"type": "table", "header": [], "rows": [[[run], ["a"]]]}]));
+        assert_eq!(
+            render_pdf_report(&c, &[], &DocLimits::default()).err(),
+            Some(DocError::TooComplex("overflow")),
+            "{zw:?}"
+        );
+    }
+}
+
+#[test]
+fn a_comparison_sign_stays_with_its_figure_in_a_narrow_cell() {
+    for (shape, figures) in [
+        (
+            "5\u{2013}<6\u{2013}<7\u{2013}<8\u{2013}<9\u{2013}<10",
+            &["<6", "<7", "<8", "<9"][..],
+        ),
+        (
+            "5\u{2013}\u{2264}6\u{2013}\u{2264}7\u{2013}\u{2264}8\u{2013}\u{2264}9",
+            &["\u{2264}6", "\u{2264}7", "\u{2264}8"][..],
+        ),
+        (
+            "5\u{2013}\u{2248}6\u{2013}\u{2248}7\u{2013}\u{2248}8\u{2013}\u{2248}9",
+            &["\u{2248}6", "\u{2248}7", "\u{2248}8"][..],
+        ),
+    ] {
+        assert!(
+            whole_renders(&[6, 8, 10], shape, figures) > 0,
+            "{shape} is refused everywhere"
+        );
+    }
+}
+
+#[test]
+fn figures_parted_by_a_slash_or_a_semicolon_break_between_them_and_stay_whole() {
+    for (shape, figures) in [
+        (
+            "1,000/\u{2013}2,000/\u{2013}3,000/\u{2013}4,000",
+            &["1,000", "\u{2013}2,000", "\u{2013}3,000"][..],
+        ),
+        ("11;22;33;44;55;66;77;88", &["11", "22", "33", "44"][..]),
+        (
+            "100\u{00A5}/200\u{00A5}",
+            &["100\u{00A5}", "200\u{00A5}"][..],
+        ),
+        (
+            "100\u{00A5}/200\u{00A5}/300\u{00A5}",
+            &["100\u{00A5}", "200\u{00A5}", "300\u{00A5}"][..],
+        ),
+    ] {
+        assert!(
+            whole_renders(&[4, 6, 8, 9, 10], shape, figures) > 0,
+            "{shape} is refused everywhere"
+        );
+    }
+}
+
+#[test]
+fn a_sign_or_a_plus_minus_between_two_figures_leads_the_second_and_a_unit_stays_with_the_first() {
+    for (shape, figures) in [
+        ("5%+6%+7%+8%+9%", &["5%", "+6%", "+7%", "+8%"][..]),
+        (
+            "10%\u{00B1}2%\u{00B1}3%\u{00B1}4%\u{00B1}5%",
+            &["10%", "\u{00B1}2%", "\u{00B1}3%"][..],
+        ),
+        (
+            "100\u{20AC}+200\u{20AC}+300\u{20AC}+400\u{20AC}",
+            &["100\u{20AC}", "+200\u{20AC}", "+300\u{20AC}"][..],
+        ),
+    ] {
+        assert!(
+            whole_renders(&[6, 8, 10], shape, figures) > 0,
+            "{shape} is refused everywhere"
+        );
+    }
+}
+
+#[test]
+fn a_long_footnote_file_name_of_thai_with_no_break_point_renders_instead_of_overflowing() {
+    // A cited file name the Kat cannot change: a break is allowed between its syllables.
+    let id = CitationId::new();
+    let thai_claim = claim("ค่าน้ำ 12.5 บาท", "number", &[id]);
+    for display in [
+        "ก\u{0E48}".repeat(300),
+        "ก".repeat(400),
+        format!("รายงาน{}.pdf", "ก\u{0E48}".repeat(80)),
+    ] {
+        let c = content(json!([para(vec![json!("ผู้ใหญ่ "), thai_claim.clone()])]));
+        let rendered = render_pdf_report(&c, &[row(id, &display)], &DocLimits::default())
+            .unwrap_or_else(|e| panic!("{display}: {e:?}"));
+        assert!(all_pages_ok(&rendered.bytes), "{display}");
+        assert_eq!(rendered.claims[0].location, "page:1");
+        // No line of the footnote runs past the right margin.
+        assert!(widest_line(&pdf_text(&rendered.bytes)) <= RIGHT_MARGIN + 1.0);
+    }
+}
+
+#[sqlx::test]
+async fn a_word_joiner_in_report_content_is_stripped_not_refused(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (_, source) = env.cited("12.5").await;
+    let args = doc_args(
+        "joiner",
+        vec![para(vec![
+            json!("net \u{2060}\u{2013}\u{2060}5,000 baht "),
+            claim("1\u{2060}2.5", "number", &[source]),
+        ])],
+    );
+    let receipt = call(&pdf_tool(&env), &env.ctx(), args).await.unwrap();
+    let stored = env.stored_claims(&file_id(&receipt)).await;
+    assert_eq!(stored.len(), 2, "{stored:?}");
+    assert!(
+        stored
+            .iter()
+            .all(|s| !format!("{s:?}").contains('\u{2060}')),
+        "{stored:?}"
+    );
+    assert!(stored.iter().any(|s| s.2 == "12.5"), "{stored:?}");
+}
