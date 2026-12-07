@@ -313,6 +313,12 @@ thread_local! {
     static UNIT_SCAN_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+// Compiles `draw` has made on this thread: a test counts the layouts a report cost.
+#[cfg(test)]
+thread_local! {
+    static DRAWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// `text` with the space between a figure and a listed unit after it (`FIGURE_UNITS`: `12 kg`)
 /// made a no-break space, so the unit is never left alone at the start of the next line.
 fn join_figure_units(text: &str) -> String {
@@ -720,6 +726,8 @@ fn draw(
     limits: &DocLimits,
     fixed_only: bool,
 ) -> Result<(Vec<u8>, super::Extracted, Vec<usize>), DocError> {
+    #[cfg(test)]
+    DRAWS.with(|draws| draws.set(draws.get() + 1));
     let (data, order) = data(content, sources, fixed_only)?;
     let world = ReportWorld::new(data);
     let _evict = EvictOnDrop;
