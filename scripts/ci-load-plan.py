@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Plan for the test-under-load job.
 
-  git diff --name-only BASE...HEAD | ci-load-plan.py targets   one line per package: `<package> <cargo target args>`
-  ci-load-plan.py skips LISTING                                full test paths to pass as `--skip P --exact`; LISTING is
-                                                               the `cargo test -- --list` output of the run
+  git diff --name-only BASE...HEAD | ci-load-plan.py targets   one line per target: `<package> <cargo target args>`
+  ci-load-plan.py skips LISTING PACKAGE [CARGO TARGET ARGS]    full test paths to pass as `--skip P --exact`; LISTING is
+                                                               the `cargo test -- --list` output of one package and
+                                                               target run (for example `a --test one`)
   ci-load-plan.py --self-test
 
 targets: only the test targets whose source files the paths change run, not the whole crate.
 skips: the KNOWN DEBT tests of scripts/test-timing-allow.txt (the normal test job still runs
-them). With `--exact` libtest matches whole paths, so a debt name cannot skip a longer name.
+them). With `--exact` libtest matches whole paths, so a debt name cannot skip a longer name. A debt
+entry applies only to the package and target whose source closure holds its file, so the same
+libtest path in another package or target is not skipped.
 Environment: METADATA_FILE replaces `cargo metadata`; ROOT replaces the repository root.
 """
 import json
@@ -64,7 +67,7 @@ def closure(src):
 
 
 def targets(paths, meta, root):
-    """One line per package: `<package> <cargo target args>`, for the tests the paths change."""
+    """One line per package and target: `<package> <one cargo target arg>`, for the tests the paths change."""
     root = root.rstrip('/') + '/'
     members = {p['name']: p for p in meta['packages'] if p['id'] in meta['workspace_members']}
     by_dir = {os.path.dirname(p['manifest_path']).removeprefix(root): n for n, p in members.items()}
@@ -151,7 +154,9 @@ def targets(paths, meta, root):
         else:
             if not path.endswith('.rs'):
                 all_tests(crate)
-    return [f'{n} ' + ' '.join(sorted(a, key=lambda x: (x != '--lib', x))) for n, a in sorted(chosen.items()) if a]
+    # one line per target: libtest applies one skip list to every binary of an invocation, so a
+    # line naming two targets would drop a debt test's namesake in the other one
+    return [f'{n} {arg}' for n, a in sorted(chosen.items()) for arg in sorted(a, key=lambda x: (x != '--lib', x))]
 
 
 def render(lines):
@@ -159,10 +164,31 @@ def render(lines):
     return ''.join(line + '\n' for line in lines)
 
 
-def skips(allow, root, listing=None):
+def target_files(meta, root, package, args):
+    """The source files (normalised absolute paths) of the targets that `args` select in `package`:
+    `--lib`, `--bin NAME`, `--test NAME`; an unknown package or target selects nothing."""
+    chosen = {p['name']: p for p in meta['packages'] if p['id'] in meta['workspace_members']}.get(package)
+    wanted, i = set(), 0
+    while i < len(args):
+        if args[i] == '--lib':
+            wanted.add(('lib', None))
+        elif args[i] in ('--bin', '--test') and i + 1 < len(args):
+            wanted.add((args[i][2:], args[i + 1]))
+            i += 1
+        i += 1
+    files = set()
+    for t in (chosen['targets'] if chosen else []):
+        if (LIB_KINDS & set(t['kind']) and ('lib', None) in wanted) or any(
+                k in t['kind'] and (k, t['name']) in wanted for k in ('bin', 'test')):
+            files |= set(closure(t['src_path']))
+    return files
+
+
+def skips(allow, root, listing=None, files=None):
     """The KNOWN DEBT tests for `--skip ... --exact`; helpers are not skipped. With a libtest
     listing (names without the `: test` suffix) the result is full test paths from it, so a debt
-    name never matches a longer name or a test of another module; without one, bare names."""
+    name never matches a longer name or a test of another module; without one, bare names. With
+    `files` (target_files), only debt entries whose file is among them count."""
     names = set()
     for raw in open(allow, errors='replace').read().split('\n'):
         if not raw.strip() or raw.startswith('#') or '\t' not in raw:
@@ -174,6 +200,8 @@ def skips(allow, root, listing=None):
         name = rest.split(':', 1)[0]
         file = os.path.join(root, path)
         if name == '-' or not os.path.isfile(file):
+            continue
+        if files is not None and os.path.normpath(file) not in files:
             continue
         m = re.search(r'((?:[ \t]*#\[[^\]]*\][ \t]*\n)+)[ \t]*(?:pub(?:\([^)]*\))? +)?(?:async +)?fn +'
                       + re.escape(name) + r'\b', open(file, errors='replace').read())
@@ -204,7 +232,7 @@ def self_test():
             'crates/a/src/plain.rs': 'pub fn f() {}\n',
             'crates/a/tests/one.rs': 'mod sub;\nmod support;\nuse support::locks as gate;\nfn t() { gate::wait(); }\n',
             'crates/a/tests/one/sub.rs': '',
-            'crates/a/tests/two.rs': 'mod support;\n',
+            'crates/a/tests/two.rs': 'mod support;\n#[test]\nfn dup() {}\n',
             'crates/a/tests/support/mod.rs': 'pub mod locks;\npub mod cancel;\nmod legacy;\npub use legacy::Fixture;\n',
             'crates/a/tests/support/locks.rs': '',
             'crates/a/tests/support/cancel.rs': '',
@@ -213,6 +241,7 @@ def self_test():
             'crates/b/src/main.rs': '#[test]\nfn t() {}\n',
             'crates/b/tests/solo/main.rs': '#[path = "../../../a/tests/shared.rs"]\nmod shared;\n',
             'crates/b/tests/solo/helper.rs': '',
+            'crates/b/tests/two.rs': '#[test]\nfn dup() {}\n',
             'crates/c/src/lib.rs': '',
             'tests_file.rs': (
                 '#[sqlx::test(migrations = "./migrations")]\nasync fn slow_one(pool: P) {}\n'
@@ -231,7 +260,8 @@ def self_test():
         meta = {'workspace_root': str(root), 'workspace_members': ['a 1', 'b 1', 'c 1'], 'packages': [
             pkg('a', [('a', 'lib', 'src/lib.rs'), ('one', 'test', 'tests/one.rs'),
                       ('two', 'test', 'tests/two.rs')]),
-            pkg('b', [('b', 'bin', 'src/main.rs'), ('solo', 'test', 'tests/solo/main.rs')]),
+            pkg('b', [('b', 'bin', 'src/main.rs'), ('solo', 'test', 'tests/solo/main.rs'),
+                      ('two', 'test', 'tests/two.rs')]),
             pkg('c', [('c', 'lib', 'src/lib.rs')])]}
 
         def want(paths, expected):
@@ -240,12 +270,12 @@ def self_test():
                 failed.append(f'{paths}: got {got}, wanted {expected}')
         want(['crates/a/tests/two.rs'], ['a --test two'])
         want(['crates/a/tests/one/sub.rs'], ['a --test one'])
-        want(['crates/a/tests/one.rs', 'crates/a/tests/two.rs'], ['a --test one --test two'])
-        want(['crates/a/tests/support/mod.rs'], ['a --test one --test two'])
+        want(['crates/a/tests/one.rs', 'crates/a/tests/two.rs'], ['a --test one', 'a --test two'])
+        want(['crates/a/tests/support/mod.rs'], ['a --test one', 'a --test two'])
         want(['crates/a/tests/support/locks.rs'], ['a --test one'])
         want(['crates/a/tests/support/cancel.rs'], [])
         # reached through a private `mod legacy;` and a re-export
-        want(['crates/a/tests/support/legacy.rs'], ['a --test one --test two'])
+        want(['crates/a/tests/support/legacy.rs'], ['a --test one', 'a --test two'])
         # reached from another crate through #[path]
         want(['crates/a/tests/shared.rs'], ['b --test solo'])
         # an empty list prints nothing, not a blank line
@@ -258,7 +288,8 @@ def self_test():
         want(['crates/b/tests/solo/helper.rs'], ['b --test solo'])
         want(['crates/c/src/lib.rs', 'README.md', 'scripts/x.sh', 'web/a.ts'], [])
         want(['crates/c/Cargo.toml'], ['c --lib'])
-        want(['Cargo.lock'], ['a --lib --test one --test two', 'b --bin b --test solo', 'c --lib'])
+        want(['Cargo.lock'], ['a --lib', 'a --test one', 'a --test two', 'b --bin b', 'b --test solo',
+                        'b --test two', 'c --lib'])
         want(['crates/gone/tests/x.rs'], [])
         allow = root / 'allow.txt'
         allow.write_text(
@@ -274,6 +305,30 @@ def self_test():
         got = skips(str(allow), str(root), listing)
         if got != ['slow_one', 'tests::slow_two']:
             failed.append(f'skips: got {got}, wanted exact paths')
+        # a debt entry belongs to the package and target that compile its file: the same libtest
+        # path listed by another package or target is not skipped
+        keyed = root / 'keyed.txt'
+        keyed.write_text('crates/a/tests/two.rs::dup:Duration::from_secs(1)\tKNOWN DEBT: x\n')
+        for package, args, expected in [('a', ['--test', 'two'], ['dup']), ('a', ['--test', 'one'], []),
+                                        ('a', ['--lib'], []), ('b', ['--test', 'solo'], []),
+                                        ('b', ['--bin', 'b'], [])]:
+            got = skips(str(keyed), str(root), ['dup'], target_files(meta, str(root), package, args))
+            if got != expected:
+                failed.append(f'skips for {package} {args}: got {got}, wanted {expected}')
+        # the package key alone: package b has a target `two` with the same `dup` test, and only
+        # package a's file carries the debt
+        got = skips(str(keyed), str(root), ['dup'], target_files(meta, str(root), 'b', ['--test', 'two']))
+        if got != []:
+            failed.append(f"skips for b --test two: got {got}, wanted []")
+        # each plan line is one target, so one skip list never spans two test binaries
+        plan = targets(['Cargo.lock'], meta, str(root))
+        for line in plan:
+            package, *args = line.split()
+            got = skips(str(keyed), str(root), ['dup'], target_files(meta, str(root), package, args))
+            if got != (['dup'] if line == 'a --test two' else []):
+                failed.append(f'plan line {line!r}: got skips {got}')
+        if any(line.count('--') > 1 for line in plan):
+            failed.append(f'a plan line names several targets: {plan}')
     if failed:
         print('ci-load-plan self-test FAILED:', file=sys.stderr)
         for f in failed:
@@ -293,9 +348,15 @@ if __name__ == '__main__':
             meta = json.loads(subprocess.run(['cargo', 'metadata', '--no-deps', '--format-version', '1', '--locked'],
                                              check=True, capture_output=True, text=True).stdout)
         sys.stdout.write(render(targets(sys.stdin.read().split('\n'), meta, meta['workspace_root'])))
-    elif sys.argv[1:2] == ['skips'] and len(sys.argv) == 3:
+    elif sys.argv[1:2] == ['skips'] and len(sys.argv) >= 4:
+        if os.environ.get('METADATA_FILE'):
+            meta = json.load(open(os.environ['METADATA_FILE']))
+        else:
+            meta = json.loads(subprocess.run(['cargo', 'metadata', '--no-deps', '--format-version', '1', '--locked'],
+                                             check=True, capture_output=True, text=True).stdout)
         root = os.environ.get('ROOT', os.path.dirname(here))
+        files = target_files(meta, root, sys.argv[3], sys.argv[4:])
         names = [line.removesuffix(': test') for line in open(sys.argv[2]).read().split('\n') if line.endswith(': test')]
-        sys.stdout.write(render(skips(os.path.join(here, 'test-timing-allow.txt'), root, names)))
+        sys.stdout.write(render(skips(os.path.join(here, 'test-timing-allow.txt'), root, names, files)))
     else:
         sys.exit(__doc__)
