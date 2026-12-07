@@ -2,6 +2,8 @@
     clippy::disallowed_methods,
     reason = "Test fixtures drain SQL; cancellation probes deliberately drop futures"
 )]
+#[path = "support/pool.rs"]
+mod pool;
 #[allow(dead_code)]
 mod support;
 
@@ -25,7 +27,11 @@ use katwork::{
     types::{KatStatus, Locale, SideEffect, SpacePolicy},
 };
 use serde_json::Value;
-use sqlx::{PgPool, types::Json};
+use sqlx::{
+    PgPool,
+    postgres::{PgConnectOptions, PgPoolOptions},
+    types::Json,
+};
 use std::{collections::HashSet, sync::Arc, time::Duration};
 use support::Fixture;
 use tokio::{
@@ -285,7 +291,8 @@ async fn paused(pool: &PgPool, f: &Fixture, value: bool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn two_workers_never_claim_same_task(pool: PgPool) {
+async fn two_workers_never_claim_same_task(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = setup(&pool).await;
     sqlx::query("UPDATE kats SET max_concurrency=100 WHERE id=$1")
         .bind(f.kat)
@@ -322,7 +329,8 @@ async fn two_workers_never_claim_same_task(pool: PgPool) {
     assert_eq!(live, 50);
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn expired_lease_is_reclaimed_once(pool: PgPool) {
+async fn expired_lease_is_reclaimed_once(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     setup(&pool).await;
     let core = core(&pool);
     let a = claim(&core, "a").await.unwrap();
@@ -363,7 +371,8 @@ async fn expired_lease_is_reclaimed_once(pool: PgPool) {
     assert_eq!(terminals(&pool, run).await, ["RUN_ERROR"]);
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn crash_after_effect_marker_never_requeues(pool: PgPool) {
+async fn crash_after_effect_marker_never_requeues(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     setup(&pool).await;
     let core = core(&pool);
     let a = claim(&core, "a").await.unwrap();
@@ -397,7 +406,11 @@ async fn crash_after_effect_marker_never_requeues(pool: PgPool) {
     assert_eq!(recovery, 0);
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn expired_lease_after_side_effect_is_interrupted_not_rerun(pool: PgPool) {
+async fn expired_lease_after_side_effect_is_interrupted_not_rerun(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     setup(&pool).await;
     let core = core(&pool);
     let a = claim(&core, "a").await.unwrap();
@@ -422,7 +435,11 @@ async fn expired_lease_after_side_effect_is_interrupted_not_rerun(pool: PgPool) 
     assert_eq!(terminals(&pool, run).await, ["RUN_ERROR"]);
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn renewal_committed_between_snapshot_and_lock_is_not_reclaimed(pool: PgPool) {
+async fn renewal_committed_between_snapshot_and_lock_is_not_reclaimed(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     setup(&pool).await;
     let mut core = core(&pool);
     Arc::get_mut(&mut core.config).unwrap().lock_timeout = Duration::from_secs(30);
@@ -492,7 +509,8 @@ async fn renewal_committed_between_snapshot_and_lock_is_not_reclaimed(pool: PgPo
         .unwrap();
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn claims_follow_queue_order(pool: PgPool) {
+async fn claims_follow_queue_order(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = setup(&pool).await;
     let core = core(&pool);
     sqlx::query("UPDATE kats SET max_concurrency=10 WHERE id=$1")
@@ -517,7 +535,11 @@ async fn claims_follow_queue_order(pool: PgPool) {
     }
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn older_task_locked_by_another_worker_may_be_overtaken(pool: PgPool) {
+async fn older_task_locked_by_another_worker_may_be_overtaken(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = setup(&pool).await;
     let core = core(&pool);
     let second = enqueue(&pool, &f, KatId(f.kat)).await;
@@ -534,7 +556,8 @@ async fn older_task_locked_by_another_worker_may_be_overtaken(pool: PgPool) {
     assert_eq!(claim(&core, "a").await.unwrap().task_id, TaskId(f.task));
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn reclaim_does_not_duplicate_reply(pool: PgPool) {
+async fn reclaim_does_not_duplicate_reply(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     setup(&pool).await;
     let core = core(&pool);
     let a = claim(&core, "a").await.unwrap();
@@ -566,7 +589,11 @@ async fn reclaim_does_not_duplicate_reply(pool: PgPool) {
     );
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn reclaimed_run_closes_open_calls_before_new_run_started(pool: PgPool) {
+async fn reclaimed_run_closes_open_calls_before_new_run_started(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     setup(&pool).await;
     let core = core(&pool);
     let a = claim(&core, "a").await.unwrap();
@@ -596,7 +623,8 @@ async fn reclaimed_run_closes_open_calls_before_new_run_started(pool: PgPool) {
     assert_eq!(ev[4]["code"], "lease_lost");
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn held_recovery_closes_old_run_once(pool: PgPool) {
+async fn held_recovery_closes_old_run_once(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = setup(&pool).await;
     let core = core(&pool);
     let a = claim(&core, "a").await.unwrap();
@@ -648,15 +676,21 @@ async fn exhausted(pool: &PgPool, polls: usize) {
     );
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn retries_exhausted_finishes_job_error(pool: PgPool) {
+async fn retries_exhausted_finishes_job_error(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     exhausted(&pool, 1).await;
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn retries_exhausted_branch_finishes_once_across_repeated_polls(pool: PgPool) {
+async fn retries_exhausted_branch_finishes_once_across_repeated_polls(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     exhausted(&pool, 4).await;
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn cancelled_job_task_is_never_claimed(pool: PgPool) {
+async fn cancelled_job_task_is_never_claimed(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = setup(&pool).await;
     let core = core(&pool);
     sqlx::query("UPDATE jobs SET status='cancelled' WHERE id=$1")
@@ -705,15 +739,21 @@ async fn deadline(pool: &PgPool, polls: usize) {
     assert_eq!(leases, 0);
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn deadline_branch_finishes_once_across_repeated_polls(pool: PgPool) {
+async fn deadline_branch_finishes_once_across_repeated_polls(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     deadline(&pool, 4).await;
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn task_past_deadline_finishes_time_limit(pool: PgPool) {
+async fn task_past_deadline_finishes_time_limit(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     deadline(&pool, 1).await;
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn one_kat_runs_one_task_at_a_time(pool: PgPool) {
+async fn one_kat_runs_one_task_at_a_time(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = setup(&pool).await;
     let core = core(&pool);
     let second = enqueue(&pool, &f, KatId(f.kat)).await;
@@ -729,7 +769,11 @@ async fn one_kat_runs_one_task_at_a_time(pool: PgPool) {
     assert_eq!(claim(&core, "b").await.unwrap().task_id, second);
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn lead_runs_three_tasks_at_once_specialists_one(pool: PgPool) {
+async fn lead_runs_three_tasks_at_once_specialists_one(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = setup(&pool).await;
     let core = core(&pool);
     let tenant = tenant(&pool, &f).await;
@@ -769,7 +813,11 @@ async fn lead_runs_three_tasks_at_once_specialists_one(pool: PgPool) {
     }
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn expired_claim_racing_paused_kat_claim_does_not_deadlock(pool: PgPool) {
+async fn expired_claim_racing_paused_kat_claim_does_not_deadlock(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     for _ in 0..50 {
         let f = setup(&pool).await;
         let mut core = core(&pool);
@@ -823,7 +871,11 @@ async fn expired_claim_racing_paused_kat_claim_does_not_deadlock(pool: PgPool) {
     }
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn simultaneous_claims_for_one_kat_dispatch_once(pool: PgPool) {
+async fn simultaneous_claims_for_one_kat_dispatch_once(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = setup(&pool).await;
     let mut core = core(&pool);
     Arc::get_mut(&mut core.config).unwrap().lock_timeout = Duration::from_secs(90);
@@ -869,7 +921,11 @@ async fn simultaneous_claims_for_one_kat_dispatch_once(pool: PgPool) {
     assert_eq!(holds, 1);
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn expired_lease_does_not_block_reclaim_at_max_concurrency_one(pool: PgPool) {
+async fn expired_lease_does_not_block_reclaim_at_max_concurrency_one(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     setup(&pool).await;
     let core = core(&pool);
     let a = claim(&core, "a").await.unwrap();
@@ -879,7 +935,8 @@ async fn expired_lease_does_not_block_reclaim_at_max_concurrency_one(pool: PgPoo
     assert_eq!(b.kind, RunKind::Recovery);
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn paused_workspace_claims_nothing(pool: PgPool) {
+async fn paused_workspace_claims_nothing(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = setup(&pool).await;
     let core = core(&pool);
     paused(&pool, &f, true).await;
@@ -892,7 +949,8 @@ async fn paused_workspace_claims_nothing(pool: PgPool) {
     assert_eq!(ev[0]["value"]["holdReason"], "workspace_paused");
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn kat_paused_while_queued_is_not_run(pool: PgPool) {
+async fn kat_paused_while_queued_is_not_run(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = setup(&pool).await;
     let core = core(&pool);
     kat::update(
@@ -915,7 +973,8 @@ async fn kat_paused_while_queued_is_not_run(pool: PgPool) {
     );
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn grant_revoked_while_queued_is_not_run(pool: PgPool) {
+async fn grant_revoked_while_queued_is_not_run(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = setup(&pool).await;
     let core = core(&pool);
     let tenant = tenant(&pool, &f).await;
@@ -961,7 +1020,8 @@ async fn grant_revoked_while_queued_is_not_run(pool: PgPool) {
     );
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn infrastructure_abort_goes_through_reclaim(pool: PgPool) {
+async fn infrastructure_abort_goes_through_reclaim(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     setup(&pool).await;
     let core = core(&pool);
     let a = claim(&core, "a").await.unwrap();
@@ -997,7 +1057,8 @@ fn run_deadline_is_claimed_at_plus_remaining() {
     assert_eq!(worker::run_deadline(now, Duration::ZERO), now);
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn deadline_comes_from_database_time(pool: PgPool) {
+async fn deadline_comes_from_database_time(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     setup(&pool).await;
     let core = core(&pool);
     let a = claim(&core, "a").await.unwrap();
@@ -1013,7 +1074,8 @@ async fn deadline_comes_from_database_time(pool: PgPool) {
     assert!(b.remaining > Duration::from_secs(9) && b.remaining <= Duration::from_secs(10));
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn task_deadline_starts_at_first_claim(pool: PgPool) {
+async fn task_deadline_starts_at_first_claim(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = setup(&pool).await;
     let core = core(&pool);
     sqlx::query("UPDATE tasks SET created_at=clock_timestamp()-interval '3 minutes' WHERE id=$1")
