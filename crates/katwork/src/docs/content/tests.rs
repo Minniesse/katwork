@@ -1823,11 +1823,12 @@ fn kind_of(result: &Result<(), String>) -> Option<String> {
     })
 }
 
-/// Whether a writer's result is PDF's, by name and code point. PDF refuses a SARA AM that a word
-/// joiner left unreordered with `thai_mark_order`, and so must the Office writers; they may also
-/// refuse that shape where PDF, which strips the joiner first, reorders it (the safe side).
+/// Whether a writer's result is PDF's, by name and code point. With a word joiner in the text
+/// an Office writer may refuse a SARA AM that PDF, which strips the joiner first, reorders (or
+/// refuses later for another mark): it names `thai_mark_order`, the safe side. Without a joiner
+/// the two must agree, a refusal PDF makes without a place included.
 fn same_refusal(got: &Result<(), String>, pdf: &Result<(), String>, joiner: bool) -> bool {
-    got == pdf || (joiner && pdf.is_ok() && got.as_ref().is_err_and(|e| e == "thai_mark_order"))
+    got == pdf || (joiner && got.as_ref().is_err_and(|e| e == "thai_mark_order"))
 }
 
 #[test]
