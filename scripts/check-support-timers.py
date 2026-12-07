@@ -16,6 +16,13 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+from rust_test_source import item_end, strip
+
+TIMERS = ('sleep', 'sleep_until', 'timeout', 'timeout_at', 'interval', 'interval_at')
+ANY = '|'.join(TIMERS)
+USE = re.compile(r'\buse\s[^;]*;')
+QUALIFIED = re.compile(r'\b(?:tokio\s*::\s*)?time\s*::\s*(' + ANY + r')\b')
+FN = re.compile(r'\bfn\s+(\w+)')
 
 # (name, files, allow-list text, expected new hits, expected allow-list problems)
 CASES = [
@@ -56,12 +63,71 @@ CASES = [
 ]
 
 
+def imported(code):
+    """{local name: timer} from the `use tokio::time...` statements; shortcut: `use tokio::time as t`
+    is not followed, upgrade to a syn-based scan if it shows up."""
+    names = {}
+    for u in USE.finditer(code):
+        if 'tokio' not in u.group(0):
+            continue
+        for m in re.finditer(r'\btime\s*::\s*(\*|\{[^}]*\}|\w+(?:\s+as\s+\w+)?)', u.group(0)):
+            body = m.group(1)
+            if body == '*':
+                names.update({t: t for t in TIMERS})
+                continue
+            for item in re.findall(r'\b(\w+)(?:\s+as\s+(\w+))?', body.strip('{}')):
+                if item[0] in TIMERS:
+                    names[item[1] or item[0]] = item[0]
+    return names
+
+
 def scan(root):
-    return []
+    """(relative path, line, enclosing fn or -, matched text) for every timer in a support file."""
+    root = pathlib.Path(root)
+    out = []
+    for path in sorted((root / 'crates').rglob('*.rs')):
+        rel = path.relative_to(root).as_posix()
+        if '/tests/support/' not in '/' + rel or '/target/' in rel:
+            continue
+        code = strip(path.read_text(errors='replace'))
+        names = imported(code)
+        body = USE.sub(lambda m: ' ' * len(m.group(0)), code)
+        hits = [(m.start(), m.group(0)) for m in QUALIFIED.finditer(body)]
+        for local in names:
+            for m in re.finditer(r'(?<![\w:.])' + local + r'\s*\(', body):
+                if not re.search(r'\bfn\s*\Z', body[:m.start()]):
+                    hits.append((m.start(), local))
+        fns = [(m.start(), item_end(code, m.start()), m.group(1)) for m in FN.finditer(code)]
+        for pos, text in sorted(hits):
+            inside = [(b - a, name) for a, b, name in fns if a <= pos <= b]
+            out.append((rel, code.count('\n', 0, pos) + 1, min(inside)[1] if inside else '-', re.sub(r'\s+', '', text)))
+    return out
+
+
+def load_allow(path):
+    allowed, problems = set(), []
+    if os.path.exists(path):
+        for n, raw in enumerate(open(path, errors='replace').read().split('\n'), 1):
+            if not raw.strip() or raw.startswith('#'):
+                continue
+            key, _, reason = raw.partition('\t')
+            if not reason.strip() or '::' not in key:
+                problems.append(f'{path}:{n}: entry needs <path>::<fn> TAB <reason>')
+            else:
+                allowed.add(key)
+    return allowed, problems
 
 
 def check(root, allow):
-    return [], []
+    allowed, problems = load_allow(allow)
+    used, new = set(), []
+    for rel, line, fn, text in scan(root):
+        if f'{rel}::{fn}' in allowed:
+            used.add(f'{rel}::{fn}')
+        else:
+            new.append(f'{rel}:{line}: {text} (in {fn}) waits on tokio\'s clock in a shared test helper')
+    problems += [f'unused allow-list entry (remove it): {k}' for k in sorted(allowed - used)]
+    return new, problems
 
 
 def self_test():
@@ -115,4 +181,3 @@ def main(argv):
 
 if __name__ == '__main__':
     sys.exit(main(sys.argv[1:]))
-

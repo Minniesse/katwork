@@ -26,8 +26,13 @@ jobs:
       - run: cargo fmt --check
       - name: No new timing-sensitive tests
         run: |
-          bash scripts/check-test-timing.sh --self-test
-          bash scripts/check-test-timing.sh
+          # every check runs; the step fails if any failed
+          rc=0
+          bash scripts/check-test-timing.sh --self-test || rc=1
+          bash scripts/check-test-timing.sh || rc=1
+          python3 -IB scripts/check-support-timers.py --self-test || rc=1
+          python3 -IB scripts/check-support-timers.py || rc=1
+          exit "$rc"
 
   clippy:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","agentos"]') || 'ubuntu-latest' }}
