@@ -9,7 +9,11 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use typst::foundations::Datetime;
+use typst::foundations::{Datetime, Dict, Label};
+use typst::introspection::{MetadataElem, Tag};
+use typst::layout::{Frame, FrameItem, Transform};
+use typst::utils::PicoStr;
+use typst::visualize::Geometry;
 use typst_layout::PagedDocument;
 use typst_pdf::{PdfOptions, PdfStandard, PdfStandards, Timestamp};
 
@@ -695,8 +699,8 @@ fn after_compile(pages: usize, limits: &DocLimits) -> Result<(), DocError> {
 }
 
 /// Whether two text lines on one page overlap: their boxes share more than half the smaller
-/// height vertically and more than a point horizontally. A backstop to the template, which gives
-/// a figure's column its width: a figure drawn over the next cell's words is refused. Boxes
+/// height vertically and more than a point horizontally. A backstop behind the rule check of
+/// `scan` and the template, which gives a figure's column its width. Boxes
 /// that merely touch do not count.
 fn lines_overlap(blocks: &[Block]) -> bool {
     let mut lines: Vec<&super::LineBox> = blocks.iter().flat_map(|b| &b.lines).collect();
@@ -718,14 +722,120 @@ fn lines_overlap(blocks: &[Block]) -> bool {
     false
 }
 
-/// One compile and export of `content`, read back and checked for text off the page or lines on
-/// top of each other. `fixed` lists the blocks whose tables the template gives every figure
+/// What the compiled document shows of its tables: whether a text run crosses a vertical table
+/// rule, and the blocks of the tables it was drawn in (`crossed`).
+#[derive(Default)]
+struct Scan {
+    crossed: Vec<usize>,
+    crossings: bool,
+}
+
+/// Whether a run from `x0` to `x1` reaches a vertical rule at `rule`. No tolerance: legitimate
+/// text keeps the cell inset from the rule, and a tolerance would miss a rule at the point where
+/// two runs of one line meet (a script, font or weight change, a footnote mark).
+fn crosses(x0: f64, x1: f64, rule: f64) -> bool {
+    x0 <= rule && rule <= x1
+}
+
+/// The vertical rules `(x, y0, y1)` and text runs `(x0, x1, baseline, table)` of one page, in the
+/// page's own coordinates, with the block of the last `kw-table` marker before each run.
+struct Walk {
+    rules: Vec<(f64, f64, f64)>,
+    runs: Vec<(f64, f64, f64, Option<usize>)>,
+    current: Option<usize>,
+    label: Label,
+}
+
+impl Walk {
+    fn frame(&mut self, frame: &Frame, ts: Transform) {
+        for (pos, item) in frame.items() {
+            match item {
+                FrameItem::Group(group) => {
+                    let inner = ts
+                        .pre_concat(Transform::translate(pos.x, pos.y))
+                        .pre_concat(group.transform);
+                    self.frame(&group.frame, inner);
+                }
+                FrameItem::Shape(shape, _) => {
+                    if let Geometry::Line(line) = &shape.geometry
+                        && line.x.to_pt() == 0.0
+                    {
+                        let at = pos.transform(ts);
+                        let y0 = at.y.to_pt();
+                        let y1 = y0 + line.y.to_pt() * ts.sy.get();
+                        self.rules.push((at.x.to_pt(), y0.min(y1), y0.max(y1)));
+                    }
+                }
+                FrameItem::Text(text) => {
+                    let at = pos.transform(ts);
+                    let x0 = at.x.to_pt();
+                    let x1 = x0 + text.width().to_pt() * ts.sx.get();
+                    self.runs.push((x0, x1, at.y.to_pt(), self.current));
+                }
+                FrameItem::Tag(Tag::Start(content, _)) if content.label() == Some(self.label) => {
+                    let block = content
+                        .to_packed::<MetadataElem>()
+                        .and_then(|meta| meta.value.clone().cast::<Dict>().ok())
+                        .and_then(|dict| dict.get("block").ok().cloned())
+                        .and_then(|block| block.cast::<i64>().ok());
+                    self.current = block.and_then(|block| usize::try_from(block).ok());
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Finds the text runs that cross a vertical table rule on their page, or end past the right
+/// margin: a Thai word the line breaker cannot break, or a figure wider than its column, is
+/// drawn over the next cell. A run outside any table past the margin is given to the last table
+/// seen (shortcut: a needless redraw at most, and the second draw refuses it again).
+/// No `deadline::check` here: `after_compile` refuses a report over the page cap as `pages`
+/// before it checks the deadline, on a slow host too, and the walk is linear.
+fn scan(document: &PagedDocument) -> Scan {
+    let mut seen = Scan::default();
+    let mut current = None;
+    for page in document.pages() {
+        let mut walk = Walk {
+            rules: Vec::new(),
+            runs: Vec::new(),
+            current,
+            label: Label::new(PicoStr::intern("kw-table")).expect("a label"),
+        };
+        walk.frame(&page.frame, Transform::identity());
+        current = walk.current;
+        let right = page.frame.width().to_pt() - f64::from(PAGE_MARGIN_PT) + 2.0;
+        walk.rules.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for &(x0, x1, baseline, table) in &walk.runs {
+            let first = walk.rules.partition_point(|rule| rule.0 < x0);
+            let hit = walk.rules[first..]
+                .iter()
+                .take_while(|rule| rule.0 <= x1)
+                .any(|&(x, y0, y1)| crosses(x0, x1, x) && y0 <= baseline && baseline <= y1);
+            if hit || x1 > right {
+                seen.crossings = true;
+                if let Some(block) = table
+                    && !seen.crossed.contains(&block)
+                {
+                    seen.crossed.push(block);
+                }
+            }
+        }
+    }
+    seen
+}
+
+/// One compile and export of `content`. The compiled document is checked first: a text run that
+/// crosses a vertical table rule is `overflow` (`seen` keeps what `scan` found). The PDF is then
+/// read back and checked for text off the page or lines on top of each other, which stay as
+/// backstops. `fixed` lists the blocks whose tables the template gives every figure
 /// column only its widest piece. Returns the PDF, what the reader found in it and the order the claims are drawn in.
 fn draw(
     content: &DocContent,
     sources: &[CitationRow],
     limits: &DocLimits,
     fixed: &[usize],
+    seen: &mut Scan,
 ) -> Result<(Vec<u8>, super::Extracted, Vec<usize>), DocError> {
     #[cfg(test)]
     DRAWS.with(|draws| draws.set(draws.get() + 1));
@@ -743,7 +853,11 @@ fn draw(
     };
     // Warnings are dropped: they can quote content.
     let document = compiled.output.map_err(|_| DocError::Internal)?;
+    *seen = scan(&document);
     after_compile(document.pages().len(), limits)?;
+    if seen.crossings {
+        return Err(DocError::TooComplex("overflow"));
+    }
     let options = PdfOptions {
         timestamp: now_utc(),
         standards: PdfStandards::new(&[PdfStandard::A_2b]).map_err(|_| DocError::Internal)?,
@@ -827,7 +941,7 @@ fn fallback_tables(
             alone.title = None;
             alone.blocks = vec![content.blocks[index].clone()];
             matches!(
-                draw(&alone, sources, limits, &[]),
+                draw(&alone, sources, limits, &[], &mut Scan::default()),
                 Err(DocError::TooComplex("overflow"))
             )
         })
@@ -861,13 +975,14 @@ pub fn render_pdf_report(
     // A table gets the width of its whole figures when it has room. If that layout is refused, the
     // tables that caused it are drawn once more with the width of the widest piece of each figure,
     // as before, and the rest of the report keeps its widths.
-    let (bytes, extracted, order) = match draw(content, sources, limits, &[]) {
+    let (bytes, extracted, order) = match draw(content, sources, limits, &[], &mut Scan::default())
+    {
         Err(error @ DocError::TooComplex("overflow" | "pages")) => {
             let tables = fallback_tables(content, sources, limits, &error);
             if tables.is_empty() {
                 return Err(error);
             }
-            draw(content, sources, limits, &tables)?
+            draw(content, sources, limits, &tables, &mut Scan::default())?
         }
         drawn => drawn?,
     };
@@ -1073,5 +1188,13 @@ mod tests {
         DRAWS.with(|draws| draws.set(0));
         render_pdf_report(&many, &[], &DocLimits::default()).expect("the report is drawn");
         assert_eq!(DRAWS.with(|draws| draws.get()), 2);
+    }
+
+    #[test]
+    fn a_run_that_reaches_a_rule_crosses_it_and_one_inside_the_inset_does_not() {
+        assert!(crosses(100.0, 150.0, 150.0));
+        assert!(crosses(150.0, 160.0, 150.0));
+        assert!(!crosses(100.0, 148.0, 150.0));
+        assert!(!crosses(152.0, 200.0, 150.0));
     }
 }

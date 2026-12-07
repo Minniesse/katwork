@@ -81,8 +81,9 @@
       let roomy = roomy and not data.fixed.contains(b.block)
       let given = range(n).map(j => if roomy { calc.max(whole.at(j), widest.at(j)) } else { calc.max(fixed.at(j), hardest.at(j)) })
       let columns = range(n).map(j => if fits or (fixed.at(j) == 0pt and hardest.at(j) == 0pt) { auto } else { given.at(j) + 4pt })
-      table(columns: columns, inset: 2pt,
-        ..b.rows.enumerate().map(((i, r)) => r.map(c => cell(i, c))).flatten())
+      // The marker tells the renderer which table the text after it belongs to.
+      { [#metadata((block: b.block)) <kw-table>]; table(columns: columns, inset: 2pt,
+        ..b.rows.enumerate().map(((i, r)) => r.map(c => cell(i, c))).flatten()) }
     }))
   }
 }
