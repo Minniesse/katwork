@@ -52,6 +52,12 @@ One plan task per branch, one PR, stacked on the task it depends on. Sonnet buil
    g=$(mktemp -d) && for f in check-test-first.py rust_test_source.py; do git show origin/<PR base>:scripts/$f > "$g/$f"; done && python3 -IB "$g/check-test-first.py" "$(git merge-base origin/<PR base> HEAD)" HEAD
    ```
 
+   A PR that bumps a dependency also runs the fuzz lock parity check before the push, and pushes only when it exits 0 (CI's fuzz-smoke job runs the same script; update `fuzz/Cargo.lock` in the same commit):
+
+   ```sh
+   python3 -IB scripts/check-fuzz-lock.py
+   ```
+
 7. **Push and open the PR** against the base from step 2:
 
    ```sh
