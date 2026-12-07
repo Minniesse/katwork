@@ -1716,7 +1716,7 @@ fn well_formed_token(rng: &mut Rng) -> String {
         1 => text.push('ฯ'),
         2 => text.push(rng.pick(&['๐', '๑', '๕', '๙'])),
         _ => {
-            if rng.next() % 4 == 0 {
+            if rng.next().is_multiple_of(4) {
                 text.push(rng.pick(&leading));
             }
             text.push(rng.pick(&consonants));
@@ -1739,7 +1739,7 @@ fn well_formed_token(rng: &mut Rng) -> String {
                 }
                 _ => {}
             }
-            if rng.next() % 3 == 0 {
+            if rng.next().is_multiple_of(3) {
                 text.push(rng.pick(&consonants));
             }
         }
@@ -1791,11 +1791,11 @@ fn well_formed_thai_is_never_refused_by_any_writer() {
     let mut rng = Rng(0x273);
     for _ in 0..20_000 {
         let inlines: Vec<(String, bool)> = (0..=rng.next() % 3)
-            .map(|_| (well_formed_text(&mut rng), rng.next() % 3 == 0))
+            .map(|_| (well_formed_text(&mut rng), rng.next().is_multiple_of(3)))
             .collect();
         // A cited claim is followed by `[n]`, so what comes after it must not need a base.
         let text: Vec<_> = inlines.iter().map(|(t, c)| inline_json(t, *c)).collect();
-        let title = (rng.next() % 4 == 0).then(|| well_formed_text(&mut rng));
+        let title = (rng.next().is_multiple_of(4)).then(|| well_formed_text(&mut rng));
         let content = doc_of(
             title.as_deref(),
             json!([{"type": "paragraph", "text": text}]),
@@ -1834,10 +1834,10 @@ fn the_three_writers_refuse_the_same_text_with_the_same_name_and_mark() {
         let inlines: Vec<(String, bool)> = (0..=rng.next() % 2)
             .map(|_| {
                 let text: String = (0..=rng.next() % 5).map(|_| rng.pick(&soup)).collect();
-                (text, rng.next() % 3 == 0)
+                (text, rng.next().is_multiple_of(3))
             })
             .collect();
-        let title = (rng.next() % 5 == 0).then(|| rng.pick(&soup).to_string());
+        let title = (rng.next().is_multiple_of(5)).then(|| rng.pick(&soup).to_string());
         let text: Vec<_> = inlines.iter().map(|(t, c)| inline_json(t, *c)).collect();
         let content = doc_of(
             title.as_deref(),
