@@ -1903,4 +1903,27 @@ mod tests {
         let (_, sent) = scan(200.0).fallback(&overflow);
         assert_eq!(sent[&0], [300.0, 0.0]);
     }
+
+    #[test]
+    fn the_retry_sends_the_widest_of_the_measured_kept_and_fitted_widths_that_fits_the_page() {
+        // The renderer's measures of one crossed group, in points; the page is `TEXT_WIDTH_PT`.
+        let scan = |fit: [f64; 3], keep: [f64; 3]| Scan {
+            crossed: vec![0],
+            need: BTreeMap::from([(0, vec![300.0, 0.0, 0.0])]),
+            fit: BTreeMap::from([(0, fit.to_vec())]),
+            keep: BTreeMap::from([(0, keep.to_vec())]),
+            ..Scan::default()
+        };
+        let overflow = DocError::TooComplex("overflow");
+        // 300 + 60 + 60 fits: the two neighbours that fit keep their widths.
+        let (_, sent) = scan([0.0, 60.0, 60.0], [0.0; 3]).fallback(&overflow);
+        assert_eq!(sent[&0], [300.0, 60.0, 60.0]);
+        // 300 + 100 + 100 does not, but 300 + 60 (the neighbour that only just fit) does.
+        assert!(300.0 + 100.0 + 100.0 > TEXT_WIDTH_PT);
+        let (_, sent) = scan([0.0, 100.0, 100.0], [0.0, 0.0, 60.0]).fallback(&overflow);
+        assert_eq!(sent[&0], [300.0, 0.0, 60.0]);
+        // Neither does: the measured width goes alone.
+        let (_, sent) = scan([0.0, 100.0, 100.0], [0.0, 100.0, 100.0]).fallback(&overflow);
+        assert_eq!(sent[&0], [300.0, 0.0, 0.0]);
+    }
 }
