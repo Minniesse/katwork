@@ -723,11 +723,32 @@ fn lines_overlap(blocks: &[Block]) -> bool {
 }
 
 /// What the compiled document shows of its tables: whether a text run crosses a vertical table
-/// rule, and the blocks of the tables it was drawn in (`crossed`).
+/// rule, the blocks of the tables it was drawn in (`crossed`) and those the old widths would lay
+/// out differently (`differs`).
 #[derive(Default)]
 struct Scan {
     crossed: Vec<usize>,
+    differs: Vec<usize>,
     crossings: bool,
+}
+
+impl Scan {
+    /// The tables to draw again with the old widths after `refused`; none when no table could be
+    /// drawn any other way.
+    fn fallback(&self, refused: &DocError) -> Vec<usize> {
+        match refused {
+            DocError::TooComplex("overflow") if !self.crossed.is_empty() => self
+                .crossed
+                .iter()
+                .copied()
+                .filter(|block| self.differs.contains(block))
+                .collect(),
+            // shortcut: every table whose widths can change, as which one saves pages is unknown
+            // without drawing each; a per-table height measure is #245. Also the backstops of the
+            // read-back, which find no crossing.
+            _ => self.differs.clone(),
+        }
+    }
 }
 
 /// Whether a run from `x0` to `x1` reaches a vertical rule at `rule`. No tolerance: legitimate
@@ -743,6 +764,7 @@ struct Walk {
     rules: Vec<(f64, f64, f64)>,
     runs: Vec<(f64, f64, f64, Option<usize>)>,
     current: Option<usize>,
+    differs: Vec<usize>,
     label: Label,
 }
 
@@ -773,12 +795,19 @@ impl Walk {
                     self.runs.push((x0, x1, at.y.to_pt(), self.current));
                 }
                 FrameItem::Tag(Tag::Start(content, _)) if content.label() == Some(self.label) => {
-                    let block = content
+                    let meta = content
                         .to_packed::<MetadataElem>()
-                        .and_then(|meta| meta.value.clone().cast::<Dict>().ok())
-                        .and_then(|dict| dict.get("block").ok().cloned())
-                        .and_then(|block| block.cast::<i64>().ok());
-                    self.current = block.and_then(|block| usize::try_from(block).ok());
+                        .and_then(|meta| meta.value.clone().cast::<Dict>().ok());
+                    let field = |name: &str| meta.as_ref().and_then(|d| d.get(name).ok().cloned());
+                    self.current = field("block")
+                        .and_then(|block| block.cast::<i64>().ok())
+                        .and_then(|block| usize::try_from(block).ok());
+                    let differs = field("differs").and_then(|d| d.cast::<bool>().ok());
+                    if let (Some(block), Some(true)) = (self.current, differs)
+                        && !self.differs.contains(&block)
+                    {
+                        self.differs.push(block);
+                    }
                 }
                 _ => {}
             }
@@ -800,10 +829,12 @@ fn scan(document: &PagedDocument) -> Scan {
             rules: Vec::new(),
             runs: Vec::new(),
             current,
+            differs: std::mem::take(&mut seen.differs),
             label: Label::new(PicoStr::intern("kw-table")).expect("a label"),
         };
         walk.frame(&page.frame, Transform::identity());
         current = walk.current;
+        seen.differs = std::mem::take(&mut walk.differs);
         let right = page.frame.width().to_pt() - f64::from(PAGE_MARGIN_PT) + 2.0;
         walk.rules.sort_by(|a, b| a.0.total_cmp(&b.0));
         for &(x0, x1, baseline, table) in &walk.runs {
@@ -891,63 +922,6 @@ fn draw(
     Ok((bytes, extracted, order))
 }
 
-/// The indexes of the tables the fallback can lay out differently: one with a figure, or one
-/// with a Thai letter and a second column to share the page with (the template reserves width
-/// for those and for nothing else, and a lone column of Thai has the same width either way).
-fn retry_tables(content: &DocContent) -> Vec<usize> {
-    let thai = |c: char| ('\u{0E00}'..='\u{0E7F}').contains(&c);
-    let has_thai = |cell: &Vec<Inline>| {
-        cell.iter().any(|inline| match inline {
-            Inline::Text(text) => text.chars().any(thai),
-            Inline::Claim(c) => c.claim.text.chars().any(thai),
-        })
-    };
-    content
-        .blocks
-        .iter()
-        .enumerate()
-        .filter_map(|(index, block)| match block {
-            ContentBlock::Table { header, rows } => {
-                let cells = || std::iter::once(header).chain(rows).flatten();
-                let wide = std::iter::once(header).chain(rows).any(|row| row.len() > 1);
-                (cells().any(|cell| cell_figures(cell, BODY_FIT) != json!([]))
-                    || (wide && cells().any(has_thai)))
-                .then_some(index)
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-/// The tables to draw again after `refused` (`overflow` or `pages`) with the width of the widest
-/// piece of each figure, none when no table could be drawn any other way. A table with no figure
-/// and no Thai has the same widths either way. With one table that might have caused an `overflow` it is that
-/// one; with several, each is drawn alone, as its layout does not depend on the others, and those
-/// that overflow alone are returned. A `pages` refusal cannot be traced to a table: all of them.
-fn fallback_tables(
-    content: &DocContent,
-    sources: &[CitationRow],
-    limits: &DocLimits,
-    refused: &DocError,
-) -> Vec<usize> {
-    let candidates = retry_tables(content);
-    if candidates.len() < 2 || *refused == DocError::TooComplex("pages") {
-        return candidates;
-    }
-    candidates
-        .into_iter()
-        .filter(|&index| {
-            let mut alone = content.clone();
-            alone.title = None;
-            alone.blocks = vec![content.blocks[index].clone()];
-            matches!(
-                draw(&alone, sources, limits, &[], &mut Scan::default()),
-                Err(DocError::TooComplex("overflow"))
-            )
-        })
-        .collect()
-}
-
 /// Renders `content` as an A4 PDF/A-2b report, with each citation a footnote after its claim.
 /// In order: refuses more than `MAX_FOOTNOTES` citation references and an estimate far past
 /// `limits.max_output_pages`; compiles (the World's font hook is the deadline's backstop);
@@ -973,12 +947,12 @@ pub fn render_pdf_report(
     }
     check_cell_figures(content)?;
     // A table gets the width of its whole figures when it has room. If that layout is refused, the
-    // tables that caused it are drawn once more with the width of the widest piece of each figure,
-    // as before, and the rest of the report keeps its widths.
-    let (bytes, extracted, order) = match draw(content, sources, limits, &[], &mut Scan::default())
-    {
+    // first draw says which tables to draw once more with the old widths (`Scan::fallback`), and
+    // the rest of the report keeps its widths: at most two draws.
+    let mut seen = Scan::default();
+    let (bytes, extracted, order) = match draw(content, sources, limits, &[], &mut seen) {
         Err(error @ DocError::TooComplex("overflow" | "pages")) => {
-            let tables = fallback_tables(content, sources, limits, &error);
+            let tables = seen.fallback(&error);
             if tables.is_empty() {
                 return Err(error);
             }
