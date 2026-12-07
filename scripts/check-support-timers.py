@@ -66,6 +66,8 @@ CASES = [
     ('an alias of the tokio crate', ('tk::time::sleep(D).await;', 'use tokio as tk;\n'), '', 1, 0),
     ('a leading :: path', ('::tokio::time::sleep(D).await;', ''), '', 1, 0),
     ('a wall-clock wrapper named time::sleep is accepted', ('wall::time::sleep(D);', ''), '', 0, 0),
+    ('a wall-clock wrapper is accepted next to a tokio::time import', ('wall::time::sleep(D);', 'use tokio::time;\n'), '', 0, 0),
+    ('a wall-clock wrapper is accepted next to a tokio::time alias', ('wall::clock::sleep(D); clock::sleep(D);', 'use tokio::time as clock;\n'), '', 1, 0),
     ('a time module that is not tokio is accepted', ('time::sleep(D);', 'use crate::wall::time;\n'), '', 0, 0),
     ('a std time module is accepted', ('time::sleep(D);', 'use std::time;\n'), '', 0, 0),
     ('an exception for a free fn does not allow a method of the same name', {'crates/x/tests/support/h.rs':
