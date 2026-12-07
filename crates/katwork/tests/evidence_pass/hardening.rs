@@ -152,8 +152,8 @@ async fn one_slow_output_does_not_starve_the_next(opts: PgPoolOptions, conn: PgC
     });
     // A third of the window, less the reserve, is far more than the fast outputs' own work, so a
     // loaded host cannot run them out of their share; the slow one still spends its whole share.
-    // Half the window (22.5 s) stays under the doc pool's 30 s call timeout, so a first output
-    // given the whole window runs past half of it and fails the check below (#244).
+    // A first output given the whole window, or any slot over its third, fails the share check
+    // below (#244).
     let window = std::time::Duration::from_secs(45);
     let timed = pass::PassEnv {
         deadline: Some(tokio::time::Instant::now() + window),
@@ -195,14 +195,17 @@ async fn one_slow_output_does_not_starve_the_next(opts: PgPoolOptions, conn: PgC
         matches!(&settled, EvidenceOutcome::Unavailable { name, .. } if name == "a.docx"),
         "{settled:?}"
     );
-    // The slow pass held its share of the window (a third, less the reserve), not all of it.
+    // The slow pass held its share of the window: a third, less the reserve (13 s of 45), not a
+    // fixed or larger slot. Three seconds of slack cover a host that runs the deadline check late;
+    // a fixed 22 s slot, which the old half-window bound let through, ends its pass at 20 s.
     let took = spent
         .lock()
         .unwrap()
         .expect("the slow pass ended on its deadline");
+    let share = window / 3 + std::time::Duration::from_secs(3);
     assert!(
-        took < window / 2,
-        "the first output used {took:?} of {window:?}"
+        took < share,
+        "the first output used {took:?} of {window:?}, over its share of {share:?}"
     );
     env.pool.close().await;
 }
