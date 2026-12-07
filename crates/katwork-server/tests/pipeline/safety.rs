@@ -3,6 +3,7 @@
     reason = "Test fixtures drain SQL; cancellation probes deliberately drop futures"
 )]
 use super::*;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
 async fn single_connection(f: &mut Fixture) -> (PgPool, i32) {
     let pool = sqlx::postgres::PgPoolOptions::new()
@@ -101,20 +102,30 @@ async fn dropped_request(pool: PgPool, operation: &str) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn dropped_intake_discards_in_flight_connection(pool: PgPool) {
+async fn dropped_intake_discards_in_flight_connection(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     dropped_request(pool, "intake").await;
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn dropped_cancel_discards_in_flight_connection(pool: PgPool) {
+async fn dropped_cancel_discards_in_flight_connection(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     dropped_request(pool, "cancel").await;
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn dropped_job_view_discards_in_flight_connection(pool: PgPool) {
+async fn dropped_job_view_discards_in_flight_connection(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     dropped_request(pool, "view").await;
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn serve_shutdown_discards_forced_job_view_connection(pool: PgPool) {
+async fn serve_shutdown_discards_forced_job_view_connection(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     use tokio::io::AsyncWriteExt;
     let mut f = Fixture::new(&pool).await;
     let (_, job) = f.submit("hello").await;
@@ -150,7 +161,8 @@ async fn serve_shutdown_discards_forced_job_view_connection(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn completed_database_work_reuses_connection(pool: PgPool) {
+async fn completed_database_work_reuses_connection(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut f = Fixture::new(&pool).await;
     let (single, pid) = single_connection(&mut f).await;
     let (_, job) = f.submit("complete intake").await;
@@ -175,7 +187,11 @@ async fn completed_database_work_reuses_connection(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn pool_clean_probe_does_not_reserve_unused_parent_capacity(pool: PgPool) {
+async fn pool_clean_probe_does_not_reserve_unused_parent_capacity(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let parent = sqlx::postgres::PgPoolOptions::new()
         .max_connections(2)
         .connect_with((*pool.connect_options()).clone())
@@ -203,7 +219,8 @@ async fn pool_clean_probe_does_not_reserve_unused_parent_capacity(pool: PgPool) 
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn pool_clean_probe_rejects_idle_transaction(pool: PgPool) {
+async fn pool_clean_probe_rejects_idle_transaction(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let single = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
         .connect_with((*pool.connect_options()).clone())

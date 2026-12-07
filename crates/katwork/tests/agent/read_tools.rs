@@ -18,6 +18,7 @@ use katwork::{
     policy::{self, NextStep, PolicyInputs, Thresholds},
 };
 use sqlx::Connection;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use uuid::Uuid;
 
 /// The harness with `read_file` (over `extract`) and `list_files` registered and allowed.
@@ -153,7 +154,8 @@ fn one_block() -> Extracted {
 }
 
 #[sqlx::test]
-async fn workspace_read_does_not_mark_effects_started(pool: PgPool) {
+async fn workspace_read_does_not_mark_effects_started(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(pool, vec![]).await;
     let files = with_files(&mut h, None, DocLimits::default()).await;
     let file = files.upload(&h, "a.txt", "ข้อความ".as_bytes()).await;
@@ -198,7 +200,11 @@ impl BlobStore for HangOnce {
 }
 
 #[sqlx::test]
-async fn workspace_read_timeout_retries_once_like_read(pool: PgPool) {
+async fn workspace_read_timeout_retries_once_like_read(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(pool, vec![]).await;
     let dir = TestDir::new();
     let core = files::core(&h.pool, &dir, DocLimits::default());
@@ -279,12 +285,17 @@ async fn doc_error_case(pool: PgPool, error: DocError, code: &str) {
 }
 
 #[sqlx::test]
-async fn doc_errors_are_not_retried_and_are_cached(pool: PgPool) {
+async fn doc_errors_are_not_retried_and_are_cached(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     doc_error_case(pool.clone(), DocError::CallTimeout, "doc_timeout").await;
 }
 
 #[sqlx::test]
-async fn file_too_complex_is_not_retried_and_is_cached(pool: PgPool) {
+async fn file_too_complex_is_not_retried_and_is_cached(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     doc_error_case(
         pool,
         DocError::TooComplex("zip_entry_ratio"),
@@ -294,7 +305,8 @@ async fn file_too_complex_is_not_retried_and_is_cached(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn short_caller_deadline_timeout_is_not_cached(pool: PgPool) {
+async fn short_caller_deadline_timeout_is_not_cached(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(pool, vec![]).await;
     let (release, released) = std::sync::mpsc::channel::<()>();
     let released = Arc::new(Mutex::new(released));
@@ -359,7 +371,8 @@ async fn short_caller_deadline_timeout_is_not_cached(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn list_files_pages_under_the_result_cap(pool: PgPool) {
+async fn list_files_pages_under_the_result_cap(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(pool.clone(), vec![]).await;
     let files = with_files(&mut h, None, DocLimits::default()).await;
     let ids: Vec<ArtifactId> = {
@@ -467,7 +480,8 @@ fn lines_of(text: &str) -> Vec<Value> {
 }
 
 #[sqlx::test]
-async fn policy_retries_after_only_workspace_reads(pool: PgPool) {
+async fn policy_retries_after_only_workspace_reads(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(pool, vec![]).await;
     let files = with_files(
         &mut h,
@@ -585,7 +599,8 @@ async fn reread_case(pool: PgPool, after: usize) -> RunFacts {
 }
 
 #[sqlx::test]
-async fn reread_after_new_version_is_not_a_loop(pool: PgPool) {
+async fn reread_after_new_version_is_not_a_loop(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let facts = reread_case(pool.clone(), 2).await;
     assert_eq!(facts.stop, None);
     assert_eq!(facts.final_text.as_deref(), Some("ok"));
@@ -595,7 +610,8 @@ async fn reread_after_new_version_is_not_a_loop(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn tool_calls_record_output_trust(pool: PgPool) {
+async fn tool_calls_record_output_trust(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(pool, vec![]).await;
     let files = with_files(
         &mut h,
@@ -655,7 +671,8 @@ async fn records(h: &Harness) -> Vec<ToolCallRecord> {
 }
 
 #[sqlx::test]
-async fn context_untrusted_replays_from_the_log(pool: PgPool) {
+async fn context_untrusted_replays_from_the_log(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     for (read_a_file, untrusted) in [(true, true), (false, false)] {
         let mut h = Harness::new(pool.clone(), vec![]).await;
         let files = with_files(
@@ -720,7 +737,8 @@ fn deadline_probe(
 }
 
 #[sqlx::test]
-async fn tool_ctx_deadline_is_the_dispatch_deadline(pool: PgPool) {
+async fn tool_ctx_deadline_is_the_dispatch_deadline(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let seen = Arc::new(Mutex::new(vec![]));
     let mut h = Harness::new(
         pool.clone(),
@@ -752,7 +770,8 @@ async fn tool_ctx_deadline_is_the_dispatch_deadline(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn ctx_deadline_is_recomputed_for_the_retry(pool: PgPool) {
+async fn ctx_deadline_is_recomputed_for_the_retry(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let seen = Arc::new(Mutex::new(vec![]));
     let mut h = Harness::new(
         pool,
@@ -783,7 +802,8 @@ async fn ctx_deadline_is_recomputed_for_the_retry(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn run_budget_is_shared_with_tools(pool: PgPool) {
+async fn run_budget_is_shared_with_tools(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let charge = |tokens: u64| {
         Probe::new("probe", SideEffect::Read).action(move |ctx, _| {
             async move {
@@ -825,7 +845,11 @@ async fn run_budget_is_shared_with_tools(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn a_coded_tool_error_reaches_the_model_and_the_ledger(pool: PgPool) {
+async fn a_coded_tool_error_reaches_the_model_and_the_ledger(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(
         pool,
         vec![
@@ -872,7 +896,11 @@ impl Tool for SlowRevision {
 }
 
 #[sqlx::test]
-async fn a_slow_or_failing_target_revision_never_blocks_the_loop(pool: PgPool) {
+async fn a_slow_or_failing_target_revision_never_blocks_the_loop(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(
         pool,
         vec![
@@ -895,7 +923,11 @@ async fn a_slow_or_failing_target_revision_never_blocks_the_loop(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn changes_state_and_the_sql_lists_agree_for_all_13_effects(pool: PgPool) {
+async fn changes_state_and_the_sql_lists_agree_for_all_13_effects(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let h = Harness::new(pool, vec![]).await;
     sqlx::query("INSERT INTO runs(id,workspace_id,job_id,task_id,kat_id,kind,lease_epoch,kat_config_hash,state) VALUES($1,$2,$3,$4,$5,'initial',1,'h','running')")
         .bind(h.input.run_id).bind(h.input.tenant.workspace_id()).bind(h.input.job_id).bind(h.input.task_id).bind(h.kat.id)

@@ -7,6 +7,7 @@ use katwork::{
     chat::{Author, NewMessage},
     pipeline,
 };
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
 async fn append(
     f: &Fixture,
@@ -43,7 +44,11 @@ fn text(m: &ChatMsg) -> &str {
     }
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn history_budget_keeps_latest_user_message_whole(pool: PgPool) {
+async fn history_budget_keeps_latest_user_message_whole(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let a = append(
         &f,
@@ -65,7 +70,8 @@ async fn history_budget_keeps_latest_user_message_whole(pool: PgPool) {
     assert_eq!(text(&h.messages[0]), b.body);
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn other_kats_messages_are_user_role_with_name(pool: PgPool) {
+async fn other_kats_messages_are_user_role_with_name(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let a = append(&f, Author::Kat(f.kats[0].id), "Mine".into(), None).await;
     let b = append(&f, Author::Kat(f.kats[2].id), "Other".into(), None).await;
@@ -81,7 +87,11 @@ async fn other_kats_messages_are_user_role_with_name(pool: PgPool) {
     );
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn queued_job_history_includes_earlier_reply_and_ends_with_request(pool: PgPool) {
+async fn queued_job_history_includes_earlier_reply_and_ends_with_request(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     sqlx::query("UPDATE kats SET max_concurrency=1 WHERE id=$1")
         .bind(f.kats[0].id)
@@ -111,7 +121,11 @@ async fn queued_job_history_includes_earlier_reply_and_ends_with_request(pool: P
     );
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn history_excludes_system_notices_and_later_jobs(pool: PgPool) {
+async fn history_excludes_system_notices_and_later_jobs(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     append(&f, Author::System, "quota_exceeded".into(), None).await;
     let (a, _) = f.submit("A").await;
@@ -123,7 +137,8 @@ async fn history_excludes_system_notices_and_later_jobs(pool: PgPool) {
     assert_eq!(h.messages.iter().map(text).collect::<Vec<_>>(), vec!["A"]);
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn history_query_stops_at_budget(pool: PgPool) {
+async fn history_query_stops_at_budget(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     for _ in 0..100 {
         append(

@@ -2,6 +2,8 @@
     clippy::disallowed_methods,
     reason = "Test fixtures drain SQL; cancellation probes deliberately drop futures"
 )]
+#[path = "../../katwork/tests/support/pool.rs"]
+mod pool;
 #[allow(dead_code)]
 mod support;
 
@@ -19,6 +21,7 @@ use katwork::{
 };
 use katwork_server::app::{AppState, build_router};
 use serde_json::{Value, json};
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{PgPool, types::Json};
 use std::{sync::Arc, time::Duration};
 use support::{body, request};
@@ -251,7 +254,11 @@ impl Fixture {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn message_without_mention_goes_to_lead_and_job_answered(pool: PgPool) {
+async fn message_without_mention_goes_to_lead_and_job_answered(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let (_, job) = f.submit("ช่วยสรุปงาน").await;
     assert_eq!(f.task(job).await.0, f.kats[0].id);
@@ -265,7 +272,11 @@ async fn message_without_mention_goes_to_lead_and_job_answered(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn mention_routes_to_named_kat_including_thai_name(pool: PgPool) {
+async fn mention_routes_to_named_kat_including_thai_name(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     sqlx::query("UPDATE kats SET name='นักวิจัย' WHERE id=$1")
         .bind(f.kats[1].id)
@@ -279,19 +290,28 @@ async fn mention_routes_to_named_kat_including_thai_name(pool: PgPool) {
     }
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn mention_without_space_after_latin_name_routes(pool: PgPool) {
+async fn mention_without_space_after_latin_name_routes(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let (_, job) = f.submit("@Writerช่วยสรุปไฟล์นี้").await;
     assert_eq!(f.task(job).await.0, f.kats[2].id);
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn first_eligible_mention_wins_among_several(pool: PgPool) {
+async fn first_eligible_mention_wins_among_several(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let (_, job) = f.submit("@Analyst then @Writer").await;
     assert_eq!(f.task(job).await.0, f.kats[3].id);
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn second_eligible_mention_gets_extra_mention_notice(pool: PgPool) {
+async fn second_eligible_mention_gets_extra_mention_notice(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let (_, job) = f.submit("@Researcher find X, then @Writer draft it").await;
     let (kat, input) = f.task(job).await;
@@ -303,7 +323,8 @@ async fn second_eligible_mention_gets_extra_mention_notice(pool: PgPool) {
     );
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn two_paused_mentions_post_two_named_notices(pool: PgPool) {
+async fn two_paused_mentions_post_two_named_notices(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     f.pause(f.kats[2].id).await;
     f.pause(f.kats[3].id).await;
@@ -316,21 +337,27 @@ async fn two_paused_mentions_post_two_named_notices(pool: PgPool) {
     assert!(notices.iter().all(|n| n["code"] == "kat_paused"));
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn paused_kat_leaves_routing_set(pool: PgPool) {
+async fn paused_kat_leaves_routing_set(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     f.pause(f.kats[2].id).await;
     let (_, job) = f.submit("@Writer @Analyst").await;
     assert_eq!(f.task(job).await.0, f.kats[3].id);
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn paused_lead_routes_to_first_active_specialist(pool: PgPool) {
+async fn paused_lead_routes_to_first_active_specialist(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     f.pause(f.kats[0].id).await;
     let (_, job) = f.submit("hello").await;
     assert_eq!(f.task(job).await.0, f.kats[1].id);
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn no_eligible_kat_ends_job_stopped(pool: PgPool) {
+async fn no_eligible_kat_ends_job_stopped(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     for k in &f.kats {
         f.pause(k.id).await;
@@ -343,21 +370,33 @@ async fn no_eligible_kat_ends_job_stopped(pool: PgPool) {
     assert_eq!(f.notices().await[0]["code"], "no_eligible_kat");
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn follow_up_without_mention_goes_to_the_asking_kat(pool: PgPool) {
+async fn follow_up_without_mention_goes_to_the_asking_kat(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     f.awaiting().await;
     let (_, job) = f.submit("ใช่ เอาแบบ B").await;
     assert_eq!(f.task(job).await.0, f.kats[2].id);
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn follow_up_with_mention_goes_to_the_mentioned_kat(pool: PgPool) {
+async fn follow_up_with_mention_goes_to_the_mentioned_kat(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     f.awaiting().await;
     let (_, job) = f.submit("@Analyst ...").await;
     assert_eq!(f.task(job).await.0, f.kats[3].id);
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn follow_up_when_asking_kat_paused_falls_back_to_lead(pool: PgPool) {
+async fn follow_up_when_asking_kat_paused_falls_back_to_lead(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     f.awaiting().await;
     f.pause(f.kats[2].id).await;
@@ -365,7 +404,11 @@ async fn follow_up_when_asking_kat_paused_falls_back_to_lead(pool: PgPool) {
     assert_eq!(f.task(job).await.0, f.kats[0].id);
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn reply_to_needs_input_job_starts_linked_follow_up(pool: PgPool) {
+async fn reply_to_needs_input_job_starts_linked_follow_up(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let parent = f.awaiting().await;
     let (_, job) = f.submit("yes").await;
@@ -377,7 +420,8 @@ async fn reply_to_needs_input_job_starts_linked_follow_up(pool: PgPool) {
     assert_eq!(saved, parent);
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn routing_rule_is_recorded_on_the_task(pool: PgPool) {
+async fn routing_rule_is_recorded_on_the_task(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     for (text, rule) in [("hello", "lead"), ("@Writer hello", "mention")] {
         let (_, job) = f.submit(text).await;
@@ -400,7 +444,11 @@ async fn routing_rule_is_recorded_on_the_task(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn retry_with_same_client_msg_id_creates_one_job(pool: PgPool) {
+async fn retry_with_same_client_msg_id_creates_one_job(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let a = f.post("hello", Some("retry")).await;
     assert_eq!(a.status(), 201);
@@ -414,7 +462,11 @@ async fn retry_with_same_client_msg_id_creates_one_job(pool: PgPool) {
     assert_eq!(counts, (1, 1, 1));
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn concurrent_retries_with_same_client_msg_id_create_one_job(pool: PgPool) {
+async fn concurrent_retries_with_same_client_msg_id_create_one_job(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let (a, b) = tokio::join!(f.post("hello", Some("race")), f.post("hello", Some("race")));
     let mut statuses = vec![a.status().as_u16(), b.status().as_u16()];
@@ -430,7 +482,11 @@ async fn concurrent_retries_with_same_client_msg_id_create_one_job(pool: PgPool)
     assert_eq!(count, 1);
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn client_msg_id_reuse_with_different_body_is_409_and_creates_no_job(pool: PgPool) {
+async fn client_msg_id_reuse_with_different_body_is_409_and_creates_no_job(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     f.post("hello", Some("same")).await;
     support::assert_code(
@@ -446,7 +502,11 @@ async fn client_msg_id_reuse_with_different_body_is_409_and_creates_no_job(pool:
     assert_eq!(count, 1);
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn seventh_message_in_a_minute_is_stopped_too_many_requests(pool: PgPool) {
+async fn seventh_message_in_a_minute_is_stopped_too_many_requests(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     for _ in 0..6 {
         let (_, job) = f.submit("hello").await;
@@ -460,7 +520,8 @@ async fn seventh_message_in_a_minute_is_stopped_too_many_requests(pool: PgPool) 
     assert_eq!(f.notices().await[0]["code"], "too_many_requests");
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn retried_post_does_not_consume_the_rate_limit(pool: PgPool) {
+async fn retried_post_does_not_consume_the_rate_limit(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     for n in 0..5 {
         let r = f.post("hello", Some(&format!("key{n}"))).await;
@@ -473,7 +534,11 @@ async fn retried_post_does_not_consume_the_rate_limit(pool: PgPool) {
     assert_eq!(f.status(job).await.0, None);
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn two_simultaneous_submissions_with_five_recent_jobs_admit_one(pool: PgPool) {
+async fn two_simultaneous_submissions_with_five_recent_jobs_admit_one(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     for _ in 0..5 {
         f.submit("hello").await;
@@ -520,7 +585,11 @@ async fn two_simultaneous_submissions_with_five_recent_jobs_admit_one(pool: PgPo
     );
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn user_message_is_announced_with_client_msg_id_and_job_id(pool: PgPool) {
+async fn user_message_is_announced_with_client_msg_id_and_job_id(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let mut subscriber = f.core.events.subscribe(f.thread);
     let response = body(f.post("hello", Some("client1")).await).await;
@@ -553,7 +622,11 @@ mod quotas;
 mod transactions;
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn workspace_pause_enqueues_with_notice_and_waits(pool: PgPool) {
+async fn workspace_pause_enqueues_with_notice_and_waits(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     sqlx::query("UPDATE workspaces SET paused=true WHERE id=$1")
         .bind(f.tenant.workspace_id())
@@ -577,7 +650,11 @@ async fn workspace_pause_enqueues_with_notice_and_waits(pool: PgPool) {
     assert!(f.status(job).await.0.is_none());
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn ungranted_mention_names_the_kat_and_routes_to_lead(pool: PgPool) {
+async fn ungranted_mention_names_the_kat_and_routes_to_lead(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let space = SpaceId::new();
     sqlx::query(
@@ -618,7 +695,11 @@ async fn ungranted_mention_names_the_kat_and_routes_to_lead(pool: PgPool) {
 mod contracts;
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn mention_needs_space_names_english_and_thai_kats(pool: PgPool) {
+async fn mention_needs_space_names_english_and_thai_kats(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     for (name, text) in [
         ("Writer", "@Writerplease help"),
@@ -644,7 +725,11 @@ async fn mention_needs_space_names_english_and_thai_kats(pool: PgPool) {
 mod safety;
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn mention_space_warning_respects_parser_and_follow_up_routing(pool: PgPool) {
+async fn mention_space_warning_respects_parser_and_follow_up_routing(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     for text in [
         "`@Writerplease`",

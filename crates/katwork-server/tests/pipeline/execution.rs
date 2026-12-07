@@ -1,6 +1,7 @@
 use super::*;
 use eventsource_stream::Eventsource;
 use futures::StreamExt;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
 pub(super) fn answer(draft: &str, final_text: &str) -> FakeTurn {
     FakeTurn::Chunks(vec![
@@ -21,7 +22,8 @@ fn kind(event: &Value) -> &str {
         .unwrap_or_else(|| event["type"].as_str().unwrap())
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn full_event_sequence(pool: PgPool) {
+async fn full_event_sequence(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let response = f
         .call("GET", &format!("threads/{}/events", f.thread), None)
@@ -87,7 +89,8 @@ async fn full_event_sequence(pool: PgPool) {
     );
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn demo_mode_reply_is_flagged_synthetic(pool: PgPool) {
+async fn demo_mode_reply_is_flagged_synthetic(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let (_, job) = f.submit("hello").await;
     f.run(job).await;
@@ -99,7 +102,8 @@ async fn demo_mode_reply_is_flagged_synthetic(pool: PgPool) {
     assert_eq!(page["messages"][1]["synthetic"], true);
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn stream_message_id_equals_stored_reply_id(pool: PgPool) {
+async fn stream_message_id_equals_stored_reply_id(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let (_, job) = f.submit("hello").await;
     f.run(job).await;
@@ -115,7 +119,11 @@ async fn stream_message_id_equals_stored_reply_id(pool: PgPool) {
     assert_eq!(started["messageId"], stored["value"]["messageId"]);
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn stored_reply_snapshot_replaces_provisional_text(pool: PgPool) {
+async fn stored_reply_snapshot_replaces_provisional_text(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut f = Fixture::new(&pool).await;
     f.provider(FakeProvider::scripted(vec![answer("Draft", "Final")]));
     let (_, job) = f.submit("hello").await;
@@ -141,7 +149,8 @@ async fn stored_reply_snapshot_replaces_provisional_text(pool: PgPool) {
     assert_eq!(page.messages[1].body, "Final");
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn run_started_carries_the_job_id(pool: PgPool) {
+async fn run_started_carries_the_job_id(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let (_, a) = f.submit("one").await;
     let (_, b) = f.submit("two").await;
@@ -185,7 +194,11 @@ async fn stopped(f: &Fixture, reason: &str) {
     assert_eq!(kind(&events[at + 1]), "RUN_FINISHED");
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn provider_unavailable_ends_job_stopped_with_reason(pool: PgPool) {
+async fn provider_unavailable_ends_job_stopped_with_reason(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut f = Fixture::new(&pool).await;
     f.provider(FakeProvider::scripted(vec![
         FakeTurn::Error(
@@ -196,7 +209,11 @@ async fn provider_unavailable_ends_job_stopped_with_reason(pool: PgPool) {
     stopped(&f, "provider_unavailable").await;
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn provider_quota_and_rate_limit_end_stopped_with_named_reason(pool: PgPool) {
+async fn provider_quota_and_rate_limit_end_stopped_with_named_reason(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut f = Fixture::new(&pool).await;
     f.provider(FakeProvider::scripted(vec![FakeTurn::Error(
         ModelError::QuotaExceeded { resets_at: None },
@@ -223,7 +240,11 @@ async fn provider_quota_and_rate_limit_end_stopped_with_named_reason(pool: PgPoo
     );
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn local_only_space_with_only_hosted_keys_stops_residency_denied(pool: PgPool) {
+async fn local_only_space_with_only_hosted_keys_stops_residency_denied(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut f = Fixture::new(&pool).await;
     let fake = FakeProvider::scripted(vec![answer("bad", "bad")]);
     let registry = Registry::from_entries(vec![(
@@ -252,7 +273,8 @@ async fn local_only_space_with_only_hosted_keys_stops_residency_denied(pool: PgP
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn restart_mid_run_posts_exactly_one_reply(pool: PgPool) {
+async fn restart_mid_run_posts_exactly_one_reply(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let (_, job) = f.submit("hello").await;
     let c = super::cancel::claim(&f).await;
@@ -283,7 +305,11 @@ async fn restart_mid_run_posts_exactly_one_reply(pool: PgPool) {
     );
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn follow_up_to_approval_pending_job_never_dispatches_the_pending_call(pool: PgPool) {
+async fn follow_up_to_approval_pending_job_never_dispatches_the_pending_call(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let parent = f.awaiting().await;
     sqlx::query("UPDATE jobs SET reason='approval_pending' WHERE id=$1")

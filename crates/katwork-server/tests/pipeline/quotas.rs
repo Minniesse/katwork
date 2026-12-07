@@ -1,7 +1,12 @@
 use super::*;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn daily_budget_exceeded_is_stopped_quota_exceeded(pool: PgPool) {
+async fn daily_budget_exceeded_is_stopped_quota_exceeded(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     sqlx::query("UPDATE kats SET daily_token_budget=0 WHERE id=$1")
         .bind(f.kats[0].id)
@@ -16,7 +21,8 @@ async fn daily_budget_exceeded_is_stopped_quota_exceeded(pool: PgPool) {
     assert_eq!(f.notices().await[0]["code"], "quota_exceeded");
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn retry_after_intake_stop_returns_same_job(pool: PgPool) {
+async fn retry_after_intake_stop_returns_same_job(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     sqlx::query("UPDATE kats SET daily_token_budget=0 WHERE id=$1")
         .bind(f.kats[0].id)
@@ -36,7 +42,11 @@ async fn retry_after_intake_stop_returns_same_job(pool: PgPool) {
     assert_eq!(f.events().await.len(), 4);
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn rate_limit_is_independent_per_kat_and_per_sender(pool: PgPool) {
+async fn rate_limit_is_independent_per_kat_and_per_sender(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     for _ in 0..6 {
         f.submit("hello").await;
@@ -70,7 +80,8 @@ async fn rate_limit_is_independent_per_kat_and_per_sender(pool: PgPool) {
     assert!(f.status(posted.job_id).await.0.is_none());
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn per_sender_throttle_window_boundary(pool: PgPool) {
+async fn per_sender_throttle_window_boundary(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     for _ in 0..6 {
         f.submit("hello").await;
@@ -89,7 +100,11 @@ async fn per_sender_throttle_window_boundary(pool: PgPool) {
     assert_eq!(f.status(job).await.1.as_deref(), Some("too_many_requests"));
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn daily_budget_counts_charged_tokens_when_usage_is_missing(pool: PgPool) {
+async fn daily_budget_counts_charged_tokens_when_usage_is_missing(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut f = Fixture::new(&pool).await;
     f.provider(FakeProvider::scripted(vec![super::execution::answer(
         "Reply", "Reply",
@@ -113,7 +128,8 @@ async fn daily_budget_counts_charged_tokens_when_usage_is_missing(pool: PgPool) 
     assert_eq!(f.status(job).await.1.as_deref(), Some("quota_exceeded"));
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn daily_quota_window_excludes_old_charges(pool: PgPool) {
+async fn daily_quota_window_excludes_old_charges(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let (_, job) = f.submit("hello").await;
     f.run(job).await;
@@ -137,7 +153,8 @@ async fn daily_quota_window_excludes_old_charges(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn daily_budget_claim_stops_admitted_burst(pool: PgPool) {
+async fn daily_budget_claim_stops_admitted_burst(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut f = Fixture::new(&pool).await;
     let fake = FakeProvider::scripted(
         (0..6)
@@ -181,7 +198,11 @@ async fn daily_budget_claim_stops_admitted_burst(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn budgeted_kat_keeps_concurrency_and_bounds_burst(pool: PgPool) {
+async fn budgeted_kat_keeps_concurrency_and_bounds_burst(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     use katwork::agent::{
         Limits, RunFacts, StopReason,
         ledger::{self, ModelCallRow},
@@ -355,10 +376,12 @@ async fn stopped_answer_keeps_question(pool: PgPool, quota: bool) {
     assert_eq!(input.routing.rule, katwork::jobs::RouteRule::FollowUp);
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn quota_stopped_answer_can_be_resent(pool: PgPool) {
+async fn quota_stopped_answer_can_be_resent(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     stopped_answer_keeps_question(pool, true).await;
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn throttle_stopped_answer_can_be_resent(pool: PgPool) {
+async fn throttle_stopped_answer_can_be_resent(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     stopped_answer_keeps_question(pool, false).await;
 }

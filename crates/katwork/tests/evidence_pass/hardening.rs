@@ -11,7 +11,7 @@ use katwork::{
 };
 use serde_json::json;
 use sqlx::{
-    Connection, PgPool,
+    Connection,
     postgres::{PgConnectOptions, PgPoolOptions},
 };
 use uuid::Uuid;
@@ -41,16 +41,9 @@ async fn other_space(env: &Env) -> Uuid {
     .unwrap()
 }
 
-/// The test's pool, waiting up to ten minutes for a connection. Every `sqlx::test` pool of this
-/// binary draws on one parent pool of 20 connections, and under load the default 30 s acquire
-/// timeout turned a slow runner into `database_unavailable` (#244). The wait only bounds a hang.
+/// The test's pool, from the shared helper, wrapped in its `Env`.
 async fn patient(opts: PgPoolOptions, conn: PgConnectOptions) -> Env {
-    let pool = opts
-        .acquire_timeout(std::time::Duration::from_secs(600))
-        .connect_with(conn)
-        .await
-        .unwrap();
-    Env::new(pool).await
+    Env::new(crate::pool::patient(opts, conn).await).await
 }
 
 /// Closes the test's pool, which waits for every connection to come back. A connection a pass
@@ -62,7 +55,8 @@ async fn close(env: &Env) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn source_outside_the_space_is_never_opened(pool: PgPool) {
+async fn source_outside_the_space_is_never_opened(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (src, version) = simple(&env).await;
     let other = other_space(&env).await;
@@ -88,7 +82,8 @@ async fn source_outside_the_space_is_never_opened(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn frozen_locator_must_be_the_fresh_blocks_own(pool: PgPool) {
+async fn frozen_locator_must_be_the_fresh_blocks_own(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let v1 = xlsx_extractor();
     let v2 = ExtractorId {
@@ -308,7 +303,8 @@ async fn a_cut_off_output_gets_its_reserve_to_record_unavailable(
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn frozen_stable_ids_must_match_the_fresh_block(pool: PgPool) {
+async fn frozen_stable_ids_must_match_the_fresh_block(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     use katwork::docs::Locator;
     let env = Env::new(pool).await;
     // DOCX: the same part, ordinal and text under another paragraph id.
@@ -397,7 +393,11 @@ fn gate() -> pass::test_hooks::Gate {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn target_and_sources_moved_together_are_never_published(pool: PgPool) {
+async fn target_and_sources_moved_together_are_never_published(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (src, version) = simple(&env).await;
     let other = other_space(&env).await;
@@ -430,7 +430,8 @@ async fn target_and_sources_moved_together_are_never_published(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn source_moved_after_the_load_is_never_opened(pool: PgPool) {
+async fn source_moved_after_the_load_is_never_opened(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (src, version) = simple(&env).await;
     let other = other_space(&env).await;
@@ -456,7 +457,11 @@ async fn source_moved_after_the_load_is_never_opened(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn both_report_paths_recheck_authority_just_before_commit(pool: PgPool) {
+async fn both_report_paths_recheck_authority_just_before_commit(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (src, version) = simple(&env).await;
     let ex = fake(&[&src]);
@@ -494,7 +499,8 @@ async fn both_report_paths_recheck_authority_just_before_commit(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn a_report_and_its_fallback_share_one_attempt(pool: PgPool) {
+async fn a_report_and_its_fallback_share_one_attempt(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (src, version) = simple(&env).await;
     let ex = fake(&[&src]);
@@ -529,7 +535,8 @@ async fn a_report_and_its_fallback_share_one_attempt(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn output_discovery_obeys_the_window_deadline(pool: PgPool) {
+async fn output_discovery_obeys_the_window_deadline(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (src, _) = simple(&env).await;
     let ex = fake(&[&src]);
@@ -557,7 +564,8 @@ async fn output_discovery_obeys_the_window_deadline(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn refs_are_bounded_before_they_are_decoded(pool: PgPool) {
+async fn refs_are_bounded_before_they_are_decoded(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let thai = "รายได้รวม 1,250 ล้านบาท ปี ๒๕๖๗ ".repeat(8);
     let (_, spans) = env
@@ -596,7 +604,11 @@ async fn refs_are_bounded_before_they_are_decoded(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn a_source_deleted_while_its_parser_runs_is_a_tombstone(pool: PgPool) {
+async fn a_source_deleted_while_its_parser_runs_is_a_tombstone(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     use std::sync::mpsc;
     let env = Env::new(pool).await;
     let (src, version) = simple(&env).await;
@@ -651,7 +663,11 @@ async fn hold(env: &Env, artifact: ArtifactId) -> (sqlx::PgConnection, i32) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn unavailable_record_rechecks_lease_and_cancellation_after_its_lock_wait(pool: PgPool) {
+async fn unavailable_record_rechecks_lease_and_cancellation_after_its_lock_wait(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (src, version) = simple(&env).await;
     let ex = fake(&[&src]);
@@ -692,7 +708,11 @@ async fn unavailable_record_rechecks_lease_and_cancellation_after_its_lock_wait(
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn a_late_acknowledged_report_is_never_followed_by_unavailable(pool: PgPool) {
+async fn a_late_acknowledged_report_is_never_followed_by_unavailable(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (src, version) = simple(&env).await;
     let ex = fake(&[&src]);
@@ -734,7 +754,8 @@ async fn many_refs_to_one_large_block_stay_bounded(opts: PgPoolOptions, conn: Pg
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn claim_text_is_charged_against_the_byte_bound(pool: PgPool) {
+async fn claim_text_is_charged_against_the_byte_bound(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (src, cite) = env.cited(THAI).await;
     // One ref, so the frozen JSON stays far under the bound; the claim's own text does not.

@@ -3,6 +3,7 @@
     reason = "Test fixtures drain SQL; cancellation probes deliberately drop futures"
 )]
 use super::*;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
 struct LeaseWaitSink<'a> {
     h: &'a Harness,
@@ -46,7 +47,11 @@ async fn expire_at_kat_lock(h: &Harness, mut blocker: sqlx::Transaction<'_, sqlx
 }
 
 #[sqlx::test]
-async fn expired_lease_during_kat_lock_must_not_dispatch_model(pool: PgPool) {
+async fn expired_lease_during_kat_lock_must_not_dispatch_model(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let h = Harness::new(pool, vec![turn("expired worker sent this", vec![])]).await;
     let sink = LeaseWaitSink {
         h: &h,
@@ -80,7 +85,11 @@ async fn expired_lease_during_kat_lock_must_not_dispatch_model(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn expired_lease_during_kat_lock_must_not_authorize_write(pool: PgPool) {
+async fn expired_lease_during_kat_lock_must_not_authorize_write(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     effects_table(&pool).await;
     let h = Harness::new(pool.clone(), vec![]).await;
     let ctx = ToolCtx {

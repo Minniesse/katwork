@@ -11,7 +11,7 @@ use katwork::{
     ids::*,
 };
 use serde_json::{Value, json};
-use sqlx::PgPool;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
 use crate::{files::deps, harness::*};
 
@@ -45,7 +45,8 @@ async fn mixed(env: &Env) -> (ArtifactVersionId, ArtifactId, Vec<Src>) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn check_artifact_reports_without_storing(pool: PgPool) {
+async fn check_artifact_reports_without_storing(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (_, artifact, sources) = mixed(&env).await;
     let tool = CheckArtifact::new(deps(&env.core, fake(&sources.iter().collect::<Vec<_>>())));
@@ -90,7 +91,11 @@ async fn check_artifact_reports_without_storing(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn check_artifact_of_another_space_or_workspace_is_not_found(pool: PgPool) {
+async fn check_artifact_of_another_space_or_workspace_is_not_found(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool.clone()).await;
     let (_, artifact, sources) = mixed(&env).await;
     let (ex, seen) = recording(fake(&sources.iter().collect::<Vec<_>>()));
@@ -126,7 +131,11 @@ async fn check_artifact_of_another_space_or_workspace_is_not_found(pool: PgPool)
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn check_artifact_cancelled_during_its_reads_leaves_pool_clean(pool: PgPool) {
+async fn check_artifact_cancelled_during_its_reads_leaves_pool_clean(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (_, artifact, sources) = mixed(&env).await;
     let tool = CheckArtifact::new(deps(&env.core, fake(&sources.iter().collect::<Vec<_>>())));
@@ -234,7 +243,8 @@ fn check_findings_are_whole_bounded_and_safe_lines() {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn check_artifact_pins_the_version_it_checks(pool: PgPool) {
+async fn check_artifact_pins_the_version_it_checks(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (a, ca) = env.cited(THAI).await;
     let (_, artifact) = env

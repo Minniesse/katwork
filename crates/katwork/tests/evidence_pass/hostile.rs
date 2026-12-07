@@ -7,7 +7,7 @@ use katwork::{
     ids::*,
 };
 use serde_json::{Value, json};
-use sqlx::PgPool;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use std::sync::Arc;
 
 use crate::{
@@ -17,7 +17,8 @@ use crate::{
 };
 
 #[sqlx::test(migrations = "./migrations")]
-async fn claim_citing_a_kat_output_cannot_pass(pool: PgPool) {
+async fn claim_citing_a_kat_output_cannot_pass(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let sheet = json!({"name": "t", "sheets": [{"name": "Budget", "rows": [["รายได้", {"number": "1250"}]]}]});
     let tool = WriteXlsx::new(env.deps());
@@ -96,7 +97,8 @@ fn hostile_pdf() -> Vec<u8> {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn claim_citing_invisible_pdf_text_cannot_pass(pool: PgPool) {
+async fn claim_citing_invisible_pdf_text_cannot_pass(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (_, spans) = env.real_src("h.pdf", MediaType::Pdf, &hostile_pdf()).await;
     let names = [
@@ -155,7 +157,8 @@ fn cell(at: &str, index: u32) -> String {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn rich_text_hidden_run_never_supplies_a_value(pool: PgPool) {
+async fn rich_text_hidden_run_never_supplies_a_value(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let sheet = format!(
         "<sheetData><row r=\"1\">{}</row><row r=\"2\"><c r=\"A2\" t=\"s\"><v>1</v></c></row></sheetData>",
@@ -237,7 +240,11 @@ async fn rich_text_hidden_run_never_supplies_a_value(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn claim_citing_an_instruction_like_span_cannot_pass(pool: PgPool) {
+async fn claim_citing_an_instruction_like_span_cannot_pass(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let ex = real();
     for (text, claim_text) in [
@@ -273,7 +280,8 @@ async fn claim_citing_an_instruction_like_span_cannot_pass(pool: PgPool) {
 /// One cell block per field: minted benign, then read with exactly one field carrying an
 /// instruction. The frozen flag is false, so the live detector alone catches it.
 #[sqlx::test(migrations = "./migrations")]
-async fn instruction_in_a_cell_field_is_caught_live(pool: PgPool) {
+async fn instruction_in_a_cell_field_is_caught_live(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let benign = cell_block(1, 1, "Budget", 2, 3, "9,999");
     let src = env
@@ -348,7 +356,8 @@ impl katwork::docs::tools::XlsxCheck for Check {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn report_shows_the_gridcraft_check(pool: PgPool) {
+async fn report_shows_the_gridcraft_check(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     use katwork::artifacts::GridcraftCheck::{Passed, Unavailable};
     let env = Env::new(pool).await;
     let ex = real();

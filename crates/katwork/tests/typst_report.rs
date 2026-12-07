@@ -5,6 +5,8 @@
 //! The PDF report writer (SP2a Task 32).
 #[path = "support/files.rs"]
 mod files;
+#[path = "support/pool.rs"]
+mod pool;
 #[path = "support/rss.rs"]
 mod rss;
 #[allow(dead_code)]
@@ -12,6 +14,7 @@ mod support;
 #[path = "support/writers.rs"]
 mod writers;
 
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use std::{
     collections::BTreeSet,
     time::{Duration, Instant},
@@ -33,7 +36,6 @@ use katwork::{
     types::SideEffect,
 };
 use serde_json::{Value, json};
-use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 use writers::{Env, bounded, call, claim, code, doc_args, file_id, para};
 
@@ -1091,7 +1093,8 @@ fn typst_memory_child() {
 // ---- Read-back of a whole Thai report ----
 
 #[sqlx::test]
-async fn thai_report_reads_back_with_ok_text_layer(pool: PgPool) {
+async fn thai_report_reads_back_with_ok_text_layer(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::with_limits(pool, patient_limits()).await;
     let ids: Vec<CitationId> = (0..3).map(|_| CitationId::new()).collect();
     let rows: Vec<CitationRow> = ids.iter().map(|id| row(*id, "รายงาน 2567.pdf")).collect();
@@ -1192,7 +1195,11 @@ fn thai_paragraphs(paragraphs: usize) -> Vec<Value> {
 }
 
 #[sqlx::test]
-async fn write_pdf_report_records_claims_with_page_locations(pool: PgPool) {
+async fn write_pdf_report_records_claims_with_page_locations(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::with_limits(pool, patient_limits()).await;
     let (_, a) = env.cited("แหล่ง 1").await;
     let (first, second) = ("รายได้ 1,250 ล้านบาท", "กำไรสุทธิ 987 ล้านบาท");
@@ -1223,7 +1230,11 @@ fn witness_free() -> katwork::docs::tools::RenderPdfFn {
 }
 
 #[sqlx::test]
-async fn pdf_without_the_renderers_witness_keeps_the_suspect_rule(pool: PgPool) {
+async fn pdf_without_the_renderers_witness_keeps_the_suspect_rule(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (_, a) = env.cited("แหล่ง 1").await;
     let tool = WritePdfReport::with_renderer(env.deps(), witness_free());
@@ -1244,7 +1255,11 @@ async fn pdf_without_the_renderers_witness_keeps_the_suspect_rule(pool: PgPool) 
 }
 
 #[sqlx::test]
-async fn pdf_with_another_renders_witness_keeps_the_suspect_rule(pool: PgPool) {
+async fn pdf_with_another_renders_witness_keeps_the_suspect_rule(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (_, a) = env.cited("แหล่ง 1").await;
     let other = std::sync::Arc::new(content(json!([para(vec![json!("other")])])));
@@ -1274,7 +1289,11 @@ async fn pdf_with_another_renders_witness_keeps_the_suspect_rule(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn english_claim_in_a_pdf_reads_back_without_the_witness(pool: PgPool) {
+async fn english_claim_in_a_pdf_reads_back_without_the_witness(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (_, a) = env.cited("source one").await;
     let tool = WritePdfReport::with_renderer(env.deps(), witness_free());
@@ -1285,7 +1304,8 @@ async fn english_claim_in_a_pdf_reads_back_without_the_witness(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn report_over_200_pages_is_too_complex(pool: PgPool) {
+async fn report_over_200_pages_is_too_complex(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let limits = DocLimits {
         max_output_pages: 2,
         ..patient_limits()
@@ -1301,7 +1321,8 @@ async fn report_over_200_pages_is_too_complex(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn render_runs_in_the_pool_and_times_out(pool: PgPool) {
+async fn render_runs_in_the_pool_and_times_out(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let limits = DocLimits {
         // Zero: the call deadline has passed at the job's first check on any host, fast or slow.
         call_timeout: Duration::default(),
@@ -1317,7 +1338,11 @@ async fn render_runs_in_the_pool_and_times_out(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn write_pdf_report_cancelled_during_its_commit_leaves_pool_clean(pool: PgPool) {
+async fn write_pdf_report_cancelled_during_its_commit_leaves_pool_clean(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     use support::{assert_pool_clean, cancel_sql};
     let env = Env::new(pool.clone()).await;
     let (_, a) = env.cited("แหล่ง").await;
@@ -1338,7 +1363,8 @@ async fn write_pdf_report_cancelled_during_its_commit_leaves_pool_clean(pool: Pg
 }
 
 #[sqlx::test]
-async fn write_pdf_report_records_uncited_numbers(pool: PgPool) {
+async fn write_pdf_report_records_uncited_numbers(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let tool = pdf_tool(&env);
     let receipt = call(
@@ -1395,7 +1421,11 @@ fn joined_blocks(extracted: &Extracted) -> Vec<(u32, String)> {
 }
 
 #[sqlx::test]
-async fn write_pdf_report_places_a_claim_that_breaks_across_pages(pool: PgPool) {
+async fn write_pdf_report_places_a_claim_that_breaks_across_pages(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (_, a) = env.cited("แหล่ง 1").await;
     let rows = [row(a, "x")];
@@ -1429,7 +1459,8 @@ async fn write_pdf_report_places_a_claim_that_breaks_across_pages(pool: PgPool) 
 }
 
 #[sqlx::test]
-async fn write_pdf_report_refuses_unknown_citations(pool: PgPool) {
+async fn write_pdf_report_refuses_unknown_citations(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let args = doc_args(
         "f",
@@ -1443,7 +1474,11 @@ async fn write_pdf_report_refuses_unknown_citations(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn write_pdf_report_replay_returns_the_stored_version(pool: PgPool) {
+async fn write_pdf_report_replay_returns_the_stored_version(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (_, a) = env.cited("แหล่ง 1").await;
     let tool = pdf_tool(&env);
@@ -1457,7 +1492,8 @@ async fn write_pdf_report_replay_returns_the_stored_version(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn write_pdf_report_is_trusted_output(pool: PgPool) {
+async fn write_pdf_report_is_trusted_output(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let registry = ToolRegistry::standard(&env.deps());
     let tool = registry.get("write_pdf_report").unwrap();
@@ -1466,7 +1502,11 @@ async fn write_pdf_report_is_trusted_output(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn write_pdf_report_refuses_characters_without_a_glyph(pool: PgPool) {
+async fn write_pdf_report_refuses_characters_without_a_glyph(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let args = doc_args("a", vec![para(vec![json!("٤٥٠")])]);
     let error = call(&pdf_tool(&env), &env.ctx(), args).await.unwrap_err();
@@ -1497,7 +1537,8 @@ fn low_cap_limits() -> DocLimits {
 }
 
 #[sqlx::test]
-async fn a_pdf_over_the_claim_cap_is_refused(pool: PgPool) {
+async fn a_pdf_over_the_claim_cap_is_refused(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::with_limits(pool, low_cap_limits()).await;
     // The cap itself is allowed; one more figure is not.
     let ok = call(
@@ -1521,7 +1562,8 @@ async fn a_pdf_over_the_claim_cap_is_refused(pool: PgPool) {
 // The refusal comes before the render: a renderer that fails (here with `Internal`) proves the
 // refusal did not wait for it.
 #[sqlx::test]
-async fn the_pdf_claim_cap_refuses_before_the_render(pool: PgPool) {
+async fn the_pdf_claim_cap_refuses_before_the_render(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::with_limits(pool, low_cap_limits()).await;
     let tool = WritePdfReport::with_renderer(
         env.deps(),
@@ -1541,7 +1583,11 @@ async fn the_pdf_claim_cap_refuses_before_the_render(pool: PgPool) {
 // then `Suspect("marks")`, and a block Typst writes with `/ActualText` is no longer readable, so
 // the claim after it could not be found and the write failed as `Internal`. It is refused by name.
 #[sqlx::test]
-async fn a_thai_mark_with_no_base_consonant_is_refused_by_name(pool: PgPool) {
+async fn a_thai_mark_with_no_base_consonant_is_refused_by_name(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (_, source) = env.cited("12.5").await;
     for text in [
@@ -1567,7 +1613,11 @@ async fn a_thai_mark_with_no_base_consonant_is_refused_by_name(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn a_thai_tone_mark_after_sara_am_on_a_consonant_still_renders(pool: PgPool) {
+async fn a_thai_tone_mark_after_sara_am_on_a_consonant_still_renders(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::with_limits(pool, patient_limits()).await;
     let (_, source) = env.cited("12.5").await;
     // Consonant, SARA AM, tone mark; consonant, tone mark, SARA AM; and a tone mark on a base

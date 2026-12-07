@@ -3,9 +3,11 @@
     reason = "Test fixtures drain SQL; cancellation probes deliberately drop futures"
 )]
 use super::*;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn cancel_ends_job_cancelled(pool: PgPool) {
+async fn cancel_ends_job_cancelled(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let (_, job) = f.submit("hello").await;
     assert_eq!(
@@ -26,7 +28,8 @@ async fn cancel_ends_job_cancelled(pool: PgPool) {
     .await;
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn cancel_queued_job_terminalizes_its_task(pool: PgPool) {
+async fn cancel_queued_job_terminalizes_its_task(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let (_, job) = f.submit("hello").await;
     assert_eq!(
@@ -64,7 +67,8 @@ async fn cancel_queued_job_terminalizes_its_task(pool: PgPool) {
     assert_eq!(count, 0);
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn cancel_other_workspace_job_is_404(pool: PgPool) {
+async fn cancel_other_workspace_job_is_404(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let (_, job) = f.submit("hello").await;
     let other = WorkspaceId::new();
@@ -109,7 +113,8 @@ async fn cancel_other_workspace_job_is_404(pool: PgPool) {
     support::assert_code(r, 404, "not_found").await;
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn job_view_shows_queue_position_while_queued(pool: PgPool) {
+async fn job_view_shows_queue_position_while_queued(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let (_, a) = f.submit("@Writer one").await;
     f.submit("@Researcher unrelated queue").await;
@@ -202,7 +207,11 @@ pub(super) async fn start_run(
     (run, reply, sink)
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn cancel_stores_streamed_text_as_a_stopped_reply(pool: PgPool) {
+async fn cancel_stores_streamed_text_as_a_stopped_reply(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let (_, job) = f.submit("hello").await;
     let c = claim(&f).await;
@@ -261,7 +270,8 @@ async fn cancel_stores_streamed_text_as_a_stopped_reply(pool: PgPool) {
     ));
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn cancel_running_without_text_stores_no_reply(pool: PgPool) {
+async fn cancel_running_without_text_stores_no_reply(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let (_, job) = f.submit("hello").await;
     let c = claim(&f).await;
@@ -282,7 +292,8 @@ async fn cancel_running_without_text_stores_no_reply(pool: PgPool) {
     );
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn cancel_racing_complete_does_not_deadlock(pool: PgPool) {
+async fn cancel_racing_complete_does_not_deadlock(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     for _ in 0..50 {
         sqlx::query("UPDATE jobs SET created_at=clock_timestamp()-interval '2 minutes'")
@@ -336,7 +347,11 @@ async fn cancel_racing_complete_does_not_deadlock(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn cancel_closes_open_calls_before_terminal_events(pool: PgPool) {
+async fn cancel_closes_open_calls_before_terminal_events(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let (_, job) = f.submit("hello").await;
     let c = claim(&f).await;
@@ -392,7 +407,11 @@ async fn colleague(f: &Fixture, role: &str) -> (Tenant, String) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn cancel_rejects_colleague_member_before_any_writes(pool: PgPool) {
+async fn cancel_rejects_colleague_member_before_any_writes(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let (_, job) = f.submit("hello").await;
     let (tenant, cookie) = colleague(&f, "member").await;
@@ -444,7 +463,11 @@ async fn cancel_rejects_colleague_member_before_any_writes(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn cancel_allows_requester_and_workspace_admin_or_owner(pool: PgPool) {
+async fn cancel_allows_requester_and_workspace_admin_or_owner(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     sqlx::query("UPDATE memberships SET role='member' WHERE workspace_id=$1 AND user_id=$2")
         .bind(f.tenant.workspace_id())
@@ -479,7 +502,8 @@ async fn cancel_allows_requester_and_workspace_admin_or_owner(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn cancel_rechecks_admin_role_after_job_lock(pool: PgPool) {
+async fn cancel_rechecks_admin_role_after_job_lock(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let (_, job) = f.submit("hello").await;
     let (admin, _) = colleague(&f, "admin").await;
