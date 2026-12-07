@@ -68,10 +68,14 @@
       let room = range(n).map(j => calc.max(whole.at(j), widest.at(j)) + 4pt).sum() <= size.width
       let pick(r) = range(n).map(j => if fits or fixed.at(j) == 0pt { auto }
         else if r { calc.max(whole.at(j), widest.at(j)) + 4pt } else { fixed.at(j) + 4pt })
-      let columns = pick(room and not data.fixed.contains(b.block))
+      // A group crossed with no other widths to try gets, in its retry, the width its crossing
+      // line needs, measured by the renderer (`need`, per column, 0 where nothing crossed).
+      let need = data.need.at(str(b.group), default: none)
+      let columns = if need == none { pick(room and not data.fixed.contains(b.group)) }
+        else { pick(false).enumerate().map(((j, c)) => if need.at(j, default: 0) > 0 { need.at(j) * 1pt } else { c }) }
       // The marker tells the renderer which table the text after it belongs to, and whether the
       // old widths would lay it out differently.
-      { [#metadata((block: b.block, differs: columns != pick(false))) <kw-table>]; table(columns: columns, inset: 2pt,
+      { [#metadata((group: b.group, differs: columns != pick(false))) <kw-table>]; table(columns: columns, inset: 2pt,
         ..b.rows.enumerate().map(((i, r)) => r.map(c => cell(i, c))).flatten()) }
     }))
   }

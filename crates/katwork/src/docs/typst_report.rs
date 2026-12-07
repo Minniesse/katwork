@@ -5,7 +5,7 @@
 //! as markup, so a Kat's text is always literal. It then reads the PDF back with the PDF
 //! reader to find the page each cited claim is on. Trust core: the witness `OwnPdf` lets
 //! read-back accept Typst's `/ActualText` Thai blocks for exactly the bytes exported here.
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -580,6 +580,9 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
                     .floor()
                     .max(1.0) as usize;
                 for first in (0..width).step_by(per_group) {
+                    // Each pushed table has its own group id, its index in the blocks: the
+                    // renderer retries a group, not a whole `ContentBlock`.
+                    let group = blocks.len();
                     let last = (first + per_group).min(width);
                     let mut shown = Vec::with_capacity(grid.len());
                     let mut figures = Vec::with_capacity(grid.len());
@@ -605,6 +608,7 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
                     blocks.push(json!({
                         "type": "table",
                         "block": index,
+                        "group": group,
                         "size": size,
                         "head": !header.is_empty(),
                         "rows": shown,
@@ -629,6 +633,7 @@ fn data(
     content: &DocContent,
     sources: &[CitationRow],
     fixed: &[usize],
+    need: &BTreeMap<usize, Vec<f64>>,
 ) -> Result<(Vec<u8>, Vec<usize>), DocError> {
     let by_id: HashMap<CitationId, &CitationRow> =
         sources.iter().map(|row| (row.id, row)).collect();
@@ -645,7 +650,7 @@ fn data(
     let (blocks, order) = lay_out(content);
     let title = content.title.as_deref().map(|t| soften(t, HEADING_FIT));
     let bytes = serde_json::to_vec(
-        &json!({"title": title, "blocks": blocks, "sources": listed, "fixed": fixed}),
+        &json!({"title": title, "blocks": blocks, "sources": listed, "fixed": fixed, "need": need}),
     )
     .map_err(|_| DocError::Internal)?;
     Ok((bytes, order))
@@ -654,7 +659,7 @@ fn data(
 /// `data`'s JSON, for tests that build a World of their own.
 #[doc(hidden)]
 pub fn report_data(content: &DocContent, sources: &[CitationRow]) -> Result<Vec<u8>, DocError> {
-    data(content, sources, &[]).map(|(bytes, _)| bytes)
+    data(content, sources, &[], &BTreeMap::new()).map(|(bytes, _)| bytes)
 }
 
 /// Refuses a table cell that holds a run of figures, or a piece the template cannot break (a
@@ -723,30 +728,48 @@ fn lines_overlap(blocks: &[Block]) -> bool {
 }
 
 /// What the compiled document shows of its tables: whether the ink of a line of text crosses a
-/// vertical table rule, the blocks of the tables it was drawn in (`crossed`) and those the old widths would lay
-/// out differently (`differs`).
+/// vertical table rule, the column groups it was drawn in (`crossed`), those the old widths would
+/// lay out differently (`differs`) and, per crossed group, the width each column needs to hold
+/// its widest crossing line (`need`, indexed by column, 0 where nothing crossed).
 #[derive(Default)]
 struct Scan {
     crossed: Vec<usize>,
     differs: Vec<usize>,
+    need: BTreeMap<usize, Vec<f64>>,
     crossings: bool,
 }
 
 impl Scan {
-    /// The tables to draw again with the old widths after `refused`; none when no table could be
-    /// drawn any other way.
-    fn fallback(&self, refused: &DocError) -> Vec<usize> {
+    /// What to draw again after `refused`: the groups to give the old widths, and the groups to
+    /// give the widths their crossing lines were measured to need. Both are empty when no table
+    /// could be drawn any other way.
+    ///
+    /// A crossed group with figures and room is in `differs`: it gets the old widths. A crossed
+    /// group with none (`differs` is false for it: it is `auto` in both layouts, or has no room
+    /// to widen) gets `need`, unless its columns together would be wider than the page.
+    fn fallback(&self, refused: &DocError) -> (Vec<usize>, BTreeMap<usize, Vec<f64>>) {
         match refused {
-            DocError::TooComplex("overflow") if !self.crossed.is_empty() => self
-                .crossed
-                .iter()
-                .copied()
-                .filter(|block| self.differs.contains(block))
-                .collect(),
+            DocError::TooComplex("overflow") if !self.crossed.is_empty() => {
+                let fixed = self
+                    .crossed
+                    .iter()
+                    .copied()
+                    .filter(|group| self.differs.contains(group))
+                    .collect();
+                let need = self
+                    .crossed
+                    .iter()
+                    .filter(|group| !self.differs.contains(group))
+                    .filter_map(|group| Some((*group, self.need.get(group)?)))
+                    .filter(|(_, widths)| widths.iter().sum::<f64>() <= TEXT_WIDTH_PT)
+                    .map(|(group, widths)| (group, widths.clone()))
+                    .collect();
+                (fixed, need)
+            }
             // shortcut: every table whose widths can change, as which one saves pages is unknown
             // without drawing each; a per-table height measure is #245. Also the backstops of the
             // read-back, which find no crossing.
-            _ => self.differs.clone(),
+            _ => (self.differs.clone(), BTreeMap::new()),
         }
     }
 }
@@ -773,6 +796,7 @@ struct Run {
 /// Runs whose advances meet, joined: how Typst draws one line of text that changed font, script
 /// or weight, or took a footnote mark.
 struct Line {
+    x0: f64,
     ink: Option<(f64, f64)>,
     baseline: f64,
     group: Option<usize>,
@@ -812,6 +836,7 @@ fn lines(runs: &mut [Run]) -> Vec<Line> {
             None => {
                 out.push((
                     Line {
+                        x0: run.x0,
                         ink: run.ink,
                         baseline: run.baseline,
                         group: run.group,
@@ -828,8 +853,8 @@ fn lines(runs: &mut [Run]) -> Vec<Line> {
     out.into_iter().map(|(line, ..)| line).collect()
 }
 
-/// The vertical rules `(x, y0, y1, half stroke width, table)` and text runs of one page, in the
-/// page's own coordinates, with the block of the last `kw-table` marker before each.
+/// The vertical rules `(x, y0, y1, half stroke width, group)` and text runs of one page, in the
+/// page's own coordinates, with the group of the last `kw-table` marker before each.
 struct Walk {
     rules: Vec<(f64, f64, f64, f64, Option<usize>)>,
     runs: Vec<Run>,
@@ -890,20 +915,57 @@ impl Walk {
                         .to_packed::<MetadataElem>()
                         .and_then(|meta| meta.value.clone().cast::<Dict>().ok());
                     let field = |name: &str| meta.as_ref().and_then(|d| d.get(name).ok().cloned());
-                    self.current = field("block")
-                        .and_then(|block| block.cast::<i64>().ok())
-                        .and_then(|block| usize::try_from(block).ok());
+                    self.current = field("group")
+                        .and_then(|group| group.cast::<i64>().ok())
+                        .and_then(|group| usize::try_from(group).ok());
                     let differs = field("differs").and_then(|d| d.cast::<bool>().ok());
-                    if let (Some(block), Some(true)) = (self.current, differs)
-                        && !self.differs.contains(&block)
+                    if let (Some(group), Some(true)) = (self.current, differs)
+                        && !self.differs.contains(&group)
                     {
-                        self.differs.push(block);
+                        self.differs.push(group);
                     }
                 }
                 _ => {}
             }
         }
     }
+}
+
+/// Records in `need` the width the column of a crossing line must have to hold its ink: from the
+/// nearest rule of `group` at or left of the line's start (the column's left border, which is a
+/// rule, so the first column is index 0) to the end of its ink, plus the right inset and half a
+/// point. The column's index is that rule's place among the group's distinct rules on the page.
+fn measure(
+    need: &mut BTreeMap<usize, Vec<f64>>,
+    rules: &[(f64, f64, f64, f64, Option<usize>)],
+    line: &Line,
+    ink: (f64, f64),
+    group: usize,
+) {
+    let mut xs: Vec<f64> = Vec::new();
+    for rule in rules.iter().filter(|rule| rule.4 == Some(group)) {
+        if xs.last().is_none_or(|last| rule.0 - last > 0.01) {
+            xs.push(rule.0);
+        }
+    }
+    let left = rules
+        .iter()
+        .filter(|rule| {
+            rule.4 == Some(group)
+                && rule.0 <= line.x0
+                && rule.1 <= line.baseline
+                && line.baseline <= rule.2
+        })
+        .map(|rule| rule.0)
+        .fold(f64::NAN, f64::max);
+    let Some(column) = xs.iter().position(|x| (x - left).abs() <= 0.01) else {
+        return;
+    };
+    let widths = need.entry(group).or_default();
+    if widths.len() <= column {
+        widths.resize(column + 1, 0.0);
+    }
+    widths[column] = widths[column].max(ink.1 - left + CELL_INSET_PT + 0.5);
 }
 
 /// Finds the lines of text whose ink crosses a vertical table rule on their page, or ends past
@@ -943,10 +1005,11 @@ fn scan(document: &PagedDocument) -> Scan {
                 });
             if hit || ink.1 > right {
                 seen.crossings = true;
-                if let Some(block) = line.group
-                    && !seen.crossed.contains(&block)
-                {
-                    seen.crossed.push(block);
+                if let Some(group) = line.group {
+                    if !seen.crossed.contains(&group) {
+                        seen.crossed.push(group);
+                    }
+                    measure(&mut seen.need, &walk.rules, &line, ink, group);
                 }
             }
         }
@@ -957,18 +1020,19 @@ fn scan(document: &PagedDocument) -> Scan {
 /// One compile and export of `content`. The compiled document is checked first: a line of text whose ink
 /// crosses a vertical table rule is `overflow` (`seen` keeps what `scan` found). The PDF is then
 /// read back and checked for text off the page or lines on top of each other, which stay as
-/// backstops. `fixed` lists the blocks whose tables the template gives every figure
-/// column only its widest piece. Returns the PDF, what the reader found in it and the order the claims are drawn in.
+/// backstops. `fixed` lists the groups whose tables the template gives every figure column only
+/// its widest piece; `need` the widths it gives the columns of the groups listed (`Scan::need`). Returns the PDF, what the reader found in it and the order the claims are drawn in.
 fn draw(
     content: &DocContent,
     sources: &[CitationRow],
     limits: &DocLimits,
     fixed: &[usize],
+    need: &BTreeMap<usize, Vec<f64>>,
     seen: &mut Scan,
 ) -> Result<(Vec<u8>, super::Extracted, Vec<usize>), DocError> {
     #[cfg(test)]
     DRAWS.with(|draws| draws.set(draws.get() + 1));
-    let (data, order) = data(content, sources, fixed)?;
+    let (data, order) = data(content, sources, fixed, need)?;
     let world = ReportWorld::new(data);
     let _evict = EvictOnDrop;
     let compiled = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1048,13 +1112,21 @@ pub fn render_pdf_report(
     // first draw says which tables to draw once more with the old widths (`Scan::fallback`), and
     // the rest of the report keeps its widths: at most two draws.
     let mut seen = Scan::default();
-    let (bytes, extracted, order) = match draw(content, sources, limits, &[], &mut seen) {
+    let first = draw(content, sources, limits, &[], &BTreeMap::new(), &mut seen);
+    let (bytes, extracted, order) = match first {
         Err(error @ DocError::TooComplex("overflow" | "pages")) => {
-            let tables = seen.fallback(&error);
-            if tables.is_empty() {
+            let (fixed, need) = seen.fallback(&error);
+            if fixed.is_empty() && need.is_empty() {
                 return Err(error);
             }
-            draw(content, sources, limits, &tables, &mut Scan::default())?
+            draw(
+                content,
+                sources,
+                limits,
+                &fixed,
+                &need,
+                &mut Scan::default(),
+            )?
         }
         drawn => drawn?,
     };
