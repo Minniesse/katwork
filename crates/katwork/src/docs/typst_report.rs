@@ -1400,4 +1400,82 @@ mod tests {
         ];
         assert_eq!(lines(&mut rows).len(), 2);
     }
+
+    const CHAIN: &str = "100,000\u{2192}\u{2013}200,000\u{2192}\u{2013}300,000\u{2192}\u{2013}400,000\u{2192}\u{2013}500,000";
+    const PROSE9: &str = "alpha bravo charlie delta echo foxtrot golf hotel india";
+    const NAME: &str = "ประภัสสรศิริวัฒนกุล";
+    const MONTHLY: &str =
+        "Monthly operating expenses for the regional office including facilities and payroll";
+    const THAI_LINE: &str = "รายงานผลการดำเนินงานประจำเดือนสำหรับหน่วยงานในพื้นที่และสรุปค่าใช้จ่าย";
+
+    fn table_of(rows: serde_json::Value) -> DocContent {
+        serde_json::from_value(json!({"blocks": [{"type": "table", "header": [], "rows": rows}]}))
+            .unwrap()
+    }
+
+    /// What the first draw of `c` shows to `scan`.
+    fn first_scan(c: &DocContent) -> Scan {
+        let world = ReportWorld::new(report_data(c, &[]).unwrap());
+        let document = typst::compile::<PagedDocument>(&world).output.unwrap();
+        scan(&document)
+    }
+
+    #[test]
+    fn a_figure_pushed_past_its_cell_by_leading_spaces_fails_the_check() {
+        // Five no-break spaces and a `1` are one run: its advance starts inside the first cell,
+        // its ink starts past the cell's right rule.
+        let nbsp = "\u{a0}".repeat(5);
+        let c = table_of(json!([
+            [[nbsp, "1"], [""], [CHAIN], [CHAIN], [MONTHLY], [THAI_LINE]],
+            [
+                [""],
+                ["Statement of operating expenses or service costs"],
+                [""],
+                [""],
+                [""],
+                [""]
+            ],
+        ]));
+        let seen = first_scan(&c);
+        assert!(seen.crossings);
+        assert_eq!(seen.crossed, [0]);
+        // Whatever the retry does, the table is never accepted on its first draw.
+        DRAWS.with(|draws| draws.set(0));
+        match render_pdf_report(&c, &[], &DocLimits::default()) {
+            Ok(_) | Err(DocError::TooComplex("overflow")) => {}
+            Err(other) => panic!("{other:?}"),
+        }
+        assert_eq!(DRAWS.with(|draws| draws.get()), 2);
+    }
+
+    #[test]
+    fn a_table_whose_measured_retry_still_crosses_is_refused_after_two_draws() {
+        // A takes 54 pairs of a consonant and a tone mark, so it crosses and its measured column
+        // is `need`. W fits its column on the first draw (its ink ends 0.81 pt inside the content
+        // edge, so it is not kept) and is squeezed across its rule on the second. No layout fits:
+        // A's column, W's natural column, the empty column and the narrowest the prose column
+        // can be (its widest word and the insets) are wider than the page.
+        const W_NATURAL: f64 = 93.14; // W's ink (88.64 pt), both insets and half a point
+        const PROSE_NARROWEST: f64 = 36.04; // `foxtrot`, the widest word of PROSE9: ink 32.04 + 4
+        let c = table_of(json!([
+            [["\u{0e01}\u{0e48}".repeat(54)], [NAME], [""], [""]],
+            [[""], [""], [""], [PROSE9]],
+        ]));
+        let seen = first_scan(&c);
+        assert_eq!(seen.crossed, [0]);
+        assert!(seen.differs.is_empty());
+        let (fixed, need) = seen.fallback(&DocError::TooComplex("overflow"));
+        assert!(fixed.is_empty());
+        let sum: f64 = need[&0].iter().sum();
+        assert!(sum > 0.0 && sum <= TEXT_WIDTH_PT, "{sum}");
+        let empty_column = 2.0 * CELL_INSET_PT;
+        assert!(
+            sum + W_NATURAL + empty_column + PROSE_NARROWEST > TEXT_WIDTH_PT,
+            "a layout fits: {sum}"
+        );
+        DRAWS.with(|draws| draws.set(0));
+        let refused = render_pdf_report(&c, &[], &DocLimits::default());
+        assert_eq!(refused.map(|_| ()), Err(DocError::TooComplex("overflow")));
+        assert_eq!(DRAWS.with(|draws| draws.get()), 2);
+    }
 }

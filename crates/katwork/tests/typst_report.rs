@@ -2642,6 +2642,7 @@ fn g16() -> DocContent {
 #[derive(Debug)]
 struct Ink {
     adv1: f64,
+    ink0: f64,
     ink1: f64,
     rule: f64,
     half: f64,
@@ -2699,6 +2700,11 @@ fn walk_frame(seen: &mut Seen, frame: &typst::layout::Frame, ts: typst::layout::
 }
 
 fn first_draw_ink(c: &DocContent, needle: &str) -> Ink {
+    first_draw_ink_next(c, needle, "Monthly")
+}
+
+/// `first_draw_ink`, with `next_needle` the text whose first run sets `next_x0`.
+fn first_draw_ink_next(c: &DocContent, needle: &str, next_needle: &str) -> Ink {
     let world = ReportWorld::new(report_data(c, &[]).unwrap());
     let document = typst::compile::<typst_layout::PagedDocument>(&world)
         .output
@@ -2717,10 +2723,16 @@ fn first_draw_ink(c: &DocContent, needle: &str) -> Ink {
         .iter()
         .position(|r| r.0.replace('\u{200b}', "").contains(needle))
         .unwrap_or_else(|| panic!("no run holds {needle:?}"));
-    let (mut adv1, mut ink1, baseline) = (seen.runs[at].2, seen.runs[at].4, seen.runs[at].5);
+    let (mut adv1, mut ink0, mut ink1, baseline) = (
+        seen.runs[at].2,
+        seen.runs[at].3,
+        seen.runs[at].4,
+        seen.runs[at].5,
+    );
     for run in &seen.runs[at + 1..] {
         if (run.1 - adv1).abs() <= 0.01 && (run.5 - baseline).abs() < 0.5 {
-            (adv1, ink1) = (run.2, ink1.max(run.4));
+            // A run with no ink has an empty box: its `min` is +inf and its `max` -inf.
+            (adv1, ink0, ink1) = (run.2, ink0.min(run.3), ink1.max(run.4));
         }
     }
     let start = seen.runs[at].1;
@@ -2734,10 +2746,11 @@ fn first_draw_ink(c: &DocContent, needle: &str) -> Ink {
     let next_x0 = seen
         .runs
         .iter()
-        .find(|r| r.0.replace('\u{200b}', "").contains("Monthly"))
+        .find(|r| r.0.replace('\u{200b}', "").contains(next_needle))
         .map_or(f64::NAN, |r| r.1);
     Ink {
         adv1,
+        ink0,
         ink1,
         rule,
         half,
@@ -2829,4 +2842,98 @@ fn a_retry_of_one_column_group_leaves_the_other_group_alone() {
             .iter()
             .any(|l| l.contains("2019\u{2013}2023"))
     );
+}
+
+const MONTHLY: &str =
+    "Monthly operating expenses for the regional office including facilities and payroll";
+const THAI_LINE: &str = "รายงานผลการดำเนินงานประจำเดือนสำหรับหน่วยงานในพื้นที่และสรุปค่าใช้จ่าย";
+
+/// A figure pushed right by five no-break spaces, in the first cell of a crowded row: the spaces
+/// and the `1` are one run, whose advance starts inside the cell and whose ink starts past its
+/// right rule. The second row puts text under the second cell, so the first row is the only one
+/// that can overlap anything.
+fn nbsp() -> DocContent {
+    content(json!([{"type": "table", "header": [], "rows": [
+        [["\u{a0}".repeat(5), "1"], [""], [CHAIN], [CHAIN], [MONTHLY], [THAI_LINE]],
+        [[""], ["Statement of operating expenses or service costs"], [""], [""], [""], [""]],
+    ]}]))
+}
+
+/// A figure with three trailing spaces beside a label: the advance of the spaces ends 0.01 pt
+/// from the label's, so the two runs abut though the rule between the cells runs through the
+/// spaces.
+fn eight() -> DocContent {
+    content(json!([{"type": "table", "header": [], "rows": [
+        [["42   "], ["Control"], [CHAIN], [CHAIN], [""], [""], [""], [""]],
+    ]}]))
+}
+
+/// Two long Thai names side by side: the first crosses its rule, and the second is 0.167 pt
+/// clear of its own stroke until the retry shrinks its column.
+fn two_names() -> DocContent {
+    content(json!([{"type": "table", "header": [], "rows": [
+        [[NAME], ["ประภัสจรศิริวัฒนกุง"], [""], [MONTHLY],
+         ["Total expenditure after adjustments"], [THAI_LINE]],
+    ]}]))
+}
+
+/// A name cut to 14 letters and given U+2215, whose advance stops 1.5 pt short of the stroke
+/// and whose ink reaches 0.37 pt into it.
+fn slash14() -> DocContent {
+    let short: String = NAME.chars().take(14).collect();
+    content(json!([{"type": "table", "header": [], "rows": [
+        [[format!("{short}\u{2215}")], [""], [PROSE9], [PROSE9], [PROSE9], ["Annual income"]],
+    ]}]))
+}
+
+#[test]
+fn a_figure_with_trailing_spaces_beside_a_label_is_drawn() {
+    let ink = first_draw_ink(&eight(), "42");
+    // The fixture's premise: the old join of `42   ` and `Control` straddles the rule, though
+    // the figure's own ink is inside its cell.
+    assert!(
+        ink.ink0 < ink.rule - ink.half && ink.ink1 > ink.rule + ink.half,
+        "{ink:?}"
+    );
+    let rendered = render_pdf_report(&eight(), &[], &DocLimits::default())
+        .unwrap_or_else(|e| panic!("the table is refused: {e:?}"));
+    let lines = without_joiners(&pdf_text(&rendered.bytes));
+    assert!(lines.iter().any(|l| l.contains("42")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("Control")), "{lines:?}");
+}
+
+#[test]
+fn a_name_beside_a_name_that_needs_more_room_is_drawn_on_one_page() {
+    let first = first_draw_ink_next(&two_names(), "ประภัสส", "Monthly");
+    assert!(first.ink1 >= first.rule - first.half, "{first:?}");
+    let second = first_draw_ink_next(&two_names(), "จรศ", "Monthly");
+    assert!(second.rule - second.half - second.ink1 >= 0.1, "{second:?}");
+    let rendered = render_pdf_report(&two_names(), &[], &DocLimits::default())
+        .unwrap_or_else(|e| panic!("the table is refused: {e:?}"));
+    assert_eq!(pdf_text(&rendered.bytes).pages.len(), 1);
+}
+
+#[test]
+fn a_slash_whose_ink_reaches_the_rule_past_its_advance_is_redrawn() {
+    let ink = first_draw_ink_next(&slash14(), "\u{2215}", "alpha");
+    assert!(
+        ink.adv1 < ink.rule - ink.half && ink.ink1 >= ink.rule - ink.half,
+        "{ink:?}"
+    );
+    match render_pdf_report(&slash14(), &[], &DocLimits::default()) {
+        Err(e) => assert_eq!(e, DocError::TooComplex("overflow")),
+        Ok(r) => {
+            // The prose column moved right: the smallest start of a line without the name.
+            let col2 = boxed_lines(&pdf_text(&r.bytes))
+                .iter()
+                .filter(|(t, _)| !t.contains("ประ"))
+                .map(|(_, rect)| f64::from(rect[0]))
+                .fold(f64::MAX, f64::min);
+            assert!(
+                col2 - ink.next_x0 > 0.01,
+                "the column starts at {col2}, it began at {}: {ink:?}",
+                ink.next_x0
+            );
+        }
+    }
 }
