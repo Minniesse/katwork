@@ -1679,56 +1679,311 @@ fn a_sheet_name_of_marks_only_is_stray() {
     );
 }
 
-#[test]
-fn well_formed_thai_is_never_refused_as_stray() {
-    // SplitMix64, seeded: the same 20,000 texts on every run. Each syllable is well formed:
-    // an optional leading vowel, a consonant, then a vowel above or below it and a tone, or a tone and SARA AM
-    // (typed either way round), separated by a space, a ZWSP or nothing.
-    let mut state = 0x273u64;
-    let mut next = move || {
-        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = state;
+/// SplitMix64, seeded: the same texts on every run.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> usize {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         usize::try_from(z ^ (z >> 31)).unwrap()
-    };
-    let consonants = ['ก', 'ข', 'น', 'ท', 'ฤ', 'ฦ', 'ร', 'อ'];
-    let leading = ['เ', 'แ', 'โ'];
-    let vowels = ['\u{0E31}', '\u{0E34}', '\u{0E38}'];
+    }
+
+    fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+        items[self.next() % items.len()]
+    }
+}
+
+/// One well-formed syllable or token: an optional leading vowel, a consonant, then an optional
+/// vowel above or below it, an optional tone or other mark (a lone one too), SARA AM alone or
+/// with a tone typed either way round, an optional final consonant; or a lone SARA AM after a
+/// consonant, ๆ, ฯ, a Thai digit.
+fn well_formed_token(rng: &mut Rng) -> String {
+    let consonants = ['ก', 'ข', 'น', 'ท', 'ฤ', 'ฦ', 'ร', 'อ', 'ส'];
+    let leading = ['เ', 'แ', 'โ', 'ไ', 'ใ'];
+    let above_below = [
+        '\u{0E31}', '\u{0E34}', '\u{0E35}', '\u{0E36}', '\u{0E37}', '\u{0E38}', '\u{0E39}',
+    ];
+    let marks = [
+        '\u{0E47}', '\u{0E48}', '\u{0E49}', '\u{0E4A}', '\u{0E4B}', '\u{0E4C}', '\u{0E4D}',
+    ];
     let tones = ['\u{0E48}', '\u{0E49}', '\u{0E4A}', '\u{0E4B}'];
-    let gaps = ["", " ", "\u{200B}", "a", "1"];
-    for _ in 0..20_000 {
-        let mut text = String::new();
-        for _ in 0..=next() % 5 {
-            if next() % 4 == 0 {
-                text.push(leading[next() % leading.len()]);
+    let mut text = String::new();
+    match rng.next() % 12 {
+        0 => text.push('ๆ'),
+        1 => text.push('ฯ'),
+        2 => text.push(rng.pick(&['๐', '๑', '๕', '๙'])),
+        _ => {
+            if rng.next() % 4 == 0 {
+                text.push(rng.pick(&leading));
             }
-            text.push(consonants[next() % consonants.len()]);
-            match next() % 4 {
-                0 => {
-                    text.push(vowels[next() % vowels.len()]);
-                    text.push(tones[next() % tones.len()]);
-                }
+            text.push(rng.pick(&consonants));
+            match rng.next() % 8 {
+                0 => text.push(rng.pick(&above_below)),
                 1 => {
-                    text.push('\u{0E33}');
-                    text.push(tones[next() % tones.len()]);
+                    text.push(rng.pick(&above_below));
+                    text.push(rng.pick(&tones));
                 }
-                2 => {
-                    text.push(tones[next() % tones.len()]);
+                2 => text.push(rng.pick(&marks)),
+                3 => text.push('\u{0E3A}'),
+                4 => text.push('\u{0E33}'),
+                5 => {
+                    text.push('\u{0E33}');
+                    text.push(rng.pick(&tones));
+                }
+                6 => {
+                    text.push(rng.pick(&tones));
                     text.push('\u{0E33}');
                 }
                 _ => {}
             }
-            text.push_str(gaps[next() % gaps.len()]);
+            if rng.next() % 3 == 0 {
+                text.push(rng.pick(&consonants));
+            }
         }
-        let mut content = doc_of(None, json!([{"type": "paragraph", "text": [text]}]));
-        check_doc(&mut content).unwrap();
-        assert_eq!(stray_start_in_doc(&content), Ok(()), "{text:?}");
-        assert_eq!(stray_mark_in_doc(&content), Ok(()), "{text:?}");
-        assert_eq!(doubled_mark_in_doc(&content), Ok(()), "{text:?}");
-        let mut sheets: Vec<SheetSpec> =
-            serde_json::from_value(json!([{"name": "S", "rows": [[text]]}])).unwrap();
-        check_sheets(&mut sheets).unwrap();
-        assert_eq!(stray_mark_in_sheets(&sheets), Ok(()), "{text:?}");
     }
+    text
+}
+
+fn well_formed_text(rng: &mut Rng) -> String {
+    let gaps = ["", " ", "\u{200B}", "a", "1"];
+    let mut text = String::new();
+    for _ in 0..=rng.next() % 5 {
+        text.push_str(&well_formed_token(rng));
+        text.push_str(rng.pick(&gaps));
+    }
+    text
+}
+
+fn pdf_chain(content: &DocContent) -> Result<(), String> {
+    let mut content = content.clone();
+    crate::docs::typst_report::strip_word_joiners(&mut content);
+    check_doc(&mut content).map_err(|e| e.0.to_string())?;
+    crate::docs::typst_report::check_pdf_content(&content)?;
+    stray_start_in_doc(&content)?;
+    doubled_mark_in_doc(&content)
+}
+
+fn docx_chain(content: &DocContent) -> Result<(), String> {
+    let mut content = content.clone();
+    check_doc(&mut content).map_err(|e| e.0.to_string())?;
+    thai_mark_checks_in_doc(&content)
+}
+
+fn xlsx_chain(sheets: &[SheetSpec]) -> Result<(), String> {
+    let mut sheets = sheets.to_vec();
+    check_sheets(&mut sheets).map_err(|e| e.0.to_string())?;
+    thai_mark_checks_in_sheets(&sheets)
+}
+
+fn inline_json(text: &str, cited: bool) -> serde_json::Value {
+    if cited {
+        json!({"claim": {"text": text, "kind": "fact", "cite": [CitationId::new()]}})
+    } else {
+        json!(text)
+    }
+}
+
+#[test]
+fn well_formed_thai_is_never_refused_by_any_writer() {
+    let mut rng = Rng(0x273);
+    for _ in 0..20_000 {
+        let inlines: Vec<(String, bool)> = (0..=rng.next() % 3)
+            .map(|_| (well_formed_text(&mut rng), rng.next() % 3 == 0))
+            .collect();
+        // A cited claim is followed by `[n]`, so what comes after it must not need a base.
+        let text: Vec<_> = inlines.iter().map(|(t, c)| inline_json(t, *c)).collect();
+        let title = (rng.next() % 4 == 0).then(|| well_formed_text(&mut rng));
+        let content = doc_of(
+            title.as_deref(),
+            json!([{"type": "paragraph", "text": text}]),
+        );
+        assert_eq!(docx_chain(&content), Ok(()), "{inlines:?} {title:?}");
+        assert_eq!(pdf_chain(&content), Ok(()), "{inlines:?} {title:?}");
+        let (text, cited) = &inlines[0];
+        let name = well_formed_text(&mut rng);
+        let sheets: Vec<SheetSpec> = serde_json::from_value(
+            json!([{"name": name, "rows": [[inline_json(text, *cited), text]]}]),
+        )
+        .unwrap();
+        assert_eq!(xlsx_chain(&sheets), Ok(()), "{inlines:?} {name:?}");
+    }
+}
+
+/// The name and code point of a refusal, without its place.
+fn kind_of(result: &Result<(), String>) -> Option<String> {
+    result.as_ref().err().map(|e| {
+        e.rsplit_once(' ')
+            .map_or(e.clone(), |(kind, _)| kind.to_owned())
+    })
+}
+
+#[test]
+fn the_three_writers_refuse_the_same_text_with_the_same_name_and_mark() {
+    // Anything goes: well formed or not, marks, SARA AM, ZWSP and the word joiner.
+    let soup = [
+        'ก', 'น', 'เ', '\u{0E33}', '\u{0E31}', '\u{0E34}', '\u{0E38}', '\u{0E47}', '\u{0E48}',
+        '\u{0E49}', '\u{0E4C}', '\u{0E4D}', '\u{0E3A}', 'ๆ', '๑', ' ', 'a', '\u{200B}', '\u{2060}',
+        '\u{2060}',
+    ];
+    let mut rng = Rng(0x277);
+    let (mut refused, mut accepted) = (0, 0);
+    for _ in 0..30_000 {
+        let inlines: Vec<(String, bool)> = (0..=rng.next() % 2)
+            .map(|_| {
+                let text: String = (0..=rng.next() % 5).map(|_| rng.pick(&soup)).collect();
+                (text, rng.next() % 3 == 0)
+            })
+            .collect();
+        let title = (rng.next() % 5 == 0).then(|| rng.pick(&soup).to_string());
+        let text: Vec<_> = inlines.iter().map(|(t, c)| inline_json(t, *c)).collect();
+        let content = doc_of(
+            title.as_deref(),
+            json!([{"type": "paragraph", "text": text}]),
+        );
+        let pdf = pdf_chain(&content);
+        if pdf.as_ref().err().is_some_and(|e| !e.contains("thai_mark")) {
+            continue;
+        }
+        let docx = docx_chain(&content);
+        assert_eq!(docx, pdf, "docx: {inlines:?} {title:?}");
+        if pdf.is_ok() {
+            accepted += 1
+        } else {
+            refused += 1
+        }
+        if inlines.len() == 1 && title.is_none() {
+            let (text, cited) = &inlines[0];
+            let sheets: Vec<SheetSpec> = serde_json::from_value(
+                json!([{"name": "S", "rows": [[inline_json(text, *cited)]]}]),
+            )
+            .unwrap();
+            let xlsx = xlsx_chain(&sheets);
+            assert_eq!(kind_of(&xlsx), kind_of(&pdf), "xlsx: {inlines:?}");
+            if let Err(place) = &xlsx {
+                assert!(place.ends_with("cell:S!A1"), "{place}");
+            }
+            // A sheet name is a run of its own: the same rule, a different place.
+            let named: Vec<SheetSpec> =
+                serde_json::from_value(json!([{"name": text, "rows": [["x"]]}])).unwrap();
+            if let Ok(()) = xlsx_chain(&named) {
+                assert_eq!(kind_of(&xlsx_chain(&named)), None);
+            }
+        }
+    }
+    assert!(refused > 2_000 && accepted > 2_000, "{refused} {accepted}");
+}
+
+#[test]
+fn an_xlsx_sheet_name_is_refused_when_it_starts_with_sara_am_as_a_cell_is() {
+    for (name, mark) in [
+        ("\u{0E33}", "U+0E33"),
+        ("\u{0E33}ก", "U+0E33"),
+        ("\u{0E33}\u{0E48}", "U+0E48"),
+    ] {
+        let sheets: Vec<SheetSpec> =
+            serde_json::from_value(json!([{"name": name, "rows": [["x"]]}])).unwrap();
+        assert_eq!(
+            xlsx_chain(&sheets),
+            Err(format!("stray_thai_mark {mark} sheet:{name}")),
+            "{name:?}"
+        );
+    }
+}
+
+#[test]
+fn the_word_joiner_is_ignored_by_the_thai_checks_as_the_pdf_writer_ignores_it() {
+    // The PDF writer strips U+2060 first: what it accepts the Office writers accept, and what
+    // it refuses they refuse, by the same name.
+    for (text, refusal) in [
+        ("ก\u{2060}\u{0E34}\u{0E48}", None),
+        ("xกกิ\u{2060}\u{0E48}", None),
+        ("\u{2060}\u{0E33}", Some("stray_thai_mark U+0E33")),
+        (
+            "ก\u{0E49}\u{2060}\u{0E49}",
+            Some("doubled_thai_mark U+0E49"),
+        ),
+        ("\u{2060}\u{0E48}", Some("stray_thai_mark U+0E48")),
+    ] {
+        let content = doc_of(None, json!([{"type": "paragraph", "text": [text]}]));
+        let sheets: Vec<SheetSpec> =
+            serde_json::from_value(json!([{"name": "S", "rows": [[text]]}])).unwrap();
+        let named: Vec<SheetSpec> =
+            serde_json::from_value(json!([{"name": text, "rows": [["x"]]}])).unwrap();
+        for (writer, got) in [
+            ("pdf", pdf_chain(&content)),
+            ("docx", docx_chain(&content)),
+            ("xlsx cell", xlsx_chain(&sheets)),
+            ("xlsx name", xlsx_chain(&named)),
+        ] {
+            assert_eq!(kind_of(&got).as_deref(), refusal, "{writer}: {text:?}");
+        }
+    }
+}
+
+#[test]
+fn the_run_rule_comes_before_the_start_rule_as_in_the_pdf_writer() {
+    let content = doc_of(
+        None,
+        json!([{"type": "paragraph", "text": ["\u{0E33}\u{0E48}"]}]),
+    );
+    assert_eq!(
+        docx_chain(&content),
+        Err("stray_thai_mark U+0E48 block:1".to_owned())
+    );
+    // The title is a run of its own and is read first.
+    let content = doc_of(
+        Some("เ\u{0E48}"),
+        json!([{"type": "paragraph", "text": ["\u{0E48}"]}]),
+    );
+    assert_eq!(
+        docx_chain(&content),
+        Err("stray_thai_mark U+0E48 block:0".to_owned())
+    );
+    let content = doc_of(
+        Some("\u{0E33}"),
+        json!([{"type": "paragraph", "text": ["\u{0E48}"]}]),
+    );
+    assert_eq!(
+        docx_chain(&content),
+        Err("stray_thai_mark U+0E48 block:1".to_owned())
+    );
+    let sheets: Vec<SheetSpec> =
+        serde_json::from_value(json!([{"name": "S", "rows": [["\u{0E33}\u{0E48}"]]}])).unwrap();
+    assert_eq!(
+        xlsx_chain(&sheets),
+        Err("stray_thai_mark U+0E48 cell:S!A1".to_owned())
+    );
+}
+
+#[test]
+fn a_cited_claim_is_read_by_the_run_rule_in_a_doc_and_a_workbook() {
+    // The claim's own text is read: a ZWSP leaves the tone with no consonant.
+    let content = doc_of(
+        None,
+        json!([{"type": "paragraph", "text": [inline_json("ก\u{200B}\u{0E33}\u{0E48}", true)]}]),
+    );
+    assert_eq!(
+        docx_chain(&content),
+        Err("stray_thai_mark U+0E48 block:1".to_owned())
+    );
+    // The footnote marker after a cited claim stands between it and the next inline.
+    let content = doc_of(
+        None,
+        json!([{"type": "paragraph", "text": [inline_json("ก", true), "\u{0E33}\u{0E48}"]}]),
+    );
+    assert_eq!(
+        docx_chain(&content),
+        Err("stray_thai_mark U+0E48 block:1".to_owned())
+    );
+    let sheets: Vec<SheetSpec> = serde_json::from_value(
+        json!([{"name": "S", "rows": [[inline_json("ก\u{200B}\u{0E33}\u{0E48}", true)]]}]),
+    )
+    .unwrap();
+    assert_eq!(
+        xlsx_chain(&sheets),
+        Err("stray_thai_mark U+0E48 cell:S!A1".to_owned())
+    );
 }
