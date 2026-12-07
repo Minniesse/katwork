@@ -2390,3 +2390,100 @@ fn a_range_that_fits_stays_on_one_line_beside_a_breakable_thai_cell() {
         "the range is broken across lines: {lines:?}"
     );
 }
+
+/// Each drawn line with its text and box.
+fn boxed_lines(extracted: &Extracted) -> Vec<(String, [f32; 4])> {
+    extracted
+        .blocks
+        .iter()
+        .flat_map(|b| {
+            b.lines.iter().map(|l| {
+                let text: String = b
+                    .text
+                    .chars()
+                    .skip(l.start as usize)
+                    .take((l.end - l.start) as usize)
+                    .collect();
+                (text, l.rect)
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn a_thai_word_is_never_drawn_across_the_border_of_an_empty_neighbouring_cell() {
+    let chain = "100,000\u{2192}\u{2013}200,000\u{2192}\u{2013}300,000\u{2192}\u{2013}400,000\u{2192}\u{2013}500,000";
+    let word = "\u{0e01}\u{0e48}".repeat(20);
+    let prose = "alpha bravo charlie delta echo foxtrot golf hotel india";
+    let c = content(json!([{"type": "table", "header": [], "rows": [
+        [[chain], [word], [""], [""]],
+        [[""], [""], [prose], [prose]],
+    ]}]));
+    let rendered = match render_pdf_report(&c, &[], &DocLimits::default()) {
+        Ok(rendered) => rendered,
+        Err(e) => {
+            assert_eq!(e, DocError::TooComplex("overflow"));
+            return;
+        }
+    };
+    let lines = boxed_lines(&pdf_text(&rendered.bytes));
+    let third = lines
+        .iter()
+        .filter(|(t, _)| t.contains("alpha"))
+        .map(|(_, r)| r[0])
+        .fold(f32::MAX, f32::min);
+    for (text, rect) in lines.iter().filter(|(t, _)| t.contains('\u{0e01}')) {
+        assert!(
+            rect[2] <= third + 0.5,
+            "{text:?} ends at {} past the third column at {third}",
+            rect[2]
+        );
+    }
+}
+
+#[test]
+fn a_report_over_the_page_cap_with_the_wide_figure_columns_is_drawn_with_the_narrow_ones() {
+    // The whole chain is one wide column and the prose beside it wraps onto a fourth page; with
+    // the chain broken at its arrows the prose has room and the report is three pages.
+    let chain = "123,456\u{2192}\u{2013}234,567\u{2192}\u{2013}345,678";
+    let prose = "alpha bravo ".repeat(25);
+    let rows: Vec<Value> = (0..30).map(|_| json!([[chain], [prose]])).collect();
+    let c = content(json!([{"type": "table", "header": [], "rows": rows}]));
+    let limits = DocLimits {
+        max_output_pages: 3,
+        ..DocLimits::default()
+    };
+    let rendered = render_pdf_report(&c, &[], &limits)
+        .unwrap_or_else(|e| panic!("a report that fits three pages is refused: {e:?}"));
+    assert_eq!(pdf_text(&rendered.bytes).pages.len(), 3);
+}
+
+#[test]
+fn a_table_that_overflows_leaves_the_widths_of_the_other_tables_alone() {
+    let thai = "ภาษาไทย".repeat(10);
+    let mut healthy = vec![json!(["2019\u{2013}2023"]), json!([thai])];
+    healthy.extend((0..6).map(|_| json!(["alpha bravo"])));
+    let chain = "100,000\u{2192}\u{2013}200,000\u{2192}\u{2013}300,000\u{2192}\u{2013}400,000\u{2192}\u{2013}500,000";
+    let prose = "alpha bravo charlie delta echo foxtrot";
+    let wide = vec![
+        json!([chain]),
+        json!(["WWWWWWWWW WWWWWWWWW WWWWWWWWW"]),
+        json!([prose]),
+        json!([prose]),
+    ];
+    let c = content(json!([
+        {"type": "table", "header": [], "rows": [healthy]},
+        {"type": "table", "header": [], "rows": [wide]},
+    ]));
+    let rendered = render_pdf_report(&c, &[], &DocLimits::default())
+        .unwrap_or_else(|e| panic!("the report is refused: {e:?}"));
+    let lines = lines_of(&pdf_text(&rendered.bytes));
+    assert!(
+        lines.iter().any(|l| l.contains("2019\u{2013}2023")),
+        "the range of the healthy table is broken across lines: {lines:?}"
+    );
+    assert!(
+        lines.iter().any(|l| l.contains("500,000")),
+        "the chain of the other table is not drawn whole: {lines:?}"
+    );
+}

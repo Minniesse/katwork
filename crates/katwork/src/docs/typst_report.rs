@@ -963,4 +963,36 @@ mod tests {
         assert!(!own.vouches_for(b"%PDF-1.7 b"));
         assert!(!own.vouches_for(b""));
     }
+
+    #[test]
+    fn the_common_spellings_of_a_unit_join_the_figure_before_them() {
+        for unit in [
+            "L", "mL", "t", "kW", "kWh", "MW", "GW", "GB", "MB", "TB", "M", "bn", "K", "B", "pp",
+            "bps", "MHz", "SGD", "HKD", "AUD", "CHF", "MYR", "KRW", "INR", "VND", "IDR", "PHP",
+        ] {
+            assert_eq!(
+                join_figure_units(&format!("12 {unit} x")),
+                format!("12\u{A0}{unit} x"),
+                "{unit}"
+            );
+        }
+        // A listed unit still never runs into a longer word.
+        for word in ["Mx", "bnk", "kWhs", "tx", "SGDs", "pps"] {
+            let text = format!("12 {word} 13");
+            assert_eq!(join_figure_units(&text), text, "{word}");
+        }
+    }
+
+    #[test]
+    fn a_table_with_no_figure_is_drawn_once_when_it_overflows() {
+        // An unbreakable Thai word is refused, and no other width could have saved it.
+        let one: DocContent = serde_json::from_value(serde_json::json!({"blocks": [
+            {"type": "table", "header": [], "rows": [[["\u{0e01}".repeat(200)]]]}
+        ]}))
+        .unwrap();
+        DRAWS.with(|draws| draws.set(0));
+        let refused = render_pdf_report(&one, &[], &DocLimits::default());
+        assert_eq!(refused.map(|_| ()), Err(DocError::TooComplex("overflow")));
+        assert_eq!(DRAWS.with(|draws| draws.get()), 1);
+    }
 }
