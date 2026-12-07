@@ -1775,6 +1775,9 @@ fn shape_problem(width: usize, cited: bool, shape: &str, figures: &[&str]) -> Op
             ));
         }
     }
+    if !all_pages_ok(&rendered.bytes) {
+        return Some(format!("{shape} at {width} columns: a page is not Ok"));
+    }
     if cited && rendered.claims[0].location != "page:1" {
         return Some(format!("{shape}: claim not on page 1"));
     }
@@ -1872,7 +1875,7 @@ fn a_sign_or_symbol_that_starts_a_figure_stays_on_its_line_with_its_digits() {
     // The break between two figures goes where the figures part, never between a leading sign,
     // dash or currency symbol and its digits: a minus left at the end of the line above reads as
     // a positive number.
-    let shapes: [(&str, &[&str]); 7] = [
+    let shapes: [(&str, &[&str]); 9] = [
         (
             "1,000\u{2192}\u{2013}2,000\u{2192}\u{2013}3,000",
             &["\u{2013}2,000", "\u{2013}3,000"],
@@ -1901,6 +1904,15 @@ fn a_sign_or_symbol_that_starts_a_figure_stays_on_its_line_with_its_digits() {
             "\u{2013}6\u{2192}\u{2013}7\u{2192}\u{2013}8\u{2192}\u{2013}9\u{2192}\u{2013}10",
             &["\u{2013}7", "\u{2013}8", "\u{2013}9"],
         ),
+        // A symbol written after a figure stays with it, not with the next figure.
+        (
+            "100\u{20AC}\u{2013}200\u{20AC}\u{2013}300\u{20AC}",
+            &["100\u{20AC}", "\u{2013}200\u{20AC}", "\u{2013}300\u{20AC}"],
+        ),
+        (
+            "5\u{00A2}\u{2013}10\u{00A2}\u{2013}15\u{00A2}",
+            &["5\u{00A2}", "\u{2013}10\u{00A2}", "\u{2013}15\u{00A2}"],
+        ),
     ];
     let mut problems = Vec::new();
     for (shape, figures) in shapes {
@@ -1912,7 +1924,7 @@ fn a_sign_or_symbol_that_starts_a_figure_stays_on_its_line_with_its_digits() {
     }
     assert!(
         problems.is_empty(),
-        "{} of 42 renders: {:#?}",
+        "{} of 54 renders: {:#?}",
         problems.len(),
         problems
     );
