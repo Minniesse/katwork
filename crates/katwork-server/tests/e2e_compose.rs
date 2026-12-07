@@ -404,20 +404,52 @@ impl Stack {
     /// host so a change can be shown red before its fix (#249): `KATWORK_TEST_STALL_BEFORE_KILL`
     /// delays the kill, and `KATWORK_TEST_KILL_LANDS_LATE` makes the kill command return before
     /// the container has stopped.
-    fn kill_katwork(&self) {
+    async fn kill_katwork(&self) {
+        let id = self.run(&["ps", "-q", "katwork"]);
         const STALL: Duration = Duration::from_secs(25);
         if std::env::var_os("KATWORK_TEST_STALL_BEFORE_KILL").is_some() {
             std::thread::sleep(STALL);
         }
         if std::env::var_os("KATWORK_TEST_KILL_LANDS_LATE").is_some() {
-            let id = self.run(&["ps", "-q", "katwork"]);
-            Command::new("sh")
+            let mut kill = Command::new("sh")
                 .args(["-c", &format!("sleep 0.3; docker kill {}", id.trim())])
                 .spawn()
                 .unwrap();
-            return;
+            std::thread::spawn(move || kill.wait());
+        } else {
+            self.run(&["kill", "katwork"]);
         }
-        self.run(&["kill", "katwork"]);
+        // Without this, `up -d` can read the state before the kill lands, find the container
+        // running and leave it to die with no restart policy to bring it back.
+        poll(|| {
+            checked(Command::new("docker").args([
+                "inspect",
+                "--format",
+                "{{.State.Running}}",
+                id.trim(),
+            ]))
+            .trim()
+                == "false"
+        })
+        .await;
+    }
+    /// Freezes the server once the job's run is recorded as running. The model call is held for
+    /// 20 s, and a loaded host can take longer than that between seeing the run and killing the
+    /// server, so the job would answer first and leave nothing to recover (#249). The hold cannot
+    /// grow past the 30 s first-chunk timeout, so the run is frozen instead: it cannot finish
+    /// however long the kill takes. `kill_katwork` then ends the frozen process.
+    async fn freeze_while_running(&self, job: &str) {
+        let id = self.run(&["ps", "-q", "katwork"]);
+        let id = id.trim();
+        poll(|| {
+            checked(Command::new("docker").args(["pause", id]));
+            let running = self.sql(&format!("SELECT count(*) FROM tasks t JOIN runs r ON r.task_id=t.id WHERE t.job_id='{job}' AND t.state='leased' AND r.state='running'")) == "1";
+            if !running {
+                checked(Command::new("docker").args(["unpause", id]));
+            }
+            running
+        })
+        .await;
     }
     fn effective_smoke(&self) {
         let id = self.run(&["ps", "-q", "katwork"]);
@@ -892,8 +924,8 @@ async fn restart_smoke_posts_one_reply() {
     stack.seed_login().await;
     let thread = stack.thread().await;
     let job = stack.post(&thread).await;
-    poll(|| stack.sql(&format!("SELECT count(*) FROM tasks t JOIN runs r ON r.task_id=t.id WHERE t.job_id='{job}' AND t.state='leased' AND r.state='running'")) == "1").await;
-    stack.kill_katwork();
+    stack.freeze_while_running(&job).await;
+    stack.kill_katwork().await;
     stack.run(&["up", "-d", "--no-build", "katwork"]);
     stack.connect().await;
     stack.effective_smoke();
