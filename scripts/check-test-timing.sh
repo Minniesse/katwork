@@ -57,9 +57,45 @@ E_DIRECT = re.compile(r'\belapsed\(\)(?:\s*\.\s*(?:as_\w+|subsec_\w+)\(\s*\))?\s
 E_BEFORE = re.compile(r'(?<=\s)' + CMP + r'(?=\s)[^;{}]{0,200}?\belapsed\(\)')
 E_BIND = re.compile(r'\blet\s+(?:mut\s+)?(\w+)\s*(?::[^=;]+)?=\s*[^;]*?\belapsed\(\)[^;]*;')
 E_MACRO = re.compile(r'\bassert(?:_eq|_ne|_matches)?!\s*\(')
-BIND = re.compile(r'\b(?:const|static|let(?:\s+mut)?)\s+(\w+)\s*(?::[^=;]+)?=\s*([^;]+);')
+BIND = re.compile(r'(?=(\b(?:const|static|let(?:\s+mut)?)\s+(\w+)\s*(?::[^=;]+)?=\s*([^;]+);))')
+USE = re.compile(r'\buse\s[^;]*;')
 TEST_ATTR = re.compile(r'#!?\[\s*(?:cfg\s*\(([^\]]*)\)|((?:\w+::)*test)\b[^\]]*)\s*\]')
 FN = re.compile(r'\bfn\s+(\w+)')
+
+
+CLOSURE = re.compile(r'(?:(?<=[(,={;])|(?<=\bmove)|(?<=\breturn))\s*(?:move\s+)?\|([^|{}();]*)\|')
+
+
+def delimiter_spans(code):
+    """(open, close) offsets of every balanced (), [] and {} pair."""
+    out, stack = [], []
+    for i, ch in enumerate(code):
+        if ch in '([{':
+            stack.append((ch, i))
+        elif ch in ')]}' and stack:
+            out.append((stack.pop()[1], i))
+    return out
+
+
+def closure_end(code, k):
+    """The end of a closure body that starts at k: its block, or the expression up to the first
+    `;` or `,` outside brackets, or the bracket that closes the enclosing call."""
+    m = re.match(r'\s*(?:->[^{;]*)?', code[k:])
+    k += m.end()
+    if code[k:k + 1] == '{':
+        return match_close(code, k, '{', '}')
+    depth = 0
+    for i in range(k, len(code)):
+        c = code[i]
+        if c in '([{':
+            depth += 1
+        elif c in ')]}':
+            if depth == 0:
+                return i
+            depth -= 1
+        elif c in ';,' and depth == 0:
+            return i
+    return len(code)
 
 
 def split_args(text):
@@ -161,24 +197,47 @@ def hits_in(rel, raw):
     def owner(p):  # the innermost fn containing p, or None outside any fn
         inside = [f for f in fns if f[0] <= p <= f[1]]
         return max(inside, key=lambda f: f[0]) if inside else None
-    binds = [(m.start(), owner(m.start()), m) for m in BIND.finditer(code)]
+    spans = delimiter_spans(code)
+
+    def scope_of(p):  # the (open, close) of the innermost (), [] or {} holding p; the whole file outside any
+        inside = [(o, c) for o, c in spans if o < p < c]
+        return min(inside, key=lambda oc: oc[1] - oc[0]) if inside else (-1, len(code))
+    # (visible from, owner fn, name, resolvable initializer or None, visible until)
+    binds = []
+    for m in BIND.finditer(code):
+        init = None if re.match(r'let\s+mut\b', m.group(1)) else m.group(3)
+        binds.append((m.start() + len(m.group(1)), owner(m.start()), m.group(2), init, scope_of(m.start())[1]))
+    for m in USE.finditer(code):
+        # an imported name can shadow an outer binding of the same name and is not resolved
+        # shortcut: `use` items are visible in their whole block; the value behind the name is unknown
+        o, c = scope_of(m.start())
+        for name in re.findall(r'\b(?!self\b|as\b)([A-Za-z_]\w*)\s*(?=[,;}])', m.group(0)):
+            binds.append((o, owner(m.start()), name, None, c))
+    for m in CLOSURE.finditer(code):
+        # a closure parameter shadows an outer name inside the closure body and nothing after it
+        end = closure_end(code, m.end())
+        for arg in split_args(m.group(1)):
+            for name in re.findall(r'\b(?!mut\b|ref\b)[A-Za-z_]\w*\b', arg.split(':', 1)[0]):
+                binds.append((m.end(), owner(m.start()), name, None, end))
+    binds.sort(key=lambda b: b[0])
     env_cache = {}
 
     def env_at(p):
-        """Names usable at p: file-level const/static, and the `let`/const bindings of the same fn
-        before p (the last one wins). A `let mut` is unresolved. shortcut: block scopes inside a
-        fn are not tracked, so a binding in a closed inner block still resolves after it."""
+        """Names usable at p: the const/static/`let` bindings whose block (or macro body, or closure
+        body) holds p, declared before it, and those of the same fn; the last one wins. A `let mut`
+        and a closure parameter are unresolved. shortcut: a binding is visible from its end to the
+        end of its block, so `let` inside a loop body is read as straight-line code."""
         here = owner(p)
         if (here, p) in env_cache:
             return env_cache[(here, p)]
         env = {}
-        for pos, own, m in binds:
-            if own is None or (own == here and pos < p):
-                v = None if re.match(r'let\s+mut\b', m.group(0)) else number(m.group(2), env)
+        for pos, own, name, init, until in binds:
+            if pos < p <= until and (own is None or own == here):
+                v = None if init is None else number(init, env)
                 if v is None:
-                    env.pop(m.group(1), None)
+                    env.pop(name, None)
                 else:
-                    env[m.group(1)] = v
+                    env[name] = v
         env_cache[(here, p)] = env
         return env
     skip = []
@@ -399,6 +458,44 @@ CASES = [
         'fn long() { let delay = 5000; sleep(Duration::from_millis(delay)); }\n'}, 0),
     ('a mutable binding is unresolved', snippet('let mut delay = 5000; delay = 50; sleep(Duration::from_millis(delay));'), 1),
     ('a shadowing binding wins', snippet('let d = 5000; let d = 50; sleep(Duration::from_millis(d));'), 1),
+    ('a block-scoped shadow does not hide a short wait after the block', snippet(
+        'let d = 50; { let d = 5000; } sleep(Duration::from_millis(d)).await;'), 1),
+    ('an unrelated inner binding leaves a long outer one resolved', snippet(
+        'let d = 5000; { let e = 1; } sleep(Duration::from_millis(d)).await;'), 0),
+    ('a short shadow inside a block is a hit', snippet(
+        'let d = 5000; { let d = 50; sleep(Duration::from_millis(d)).await; }'), 1),
+    ('an immediately invoked closure shadow does not hide a short wait', snippet(
+        'let d = 50; (|| { let d = 5000; })(); sleep(Duration::from_millis(d)).await;'), 1),
+    ('a closure parameter shadows a long outer binding', snippet(
+        'let d = 5000; let f = |d: u64| sleep(Duration::from_millis(d)); f(1);'), 1),
+    ('a closure parameter does not hide a short wait after the closure', snippet(
+        'let d = 50; let f = |d: u64| d + 1; f(1); sleep(Duration::from_millis(d)).await;'), 1),
+    ('a macro_rules body shadow does not hide a short wait', snippet(
+        'let d = 50; macro_rules! m { () => { let d = 5000; }; } m!(); sleep(Duration::from_millis(d)).await;'), 1),
+    ('a macro_rules body in parentheses does not hide a short wait', snippet(
+        'let d = 50; macro_rules! m { () => ( let d = 5000; ); } m!(); sleep(Duration::from_millis(d)).await;'), 1),
+    ('a const in a nested module does not resolve outside it', {'crates/x/tests/t.rs':
+        'mod a { const MS: u64 = 5000; }\nfn t() {\n    sleep(Duration::from_millis(MS)).await;\n}\n'}, 1),
+    ('an import shadows a long outer const with a short one', {'crates/x/tests/t.rs':
+        'const MS: u64 = 5000;\nmod nested { pub const MS: u64 = 50; }\n'
+        'fn t() {\n    use nested::MS;\n    sleep(Duration::from_millis(MS)).await;\n}\n'}, 1),
+    ('an aliased import shadows a long outer const', {'crates/x/tests/t.rs':
+        'const D: u64 = 5000;\nmod nested { pub const SHORT: u64 = 50; }\n'
+        'fn t() {\n    use nested::SHORT as D;\n    sleep(Duration::from_millis(D)).await;\n}\n'}, 1),
+    ('a grouped import shadows a long outer const', {'crates/x/tests/t.rs':
+        'const MS: u64 = 5000;\nmod nested { pub const MS: u64 = 50; pub const X: u64 = 1; }\n'
+        'fn t() {\n    use nested::{X, MS};\n    sleep(Duration::from_millis(MS)).await;\n}\n'}, 1),
+    ('an import of another name leaves a long const resolved', {'crates/x/tests/t.rs':
+        'const MS: u64 = 5000;\nmod nested { pub const X: u64 = 50; }\n'
+        'fn t() {\n    use nested::X;\n    sleep(Duration::from_millis(MS)).await;\n}\n'}, 0),
+    ('a block assigned to a local hides no shadow', snippet(
+        'let d = 5000; let v = { let d = 50; sleep(Duration::from_millis(d)); };'), 1),
+    ('a closure assigned to a local hides no shadow', snippet(
+        'let d = 5000; let f = || { let d = 50; sleep(Duration::from_millis(d)); };'), 1),
+    ('a block in a macro call assigned to a local hides no shadow', snippet(
+        'let d = 5000; let v = m!({ let d = 50; sleep(Duration::from_millis(d)); });'), 1),
+    ('an assigned block of other names leaves a long binding resolved', snippet(
+        'let d = 5000; let v = { let e = 1; e }; sleep(Duration::from_millis(d)).await;'), 0),
     ('a binding of another fn does not resolve a parameter', {'crates/x/tests/t.rs':
         'fn a() { let d = 5000; }\nfn b(d: u64) { sleep(Duration::from_millis(d)); }\n'}, 1),
     ('named const argument', {'crates/x/tests/t.rs':
