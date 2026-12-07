@@ -53,6 +53,14 @@ async fn patient(opts: PgPoolOptions, conn: PgConnectOptions) -> Env {
     Env::new(pool).await
 }
 
+/// Closes the test's pool, which waits for every connection to come back. A connection a pass
+/// leaked would hang the test until the job timeout; this fails it with the cause instead.
+async fn close(env: &Env) {
+    tokio::time::timeout(std::time::Duration::from_secs(60), env.pool.close())
+        .await
+        .expect("a pool connection was never returned (a pass leaked it)");
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn source_outside_the_space_is_never_opened(pool: PgPool) {
     let env = Env::new(pool).await;
@@ -207,7 +215,7 @@ async fn one_slow_output_does_not_starve_the_next(opts: PgPoolOptions, conn: PgC
         took < share,
         "the first output used {took:?} of {window:?}, over its share of {share:?}"
     );
-    env.pool.close().await;
+    close(&env).await;
 }
 
 /// A cut-off output's `unavailable` record starts inside the reserve its slot keeps back and
@@ -283,7 +291,7 @@ async fn a_cut_off_output_gets_its_reserve_to_record_unavailable(
     );
     observer.close().await.unwrap();
     holder.close().await.unwrap();
-    env.pool.close().await;
+    close(&env).await;
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -709,7 +717,7 @@ async fn many_refs_to_one_large_block_stay_bounded(opts: PgPoolOptions, conn: Pg
     };
     let error = pass::verify_version(&tight, version).await.unwrap_err();
     assert_eq!(error.code(), "verification_unavailable", "{error:?}");
-    env.pool.close().await;
+    close(&env).await;
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -791,5 +799,5 @@ async fn claim_text_over_the_bound_is_refused_before_any_claim_row_is_read(
     assert_eq!(error.code(), "verification_unavailable", "{error:?}");
     sqlx::query("ROLLBACK").execute(&mut holder).await.unwrap();
     observer.close().await.unwrap();
-    env.pool.close().await;
+    close(&env).await;
 }
