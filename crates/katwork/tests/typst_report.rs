@@ -1611,7 +1611,7 @@ async fn a_thai_mark_with_no_base_consonant_is_refused_by_name(
         let error = call(&pdf_tool(&env), &env.ctx(), args).await.unwrap_err();
         assert_eq!(error.code(), "invalid_args", "{text:?}");
         // `{:?}` escapes Thai tone marks and `Display` is the bare code, so read the field.
-        let ToolError::InvalidArgs(shown) = &error else {
+        let (ToolError::InvalidArgs(shown) | ToolError::Refused(shown)) = &error else {
             panic!("{text:?}: {error:?}");
         };
         assert!(
