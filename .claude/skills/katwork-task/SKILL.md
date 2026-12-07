@@ -46,7 +46,7 @@ One plan task per branch, one PR, stacked on the task it depends on. Sonnet buil
    git fetch origin && python3 -IB scripts/check-test-first.py "$(git merge-base origin/<PR base> HEAD)" HEAD
    ```
 
-   `scripts/tests/test-first.py` only tests the guard itself and passes on any branch, so it proves nothing here.
+   `scripts/tests/test-first.py` only tests the guard itself and passes on any branch, so it proves nothing here. If the PR changes `scripts/check-test-first.py` or its test classification, also run the base branch's copy (`git show origin/<PR base>:scripts/check-test-first.py > <scratch file>` and run that), because CI runs the base's copy.
 
 7. **Push and open the PR** against the base from step 2:
 
@@ -72,7 +72,7 @@ One plan task per branch, one PR, stacked on the task it depends on. Sonnet buil
 
 ## Addressing review findings
 
-Fix each finding with a test that would have caught it (committed red first, as in step 4), run step 5 again, and push the fixes as new commits so the reviewer can read the delta from the head they reviewed. Answer the review with one PR comment that maps each finding to its commit.
+Fix each finding with a test that would have caught it (committed red first, as in step 4; add its red output to the PR body, as step 7 asks), run step 5 again, and push the fixes as new commits so the reviewer can read the delta from the head they reviewed. Answer the review with one PR comment that maps each finding to its commit.
 
 ## Keeping the stack healthy
 

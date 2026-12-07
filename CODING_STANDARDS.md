@@ -23,7 +23,7 @@ The plans' **Global Constraints** (`docs/plans/2026-10-22-sp1-core-runtime.md`, 
 The checklist reviewer (Sonnet) answers every item, in this order, as **pass** or a finding with its file and line. An item that does not apply is marked so, with the reason.
 
 1. CI is green on the reviewed head (`gh pr checks <n>`, or its REST form in the rule above).
-2. The base, the commit identity and the trailers pass the Mechanical rules above; the author model matches the task's Builder line.
+2. The base, the commit identity and the trailers pass the Mechanical rules above; the author model is Sonnet; on an `Opus` Builder line that passes when the PR names the Opus planner's steps it followed, and any other mismatch with the Builder line fails.
 3. Every file the task's **Files** list names is created or modified, and the diff touches no file outside that list without a line in the PR body saying why.
 4. Every name, signature and type in the task's **Interfaces** block exists in the diff exactly as written, and every value the task pins (limits, codes, copy, defaults) is the one the plan gives.
 5. Every test the task names exists under that name and asserts what the plan states; every test asserts something and fails without its fix (the PR body says how each was seen failing).
