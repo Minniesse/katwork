@@ -995,8 +995,7 @@ async fn upload_name_decoding_table(opts: PgPoolOptions, conn: PgConnectOptions)
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn permit_is_released_after_every_failure(opts: PgPoolOptions, conn: PgConnectOptions) {
-    let pool = crate::pool::patient(opts, conn).await;
+async fn permit_is_released_after_every_failure(pool: PgPool) {
     // 507 for the quota and for free space.
     let quota = Env::new(&pool, |config| config.workspace_storage_bytes = MIB).await;
     for _ in 0..3 {
@@ -1579,11 +1578,7 @@ async fn list_and_download_cancelled_during_their_statements_leave_pool_clean(
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn reads_before_the_body_wait_at_most_the_lock_timeout(
-    opts: PgPoolOptions,
-    conn: PgConnectOptions,
-) {
-    let pool = crate::pool::patient(opts, conn).await;
+async fn reads_before_the_body_wait_at_most_the_lock_timeout(pool: PgPool) {
     let env = Env::new(&pool, |config| {
         config.lock_timeout = Duration::from_millis(200);
     })

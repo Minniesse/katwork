@@ -354,8 +354,10 @@ async fn job_with_an_artifact_ends_ready_with_an_evidence_event(
 
 #[sqlx::test(migrations = "./migrations")]
 async fn a_deadline_spent_after_the_final_answer_still_ends_ready_with_unavailable_reports(
-    pool: PgPool,
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
 ) {
+    let pool = crate::pool::patient(opts, conn).await;
     let s = seed(pool).await;
     let cite = s.cite;
     // The job has 25 s left when the worker claims it: far more than two writes need.

@@ -15,9 +15,17 @@ use sqlx::{
 /// How long a test pool waits for a connection.
 pub const CONNECTION_WAIT: Duration = Duration::from_secs(600);
 
-#[allow(dead_code, reason = "Only some test binaries use sqlx::test pools")]
+/// Logs an acquire that waited longer than this, so CI shows real waits under load.
+const SLOW_ACQUIRE: Duration = Duration::from_secs(30);
+
+#[allow(
+    dead_code,
+    reason = "Not every test binary that includes this file uses it"
+)]
 pub async fn patient(opts: PgPoolOptions, conn: PgConnectOptions) -> PgPool {
     opts.acquire_timeout(CONNECTION_WAIT)
+        .acquire_slow_threshold(SLOW_ACQUIRE)
+        .acquire_slow_level(log::LevelFilter::Warn)
         .connect_with(conn)
         .await
         .unwrap()

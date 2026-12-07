@@ -890,8 +890,7 @@ async fn ledger_start_failure_prevents_tool_dispatch(opts: PgPoolOptions, conn: 
     assert_eq!(n.load(Ordering::SeqCst), 0);
 }
 #[sqlx::test]
-async fn event_write_failure_aborts_run(opts: PgPoolOptions, conn: PgConnectOptions) {
-    let pool = crate::pool::patient(opts, conn).await;
+async fn event_write_failure_aborts_run(pool: PgPool) {
     let h = Harness::new(pool, vec![turn("never", vec![])]).await;
     h.sink.fail.store(1, Ordering::SeqCst);
     assert!(matches!(

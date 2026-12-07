@@ -72,11 +72,7 @@ async fn post_to_other_workspace_thread_is_404_without_waiting(
     support::assert_code(r, 404, "not_found").await;
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn post_fails_busy_when_thread_lock_is_held_past_timeout(
-    opts: PgPoolOptions,
-    conn: PgConnectOptions,
-) {
-    let pool = crate::pool::patient(opts, conn).await;
+async fn post_fails_busy_when_thread_lock_is_held_past_timeout(pool: PgPool) {
     let f = Fixture::with_timeout(&pool, 200).await;
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("SELECT id FROM threads WHERE id=$1 FOR NO KEY UPDATE")
@@ -402,18 +398,15 @@ async fn eligibility_change_while_waiting(pool: PgPool, change: &'static str) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn intake_rechecks_pause_after_kat_lock(opts: PgPoolOptions, conn: PgConnectOptions) {
-    let pool = crate::pool::patient(opts, conn).await;
+async fn intake_rechecks_pause_after_kat_lock(pool: PgPool) {
     eligibility_change_while_waiting(pool, "UPDATE kats SET status='paused' WHERE id=$1").await;
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn intake_rechecks_grant_after_kat_lock(opts: PgPoolOptions, conn: PgConnectOptions) {
-    let pool = crate::pool::patient(opts, conn).await;
+async fn intake_rechecks_grant_after_kat_lock(pool: PgPool) {
     eligibility_change_while_waiting(pool, "DELETE FROM kat_spaces WHERE kat_id=$1 AND space_id<>(SELECT default_space_id FROM kats WHERE id=$1)").await;
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn intake_rechecks_membership_after_kat_lock(opts: PgPoolOptions, conn: PgConnectOptions) {
-    let pool = crate::pool::patient(opts, conn).await;
+async fn intake_rechecks_membership_after_kat_lock(pool: PgPool) {
     eligibility_change_while_waiting(pool, "UPDATE team_members SET active=false WHERE kat_id=$1")
         .await;
 }
