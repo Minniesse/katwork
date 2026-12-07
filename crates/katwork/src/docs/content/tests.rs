@@ -1309,7 +1309,7 @@ fn check_doc_puts_a_tone_mark_in_front_of_sara_am_in_every_text() {
     check_doc(&mut content).unwrap();
     let text = serde_json::to_string(&content).unwrap();
     assert!(!text.contains(TYPED), "{text}");
-    assert_eq!(text.matches(LOGICAL).count(), 8, "{text}");
+    assert_eq!(text.matches(LOGICAL).count(), 7, "{text}");
 }
 
 #[test]

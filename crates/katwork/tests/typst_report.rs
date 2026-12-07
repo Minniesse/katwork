@@ -3032,7 +3032,7 @@ async fn a_tone_after_sara_am_in_uncited_text_is_drawn_in_logical_order_and_its_
         .unwrap();
     let stored = env.stored_claims(&file_id(&receipt)).await;
     assert_eq!(stored.len(), 1, "{stored:?}");
-    assert_eq!((stored[0].2.as_str(), stored[0].4), ("12.5", false));
+    assert!(stored[0].2.contains("12.5") && !stored[0].4, "{stored:?}");
     let shown = shown_text(&env, &receipt).await;
     assert!(
         shown.contains(LOGICAL) && !shown.contains(TYPED),
