@@ -1876,11 +1876,7 @@ fn the_three_writers_refuse_the_same_text_with_the_same_name_and_mark() {
             let xlsx = xlsx_chain(&sheets);
             let (xk, pk) = (kind_of(&xlsx), kind_of(&pdf));
             assert!(
-                same_refusal(
-                    &xk.map_or(Ok(()), |k| Err(k)),
-                    &pk.map_or(Ok(()), Err),
-                    joiner
-                ),
+                same_refusal(&xk.map_or(Ok(()), Err), &pk.map_or(Ok(()), Err), joiner),
                 "xlsx: {inlines:?} {xlsx:?} {pdf:?}"
             );
             if let Some(place) = xlsx.as_ref().err().filter(|e| e.contains(' ')) {
@@ -1895,11 +1891,7 @@ fn the_three_writers_refuse_the_same_text_with_the_same_name_and_mark() {
                 let plain = doc_of(None, json!([{"type": "paragraph", "text": [text]}]));
                 let (nk, pk) = (kind_of(&name), kind_of(&pdf_chain(&plain)));
                 assert!(
-                    same_refusal(
-                        &nk.map_or(Ok(()), |k| Err(k)),
-                        &pk.map_or(Ok(()), Err),
-                        joiner
-                    ),
+                    same_refusal(&nk.map_or(Ok(()), Err), &pk.map_or(Ok(()), Err), joiner),
                     "sheet name: {text:?} {name:?}"
                 );
                 if let Some(place) = name.as_ref().err().filter(|e| e.contains(' ')) {
