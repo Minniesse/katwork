@@ -9,7 +9,7 @@ One plan task per branch, one PR, stacked on the task it depends on. Sonnet buil
 
 ## Steps
 
-1. **Read the task.** If a research brief for the task was supplied, read it first. Then open the task's plan (`docs/plans/2026-10-22-sp1-core-runtime.md` for SP1, `docs/plans/2026-10-24-sp2a-documents-evidence.md` for SP2a) and read the task, the Global Constraints, the Review Focus items the task names, and the **Dependency order** section. Check the task's **Builder** line: if it names a model other than the one you are running on, stop and say so. Then read `CODING_STANDARDS.md`: the review enforces every rule in it, and the Sonnet reviewer works through its checklist item by item. Done when you can list the task's Files, Interfaces and Tests, and the issue it closes.
+1. **Read the task.** If a research brief for the task was supplied, read it first. Then open the task's plan (`docs/plans/2026-10-22-sp1-core-runtime.md` for SP1, `docs/plans/2026-10-24-sp2a-documents-evidence.md` for SP2a) and read the task, the Global Constraints, the Review Focus items the task names, and the **Dependency order** section. Check the task's **Builder** line: `Opus` means an Opus planner has written the exact steps first and you, the Sonnet builder, carry them out; stop and say so only if those steps are missing or the line names some other model. Then read `CODING_STANDARDS.md`: the review enforces every rule in it, and the Sonnet reviewer works through its checklist item by item. Done when you can list the task's Files, Interfaces and Tests, and the issue it closes.
 
 2. **Branch, in a worktree of your own.** Another session switching branches in a shared checkout moves your commits onto its branch. Find the base: the branch of the task this one depends on, or `main` once that task's PR has merged (`gh pr list --state all --json number,headRefName,baseRefName,state`; without GraphQL, `gh api 'repos/{owner}/{repo}/pulls?state=all&per_page=100' --jq '.[] | {number, head: .head.ref, base: .base.ref, state, merged: (.merged_at != null)}'`, where `state` is only `open` or `closed`). Then:
 
@@ -23,7 +23,7 @@ One plan task per branch, one PR, stacked on the task it depends on. Sonnet buil
 
 3. **Start this worktree's database.** `scripts/test-db.sh start` prints a `DATABASE_URL` for a private cluster. Claude Code sessions export it into later commands automatically; elsewhere, prefix test commands with `DATABASE_URL=<that url>`. Run tests only against this cluster: on a shared server, parallel workers' `#[sqlx::test]` databases collide.
 
-4. **Red, then green, one step at a time.** For each plan step, write the failing test, run it and watch it fail for the reason you expect, commit that test on its own while it is still red, then write the code that makes it pass. Keep the red output for the PR body. Every failure mode the task or its Review Focus items name gets its own test. A task leaves no choice open: when you meet a case the task does not decide, stop and ask in the PR (or through your coordinator) instead of choosing. Done when every test the task lists exists and passes.
+4. **Red, then green, one step at a time.** For each plan step, write the failing test, run it and watch it fail for the reason you expect, commit that test on its own while it is still red, then write the code that makes it pass. Keep the red output for the PR body. A new script with its own self-test lands as a stub commit, then the fixture commit, then the real code (`CODING_STANDARDS.md`). Every failure mode the task or its Review Focus items name gets its own test. A task leaves no choice open: when you meet a case the task does not decide, stop and ask in the PR (or through your coordinator) instead of choosing. Done when every test the task lists exists and passes.
 
 5. **Run every check** and fix until all pass:
 
@@ -72,7 +72,7 @@ One plan task per branch, one PR, stacked on the task it depends on. Sonnet buil
 
 ## Addressing review findings
 
-Fix each finding with a test that would have caught it, run step 5 again, and push the fixes as new commits so the reviewer can read the delta from the head they reviewed. Answer the review with one PR comment that maps each finding to its commit.
+Fix each finding with a test that would have caught it (committed red first, as in step 4), run step 5 again, and push the fixes as new commits so the reviewer can read the delta from the head they reviewed. Answer the review with one PR comment that maps each finding to its commit.
 
 ## Keeping the stack healthy
 
