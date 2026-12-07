@@ -518,7 +518,9 @@ fn is_mark(c: char) -> bool {
 
 fn stray_start(text: &str, at: impl FnOnce() -> String) -> Result<(), String> {
     match text.chars().next() {
-        Some(c) if is_mark(c) => Err(format!("stray_thai_mark U+{:04X} {}", c as u32, at())),
+        Some(c) if is_mark(c) || c == '\u{0E33}' => {
+            Err(format!("stray_thai_mark U+{:04X} {}", c as u32, at()))
+        }
         _ => Ok(()),
     }
 }
@@ -530,7 +532,7 @@ fn inline_text(inline: &Inline) -> &str {
     }
 }
 
-/// Refuses a text or claim inline that starts with a Thai mark, which has no consonant under it
+/// Refuses a text or claim inline that starts with a Thai mark or SARA AM, which has no consonant under it
 /// in that inline: `stray_thai_mark U+XXXX <place>` (`block:<n>`, 0 for the title). No inline is
 /// reordered or joined across. Run after `check_doc`.
 pub fn stray_start_in_doc(content: &DocContent) -> Result<(), String> {
