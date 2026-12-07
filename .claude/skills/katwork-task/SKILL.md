@@ -32,6 +32,8 @@ One plan task per branch, one PR, stacked on the task it depends on. Sonnet buil
    cargo clippy --workspace --all-targets --locked -- -D warnings
    cargo test --workspace --locked
    cargo deny check
+   python3 -IB scripts/check-support-timers.py
+   python3 -IB scripts/check-support-timers.py
    docker compose config -q
    cd web && npm test && npm run check:contrast && npm run build   # once web/ exists
    ```
