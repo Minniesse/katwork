@@ -2,6 +2,8 @@
     clippy::disallowed_methods,
     reason = "Test fixtures drain SQL; cancellation probes deliberately drop futures"
 )]
+#[path = "../../katwork/tests/support/pool.rs"]
+mod pool;
 #[allow(dead_code)]
 mod support;
 
@@ -38,7 +40,10 @@ use katwork_server::app::{AppState, build_router};
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use sqlx::{Connection, PgConnection, PgPool, postgres::PgPoolOptions};
+use sqlx::{
+    Connection, PgConnection, PgPool,
+    postgres::{PgConnectOptions, PgPoolOptions},
+};
 use support::{assert_code, assert_pool_clean, body, cancel_sql};
 use tokio::{
     io::AsyncWriteExt,
@@ -441,7 +446,8 @@ fn support_copies_are_identical() {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn upload_needs_membership_of_the_workspace(pool: PgPool) {
+async fn upload_needs_membership_of_the_workspace(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(&pool, |_| {}).await;
     let other = Env::new(&pool, |_| {}).await;
     let anonymous = send(
@@ -475,7 +481,8 @@ async fn upload_needs_membership_of_the_workspace(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn upload_to_a_foreign_space_stages_nothing(pool: PgPool) {
+async fn upload_to_a_foreign_space_stages_nothing(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(&pool, |_| {}).await;
     let other = Env::new(&pool, |_| {}).await;
     for space in [other.space, SpaceId::new()] {
@@ -502,7 +509,11 @@ async fn upload_to_a_foreign_space_stages_nothing(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn upload_over_cap_is_413_before_reading_the_body(pool: PgPool) {
+async fn upload_over_cap_is_413_before_reading_the_body(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(&pool, |config| config.upload_max_bytes = MIB).await;
     let polled = Arc::new(AtomicBool::new(false));
     let flag = polled.clone();
@@ -542,7 +553,11 @@ async fn upload_over_cap_is_413_before_reading_the_body(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn upload_of_three_mib_streams_with_the_default_cap(pool: PgPool) {
+async fn upload_of_three_mib_streams_with_the_default_cap(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(&pool, |_| {}).await;
     let bytes: Vec<u8> = (0..3 * MIB).map(|i| b'a' + (i % 26) as u8).collect();
     let streamed = send(
@@ -567,7 +582,11 @@ async fn upload_of_three_mib_streams_with_the_default_cap(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn upload_of_exactly_the_cap_is_accepted_and_one_byte_more_is_413(pool: PgPool) {
+async fn upload_of_exactly_the_cap_is_accepted_and_one_byte_more_is_413(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(&pool, |config| config.upload_max_bytes = MIB).await;
     let exact = vec![b'x'; MIB as usize];
     let over = vec![b'x'; MIB as usize + 1];
@@ -591,7 +610,8 @@ async fn upload_of_exactly_the_cap_is_accepted_and_one_byte_more_is_413(pool: Pg
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn uploads_over_the_concurrency_limit_are_429(pool: PgPool) {
+async fn uploads_over_the_concurrency_limit_are_429(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(&pool, |config| config.upload_min_bytes_per_sec = 0).await;
     let started = Arc::new(Semaphore::new(0));
     let mut uploads = tokio::task::JoinSet::new();
@@ -648,7 +668,8 @@ async fn uploads_over_the_concurrency_limit_are_429(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn slow_upload_is_408(pool: PgPool) {
+async fn slow_upload_is_408(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(&pool, |config| {
         config.upload_min_bytes_per_sec = 1_048_576;
         config.upload_rate_window = Duration::from_millis(200);
@@ -671,7 +692,8 @@ async fn slow_upload_is_408(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn storage_quota_and_free_space_floor_are_507(pool: PgPool) {
+async fn storage_quota_and_free_space_floor_are_507(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(&pool, |config| config.workspace_storage_bytes = MIB).await;
     let part = vec![b'q'; 600 * 1024];
     assert_eq!(env.upload("one.txt", &part).await.status(), 201);
@@ -711,7 +733,8 @@ fn gated(bytes: Vec<u8>, started: Arc<Semaphore>, go: Arc<Semaphore>) -> Body {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn concurrent_uploads_never_pass_the_quota(pool: PgPool) {
+async fn concurrent_uploads_never_pass_the_quota(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(&pool, |config| {
         config.workspace_storage_bytes = MIB;
         config.upload_min_bytes_per_sec = 0;
@@ -756,7 +779,8 @@ async fn concurrent_uploads_never_pass_the_quota(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn upload_from_another_origin_is_403(pool: PgPool) {
+async fn upload_from_another_origin_is_403(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(&pool, |_| {}).await;
     let mut request = post(
         &env.upload_uri("a.txt"),
@@ -785,7 +809,8 @@ async fn upload_from_another_origin_is_403(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn upload_with_json_content_type_is_415(pool: PgPool) {
+async fn upload_with_json_content_type_is_415(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(&pool, |_| {}).await;
     let response = send(
         &env.app,
@@ -804,7 +829,11 @@ async fn upload_with_json_content_type_is_415(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn upload_content_type_is_matched_like_the_json_check(pool: PgPool) {
+async fn upload_content_type_is_matched_like_the_json_check(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(&pool, |_| {}).await;
     for (index, content_type) in [
         "application/octet-stream",
@@ -863,7 +892,8 @@ async fn upload_content_type_is_matched_like_the_json_check(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn empty_upload_without_content_type_is_415(pool: PgPool) {
+async fn empty_upload_without_content_type_is_415(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(&pool, |_| {}).await;
     let response = send(
         &env.app,
@@ -881,7 +911,8 @@ async fn empty_upload_without_content_type_is_415(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn octet_stream_is_still_415_on_json_routes(pool: PgPool) {
+async fn octet_stream_is_still_415_on_json_routes(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(&pool, |_| {}).await;
     for uri in [
         "/api/auth/login".to_owned(),
@@ -913,7 +944,8 @@ async fn octet_stream_is_still_415_on_json_routes(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn upload_name_decoding_table(pool: PgPool) {
+async fn upload_name_decoding_table(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(&pool, |_| {}).await;
     let upload = |query: &'static str| {
         let request = post(
@@ -963,7 +995,8 @@ async fn upload_name_decoding_table(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn permit_is_released_after_every_failure(pool: PgPool) {
+async fn permit_is_released_after_every_failure(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     // 507 for the quota and for free space.
     let quota = Env::new(&pool, |config| config.workspace_storage_bytes = MIB).await;
     for _ in 0..3 {
@@ -1077,7 +1110,8 @@ async fn permit_is_released_after_every_failure(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn refused_upload_leaves_tmp_empty(pool: PgPool) {
+async fn refused_upload_leaves_tmp_empty(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(&pool, |config| config.upload_max_bytes = 1024).await;
     let response = send(
         &env.app,
@@ -1108,7 +1142,8 @@ async fn refused_upload_leaves_tmp_empty(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn empty_txt_upload_is_accepted_with_zero_bytes(pool: PgPool) {
+async fn empty_txt_upload_is_accepted_with_zero_bytes(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(&pool, |_| {}).await;
     let view = env.uploaded("empty.txt", b"").await;
     assert_eq!(view["latest"]["bytes"], 0);
@@ -1120,7 +1155,8 @@ async fn empty_txt_upload_is_accepted_with_zero_bytes(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn empty_pdf_upload_is_415(pool: PgPool) {
+async fn empty_pdf_upload_is_415(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(&pool, |_| {}).await;
     assert_code(
         env.upload("empty.pdf", b"").await,
@@ -1132,7 +1168,11 @@ async fn empty_pdf_upload_is_415(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn client_disconnect_mid_upload_leaves_no_row_and_no_blob(pool: PgPool) {
+async fn client_disconnect_mid_upload_leaves_no_row_and_no_blob(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(&pool, |config| config.upload_min_bytes_per_sec = 0).await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -1168,7 +1208,11 @@ async fn client_disconnect_mid_upload_leaves_no_row_and_no_blob(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn upload_commits_when_its_client_leaves_after_the_rename(pool: PgPool) {
+async fn upload_commits_when_its_client_leaves_after_the_rename(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let gate = Gate {
         reached: Arc::new(Notify::new()),
         release: Arc::new(Notify::new()),
@@ -1210,7 +1254,11 @@ async fn upload_commits_when_its_client_leaves_after_the_rename(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn shutdown_waits_for_an_upload_commit_whose_client_left(pool: PgPool) {
+async fn shutdown_waits_for_an_upload_commit_whose_client_left(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let gate = Gate {
         reached: Arc::new(Notify::new()),
         release: Arc::new(Notify::new()),
@@ -1246,7 +1294,11 @@ async fn shutdown_waits_for_an_upload_commit_whose_client_left(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn a_panic_in_the_commit_answers_500_and_frees_the_slot(pool: PgPool) {
+async fn a_panic_in_the_commit_answers_500_and_frees_the_slot(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::committing(&pool, OnCommit::Panic).await;
     assert_code(
         env.upload("panics.txt", b"never stored").await,
@@ -1260,7 +1312,11 @@ async fn a_panic_in_the_commit_answers_500_and_frees_the_slot(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn download_is_an_attachment_with_nosniff_no_store_and_sandbox(pool: PgPool) {
+async fn download_is_an_attachment_with_nosniff_no_store_and_sandbox(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(&pool, |_| {}).await;
     let bytes = "บันทึกการประชุม".as_bytes();
     let file = env.uploaded("ประชุม/วาระ.txt", bytes).await;
@@ -1290,7 +1346,11 @@ async fn download_is_an_attachment_with_nosniff_no_store_and_sandbox(pool: PgPoo
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn download_content_disposition_is_rfc8187_encoded(pool: PgPool) {
+async fn download_content_disposition_is_rfc8187_encoded(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(&pool, |_| {}).await;
     let zip = b"PK\x03\x04 a package".as_slice();
     let pdf = b"%PDF-1.7 a document".as_slice();
@@ -1340,7 +1400,8 @@ async fn download_content_disposition_is_rfc8187_encoded(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn download_content_type_follows_the_media_type(pool: PgPool) {
+async fn download_content_type_follows_the_media_type(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(&pool, |_| {}).await;
     for (name, bytes, mime) in [
         ("a.pdf", b"%PDF-1.7".as_slice(), "application/pdf"),
@@ -1368,7 +1429,11 @@ async fn download_content_type_follows_the_media_type(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn download_of_a_tampered_blob_is_500_blob_corrupt_with_no_partial_body(pool: PgPool) {
+async fn download_of_a_tampered_blob_is_500_blob_corrupt_with_no_partial_body(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(&pool, |_| {}).await;
     let file = env.uploaded("a.txt", b"the stored bytes").await;
     let path = env.blob_path(file["latest"]["sha256"].as_str().unwrap());
@@ -1382,7 +1447,8 @@ async fn download_of_a_tampered_blob_is_500_blob_corrupt_with_no_partial_body(po
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn download_of_a_missing_blob_is_404(pool: PgPool) {
+async fn download_of_a_missing_blob_is_404(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(&pool, |_| {}).await;
     let file = env.uploaded("a.txt", b"short-lived").await;
     std::fs::remove_file(env.blob_path(file["latest"]["sha256"].as_str().unwrap())).unwrap();
@@ -1395,7 +1461,8 @@ async fn download_of_a_missing_blob_is_404(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn download_version_path_table(pool: PgPool) {
+async fn download_version_path_table(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(&pool, |_| {}).await;
     let file = env.uploaded("a.txt", b"one version").await;
     assert_eq!(env.get(&env.content_uri(&file, "1")).await.status(), 200);
@@ -1423,7 +1490,8 @@ async fn download_version_path_table(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn download_of_another_workspace_file_is_404(pool: PgPool) {
+async fn download_of_another_workspace_file_is_404(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(&pool, |_| {}).await;
     let other = Env::new(&pool, |_| {}).await;
     // The requester holds the same bytes, so its own store has the blob: only the query's
@@ -1442,7 +1510,8 @@ async fn download_of_another_workspace_file_is_404(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn list_filters_by_folder_prefix(pool: PgPool) {
+async fn list_filters_by_folder_prefix(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(&pool, |_| {}).await;
     for name in ["a/x.txt", "a/y.txt", "b/z.txt"] {
         env.uploaded(name, name.as_bytes()).await;
@@ -1474,7 +1543,8 @@ async fn list_filters_by_folder_prefix(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn list_route_for_a_foreign_space_is_404(pool: PgPool) {
+async fn list_route_for_a_foreign_space_is_404(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(&pool, |_| {}).await;
     let other = Env::new(&pool, |_| {}).await;
     other.uploaded("theirs.txt", b"theirs").await;
@@ -1486,7 +1556,11 @@ async fn list_route_for_a_foreign_space_is_404(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn list_and_download_cancelled_during_their_statements_leave_pool_clean(pool: PgPool) {
+async fn list_and_download_cancelled_during_their_statements_leave_pool_clean(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::single(&pool).await;
     let app_pool = &env.core.pool;
     let file = env.uploaded("a.txt", b"listed and downloaded").await;
@@ -1505,7 +1579,11 @@ async fn list_and_download_cancelled_during_their_statements_leave_pool_clean(po
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn reads_before_the_body_wait_at_most_the_lock_timeout(pool: PgPool) {
+async fn reads_before_the_body_wait_at_most_the_lock_timeout(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(&pool, |config| {
         config.lock_timeout = Duration::from_millis(200);
     })
@@ -1534,7 +1612,11 @@ async fn reads_before_the_body_wait_at_most_the_lock_timeout(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn upload_route_cancelled_during_space_and_quota_reads_leaves_pool_clean(pool: PgPool) {
+async fn upload_route_cancelled_during_space_and_quota_reads_leaves_pool_clean(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::single(&pool).await;
     let app_pool = &env.core.pool;
     for table in ["spaces", "artifact_versions"] {
