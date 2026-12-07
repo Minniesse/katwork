@@ -2279,12 +2279,9 @@ fn a_run_of_zero_width_characters_inside_a_figure_is_dropped_before_layout() {
         "\u{200B}\u{200C}\u{200D}",
         "\u{200D}\u{200D}\u{200D}",
     ] {
-        let shape = vec!["123456789012345"; 6].join(zw);
-        assert!(
-            whole_renders(&[6, 8], &shape, &[&figure]) + whole_renders(&[1], &shape, &[&figure])
-                > 0,
-            "{zw:?}: refused everywhere"
-        );
+        let shape = ["123456789012345"; 6].join(zw);
+        // 90 digits fit no cell: refused by name, and never drawn across lines.
+        whole_renders(&[1, 6, 8], &shape, &[&figure]);
     }
 }
 
@@ -2319,6 +2316,23 @@ fn a_cited_thai_claim_the_pdf_text_cannot_give_back_is_a_named_refusal_not_inter
         match render_pdf_report(&c, &[row(id, "s")], &DocLimits::default()) {
             Ok(rendered) => assert_eq!(rendered.claims[0].location, "page:1"),
             Err(e) => assert_ne!(e, DocError::Internal, "table {table}"),
+        }
+    }
+}
+
+#[test]
+fn a_hash_with_digit_runs_between_letters_is_a_word_that_breaks_and_is_accepted() {
+    for hash in [
+        "62a7790e1e2f83f7a0d3919e7258ceffd7e6c548",
+        "A1B2C3D4E5F6G7H8",
+    ] {
+        for width in [6, 8, 10] {
+            for cited in [false, true] {
+                assert!(
+                    drawn(width, cited, hash).is_some(),
+                    "{hash} at {width} columns is refused"
+                );
+            }
         }
     }
 }

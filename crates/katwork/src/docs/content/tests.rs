@@ -1262,3 +1262,17 @@ fn a_short_unit_after_a_no_break_space_belongs_to_the_figure_before_it() {
         assert_eq!(pieces(run), [run], "{run}");
     }
 }
+
+#[test]
+fn the_letters_between_digit_runs_of_a_word_break_and_join_no_run() {
+    for run in [
+        "62a7790e1e2f83f7a0d3919e7258ceffd7e6c548",
+        "A1B2C3D4E5F6G7H8",
+    ] {
+        let found = pieces(run);
+        assert!(
+            found.iter().all(|p| p.chars().count() <= 4),
+            "{run}: {found:?}"
+        );
+    }
+}
