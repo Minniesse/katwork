@@ -2314,8 +2314,8 @@ fn a_cited_thai_claim_the_pdf_text_cannot_give_back_is_a_named_refusal_not_inter
         };
         let c = content(json!([block]));
         match render_pdf_report(&c, &[row(id, "s")], &DocLimits::default()) {
-            Ok(rendered) => assert_eq!(rendered.claims[0].location, "page:1"),
-            Err(e) => assert_ne!(e, DocError::Internal, "table {table}"),
+            Err(e) => assert_eq!(e, DocError::Malformed("claim_unreadable"), "table {table}"),
+            Ok(_) => panic!("table {table}: the claim the PDF text cannot give back was placed"),
         }
     }
 }
@@ -2335,4 +2335,52 @@ fn a_hash_with_digit_runs_between_letters_is_a_word_that_breaks_and_is_accepted(
             }
         }
     }
+}
+
+/// The `drawn` lines of a one-row table: `cells` in order, none cited.
+fn row_lines(cells: &[Value]) -> Result<Vec<String>, DocError> {
+    let c = content(json!([{"type": "table", "header": [], "rows": [cells]}]));
+    let rendered = render_pdf_report(&c, &[], &DocLimits::default())?;
+    assert!(all_pages_ok(&rendered.bytes));
+    Ok(lines_of(&pdf_text(&rendered.bytes)))
+}
+
+#[test]
+fn an_ordinary_word_after_a_figure_is_no_unit_and_may_wrap() {
+    // 72 fives fill the line; `the` and `answer` are words, so they go to the next line.
+    for text in [format!("{} the answer", "5".repeat(72)), "12 and 13".into()] {
+        row_lines(&[json!([text])]).unwrap_or_else(|e| panic!("{text:?} is refused: {e:?}"));
+    }
+}
+
+#[test]
+fn a_chain_of_figures_beside_a_wide_label_is_drawn_where_the_old_layout_drew_it() {
+    let chain = "100,000\u{2192}\u{2013}200,000\u{2192}\u{2013}300,000\u{2192}\u{2013}400,000\u{2192}\u{2013}500,000";
+    let prose = "alpha bravo charlie delta echo foxtrot";
+    let lines = row_lines(&[
+        json!([chain]),
+        json!(["WWWWWWWWW WWWWWWWWW WWWWWWWWW"]),
+        json!([prose]),
+        json!([prose]),
+    ])
+    .unwrap_or_else(|e| panic!("the table is refused: {e:?}"));
+    // Every figure whole, whichever way the chain breaks.
+    for figure in ["100,000", "200,000", "300,000", "400,000", "500,000"] {
+        assert!(
+            lines.iter().any(|l| l.contains(figure)),
+            "{figure}: {lines:?}"
+        );
+    }
+}
+
+#[test]
+fn a_range_that_fits_stays_on_one_line_beside_a_breakable_thai_cell() {
+    let thai = "ภาษาไทย".repeat(10);
+    let mut cells = vec![json!(["2019\u{2013}2023"]), json!([thai])];
+    cells.extend((0..6).map(|_| json!(["alpha bravo"])));
+    let lines = row_lines(&cells).unwrap_or_else(|e| panic!("the table is refused: {e:?}"));
+    assert!(
+        lines.iter().any(|l| l.contains("2019\u{2013}2023")),
+        "the range is broken across lines: {lines:?}"
+    );
 }

@@ -1276,3 +1276,11 @@ fn the_letters_between_digit_runs_of_a_word_break_and_join_no_run() {
         );
     }
 }
+
+#[test]
+fn an_ordinary_word_after_a_no_break_space_is_no_unit_of_the_figure_before_it() {
+    for word in ["and", "the", "of", "KG", "kgs", "mins"] {
+        let run = format!("123456789012{}{word}", '\u{A0}');
+        assert_eq!(pieces(&run)[0], "123456789012", "{run}");
+    }
+}

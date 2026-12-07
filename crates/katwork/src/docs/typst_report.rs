@@ -831,6 +831,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_long_run_of_letters_costs_the_unit_join_a_bounded_number_of_steps() {
+        let text = format!("{}1", "a".repeat(40_000));
+        UNIT_SCAN_STEPS.with(|steps| steps.set(0));
+        assert_eq!(join_figure_units(&text), text);
+        let steps = UNIT_SCAN_STEPS.with(|steps| steps.get());
+        assert!(steps <= 40, "{steps} characters examined in 40,001");
+        // A space after a numeral looks at no more than a unit's length and one more.
+        let spaced = "1 abcdefgh".repeat(1_000);
+        UNIT_SCAN_STEPS.with(|steps| steps.set(0));
+        join_figure_units(&spaced);
+        let steps = UNIT_SCAN_STEPS.with(|steps| steps.get());
+        assert!(
+            steps <= 6_000,
+            "{steps} characters examined for 1,000 spaces"
+        );
+    }
+
+    #[test]
+    fn only_a_listed_unit_joins_the_figure_before_it() {
+        for unit in [
+            "%", "\u{2030}", "\u{00B0}", "kg", "g", "mg", "km", "m", "cm", "mm", "l", "ml", "h",
+            "min", "s", "ms", "USD", "THB", "EUR", "JPY", "GBP", "CNY",
+        ] {
+            assert_eq!(
+                join_figure_units(&format!("12 {unit} x")),
+                format!("12\u{A0}{unit} x"),
+                "{unit}"
+            );
+        }
+        for word in ["and", "the", "of", "KG", "Kg", "kgs", "mins", "usd"] {
+            let text = format!("12 {word} 13");
+            assert_eq!(join_figure_units(&text), text, "{word}");
+        }
+    }
+
+    #[test]
     fn an_over_limit_page_count_is_refused_before_the_deadline_is_checked() {
         let limits = DocLimits {
             max_output_pages: 2,
