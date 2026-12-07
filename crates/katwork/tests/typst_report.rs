@@ -2248,7 +2248,11 @@ fn a_long_footnote_file_name_of_thai_with_no_break_point_renders_instead_of_over
 }
 
 #[sqlx::test]
-async fn a_word_joiner_in_report_content_is_stripped_not_refused(pool: PgPool) {
+async fn a_word_joiner_in_report_content_is_stripped_not_refused(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (_, source) = env.cited("12.5").await;
     let args = doc_args(
