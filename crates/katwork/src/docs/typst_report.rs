@@ -1056,4 +1056,22 @@ mod tests {
         assert_eq!(refused.map(|_| ()), Err(DocError::TooComplex("overflow")));
         assert_eq!(DRAWS.with(|draws| draws.get()), 1);
     }
+
+    #[test]
+    fn a_report_with_many_tables_and_one_that_overflows_is_drawn_twice() {
+        let chain = "100,000\u{2192}\u{2013}200,000\u{2192}\u{2013}300,000\u{2192}\u{2013}400,000\u{2192}\u{2013}500,000";
+        let prose = "alpha bravo charlie delta echo foxtrot";
+        let mut blocks: Vec<serde_json::Value> = (0..120)
+            .map(|_| serde_json::json!({"type": "table", "header": [], "rows": [[["2019\u{2013}2023"], ["alpha bravo"]]]}))
+            .collect();
+        // The round-2 wide-label case: it overflows with roomy widths, so one redraw is due.
+        blocks.push(serde_json::json!({"type": "table", "header": [], "rows": [
+            [[chain], ["WWWWWWWWW WWWWWWWWW WWWWWWWWW"], [prose], [prose]]
+        ]}));
+        let many: DocContent =
+            serde_json::from_value(serde_json::json!({ "blocks": blocks })).unwrap();
+        DRAWS.with(|draws| draws.set(0));
+        render_pdf_report(&many, &[], &DocLimits::default()).expect("the report is drawn");
+        assert_eq!(DRAWS.with(|draws| draws.get()), 2);
+    }
 }

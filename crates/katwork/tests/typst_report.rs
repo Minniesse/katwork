@@ -2490,3 +2490,90 @@ fn a_table_that_overflows_leaves_the_widths_of_the_other_tables_alone() {
         "the chain of the other table is not drawn whole: {lines:?}"
     );
 }
+
+// ---- Escalation round: a Thai run never crosses a cell border ----
+
+const CHAIN: &str = "100,000\u{2192}\u{2013}200,000\u{2192}\u{2013}300,000\u{2192}\u{2013}400,000\u{2192}\u{2013}500,000";
+const PROSE9: &str = "alpha bravo charlie delta echo foxtrot golf hotel india";
+const PROSE6: &str = "alpha bravo charlie delta echo foxtrot";
+
+/// How far the drawn Thai text reaches past the border before the third column: the third
+/// column's text starts at the border plus the cell inset (`CELL_INSET_PT`, 2 pt). The lines
+/// counted are those with a Thai letter, or those `filter` accepts when it is given.
+fn thai_past_border(lines: &[(String, [f32; 4])], filter: Option<fn(&str) -> bool>) -> f32 {
+    let border = lines
+        .iter()
+        .filter(|(t, _)| t.contains("alpha"))
+        .map(|(_, r)| r[0])
+        .fold(f32::MAX, f32::min)
+        - 2.0;
+    let is_thai = |t: &str| t.chars().any(|c| ('\u{0e00}'..='\u{0e7f}').contains(&c));
+    lines
+        .iter()
+        .filter(|(t, _)| filter.map_or_else(|| is_thai(t), |f| f(t)))
+        .map(|(_, r)| r[2] - border)
+        .fold(f32::MIN, f32::max)
+}
+
+/// A table of a figure chain, a Thai word and two empty cells above two columns of prose.
+fn thai_beside_a_chain(word: &str) -> DocContent {
+    content(json!([{"type": "table", "header": [], "rows": [
+        [[CHAIN], [word], [""], [""]],
+        [[""], [""], [PROSE9], [PROSE9]],
+    ]}]))
+}
+
+#[test]
+fn an_ordinary_thai_name_beside_a_long_figure_is_drawn_inside_its_cell() {
+    let c = thai_beside_a_chain("นายสมชายศรีสุวรรณวงศ์ชัยกุล");
+    let rendered = render_pdf_report(&c, &[], &DocLimits::default())
+        .unwrap_or_else(|e| panic!("the table is refused: {e:?}"));
+    let past = thai_past_border(&boxed_lines(&pdf_text(&rendered.bytes)), None);
+    assert!(past <= 0.5, "the name is drawn {past} pt across the border");
+}
+
+#[test]
+fn a_thai_name_wider_than_its_cell_with_any_widths_is_refused_by_name() {
+    let c = thai_beside_a_chain("กรุงเทพมหานครอมรรัตนโกสินทร์มหินทรายุธยามหาดิลกภพ");
+    let refused = render_pdf_report(&c, &[], &DocLimits::default());
+    assert_eq!(refused.map(|_| ()), Err(DocError::TooComplex("overflow")));
+}
+
+#[test]
+fn a_report_under_a_page_cap_never_draws_thai_across_an_empty_cell() {
+    let eight = [
+        "100,000", "200,000", "300,000", "400,000", "500,000", "600,000", "700,000", "800,000",
+    ]
+    .join("\u{2192}\u{2013}");
+    let thai = "ภาษาไทย".repeat(40);
+    let word = "\u{0e01}\u{0e48}".repeat(24);
+    let c = content(json!([
+        {"type": "table", "header": [], "rows": [[[eight], [thai]]]},
+        {"type": "table", "header": [], "rows": [
+            [[CHAIN], [word], [""], [""]],
+            [[""], [""], [PROSE6], [PROSE6]],
+        ]},
+    ]));
+    let limits = DocLimits {
+        max_output_pages: 1,
+        ..DocLimits::default()
+    };
+    match render_pdf_report(&c, &[], &limits) {
+        Ok(rendered) => {
+            let text = pdf_text(&rendered.bytes);
+            assert_eq!(text.pages.len(), 1);
+            let past =
+                thai_past_border(&boxed_lines(&text), Some(|t: &str| t.contains('\u{0e01}')));
+            assert!(past <= 0.5, "Thai is drawn {past} pt across the border");
+        }
+        Err(e) => assert_eq!(e, DocError::TooComplex("overflow")),
+    }
+}
+
+#[test]
+fn a_lone_column_of_thai_that_breaks_once_is_drawn() {
+    let word = format!("{}คน{}", "ก".repeat(40), "ก".repeat(40));
+    let c = content(json!([{"type": "table", "header": [], "rows": [[[word]]]}]));
+    render_pdf_report(&c, &[], &DocLimits::default())
+        .unwrap_or_else(|e| panic!("the table is refused: {e:?}"));
+}
