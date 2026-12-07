@@ -10,8 +10,17 @@
 //! [`patient`] also makes a stalled run explain itself (#257): the first call in a test process
 //! installs a tracing subscriber on stderr (libtest does not capture it, so passing tests show
 //! their lines in the CI log), a pool acquire slower than [`SLOW_ACQUIRE`] logs its duration, and
-//! a test still running after [`LONG_TEST`] logs the connection counts of the test cluster.
-use std::{sync::Once, time::Duration};
+//! a test still running after [`LONG_TEST`] logs the connection counts of the test cluster. Both
+//! kinds of line carry the test's name as the thread name.
+use std::{
+    future::pending,
+    sync::{
+        Arc, Once,
+        mpsc::{self, RecvTimeoutError, Sender},
+    },
+    thread::JoinHandle,
+    time::Duration,
+};
 
 use sqlx::{
     Connection, PgConnection, PgPool, Row,
@@ -40,32 +49,105 @@ fn install_diagnostics() {
             ))
             .with_writer(std::io::stderr)
             .with_ansi(false)
+            // libtest names a test's thread after the test, so this names the test.
+            .with_thread_names(true)
             .try_init();
     });
 }
 
-/// Connection counts per database and state, as one line. Opens its own connection and holds no
-/// pool, so it neither takes a pool permit nor keeps the test's pool alive.
-async fn connection_counts(conn: &PgConnectOptions) -> Result<String, sqlx::Error> {
-    let mut c = PgConnection::connect_with(conn).await?;
+/// How many backends of one database are in one state.
+pub type Count = (String, String, i64);
+
+/// Backends per database and state, other than this query's own. Connects with `opts` as given
+/// and takes no pool permit. `sleep_secs` delays the query, so a test can hold it open; the
+/// probe itself passes 0.
+#[allow(
+    dead_code,
+    reason = "Not every test binary that includes this file uses it"
+)]
+pub async fn connection_counts(
+    opts: &PgConnectOptions,
+    sleep_secs: f64,
+) -> Result<Vec<Count>, sqlx::Error> {
+    let mut c = PgConnection::connect_with(opts).await?;
     let rows = sqlx::query(
-        "SELECT datname, state, count(*) AS n FROM pg_stat_activity \
-         WHERE datname IS NOT NULL GROUP BY 1, 2 ORDER BY 1, 2",
+        "SELECT datname, state, count(*) AS n FROM pg_stat_activity, (SELECT pg_sleep($1)) s \
+         WHERE datname IS NOT NULL AND pid <> pg_backend_pid() GROUP BY 1, 2 ORDER BY 1, 2",
     )
+    .bind(sleep_secs)
     .fetch_all(&mut c)
     .await?;
     Ok(rows
         .iter()
         .map(|r| {
-            format!(
-                "{} {}={}",
+            (
                 r.get::<String, _>("datname"),
                 r.get::<Option<String>, _>("state").unwrap_or_default(),
-                r.get::<i64, _>("n")
+                r.get::<i64, _>("n"),
             )
         })
-        .collect::<Vec<_>>()
-        .join(", "))
+        .collect())
+}
+
+/// Reports the connection counts of the whole cluster through `emit`. It connects to the
+/// maintenance database, never the test's: `pg_stat_activity` lists every database, a probe
+/// connected to the test database would block sqlx's `DROP DATABASE` and would show up in
+/// `assert_pool_clean` (which looks at the current database). It runs on its own runtime, so
+/// neither a paused test clock nor the test's thread drives it.
+#[allow(
+    dead_code,
+    reason = "Not every test binary that includes this file uses it"
+)]
+pub fn report(conn: &PgConnectOptions, sleep_secs: f64, emit: &(dyn Fn(String) + Send + Sync)) {
+    let maintenance = conn.clone().database("postgres");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let counts = runtime.block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            connection_counts(&maintenance, sleep_secs),
+        )
+        .await
+    });
+    emit(match counts {
+        Ok(Ok(counts)) => format!(
+            "test running over 60 s; connections: {}",
+            counts
+                .iter()
+                .map(|(db, state, n)| format!("{db} {state}={n}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Ok(Err(error)) => format!("test running over 60 s; pg_stat_activity unreadable: {error}"),
+        Err(_) => "test running over 60 s; pg_stat_activity query took over 30 s".to_owned(),
+    });
+}
+
+/// Starts a thread that calls [`report`] once `after` of wall-clock time has passed, unless the
+/// returned sender is dropped first. The thread has its own clock: a test that pauses and
+/// advances tokio's clock does not move it. It is named like the calling (test) thread.
+#[allow(
+    dead_code,
+    reason = "Not every test binary that includes this file uses it"
+)]
+pub fn watch(
+    conn: PgConnectOptions,
+    after: Duration,
+    emit: Arc<dyn Fn(String) + Send + Sync>,
+) -> (Sender<()>, JoinHandle<()>) {
+    let (stop, stopped) = mpsc::channel::<()>();
+    let name = std::thread::current().name().unwrap_or("test").to_owned();
+    let handle = std::thread::Builder::new()
+        .name(name)
+        .spawn(move || {
+            if stopped.recv_timeout(after) == Err(RecvTimeoutError::Timeout) {
+                report(&conn, 0.0, &*emit);
+            }
+        })
+        .unwrap();
+    (stop, handle)
 }
 
 #[allow(
@@ -74,22 +156,15 @@ async fn connection_counts(conn: &PgConnectOptions) -> Result<String, sqlx::Erro
 )]
 pub async fn patient(opts: PgPoolOptions, conn: PgConnectOptions) -> PgPool {
     install_diagnostics();
-    // The task ends with the test's runtime, so a test under `LONG_TEST` never logs.
-    let probe = conn.clone();
+    let (stop, _probe) = watch(
+        conn.clone(),
+        LONG_TEST,
+        Arc::new(|line| tracing::warn!(target: "katwork_test_pool", "{line}")),
+    );
+    // The task lives as long as the test's runtime; dropping it drops `stop` and ends the probe.
     tokio::spawn(async move {
-        tokio::time::sleep(LONG_TEST).await;
-        let counts = tokio::time::timeout(Duration::from_secs(30), connection_counts(&probe)).await;
-        match counts {
-            Ok(Ok(counts)) => {
-                tracing::warn!(target: "katwork_test_pool", "test running over 60 s; connections: {counts}")
-            }
-            Ok(Err(error)) => {
-                tracing::warn!(target: "katwork_test_pool", "test running over 60 s; pg_stat_activity unreadable: {error}")
-            }
-            Err(_) => {
-                tracing::warn!(target: "katwork_test_pool", "test running over 60 s; pg_stat_activity query took over 30 s")
-            }
-        }
+        let _stop = stop;
+        pending::<()>().await;
     });
     opts.acquire_timeout(CONNECTION_WAIT)
         .acquire_slow_threshold(SLOW_ACQUIRE)
