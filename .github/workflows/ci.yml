@@ -199,7 +199,6 @@ jobs:
         run: |
           set -euo pipefail
           while read -r package args; do
-            key="$package${args//[^A-Za-z0-9]/_}"
             cargo test --locked --no-run -p "$package" $args
           done < "$RUNNER_TEMP/plan"
       # Per package: derive the exact full paths of the skipped tests from the run's listing,
@@ -218,10 +217,10 @@ jobs:
             # The listing command itself must succeed (a build or listing failure fails the step);
             # a package whose successful listing holds no test (a lib crate without tests, selected
             # by a lock change) has nothing to run under load and nothing to skip.
-            listing=$(cargo test --locked -p "$package" $args -- --list 2>/dev/null) || { echo "$package: test listing failed" >&2; exit 1; }
+            listing=$(cargo test --locked -p "$package" $args -- --list 2>/dev/null) || { echo "$package $args: test listing failed" >&2; exit 1; }
             printf '%s\n' "$listing" | grep ': test$' | sort > "$RUNNER_TEMP/all" || true
             if [[ ! -s "$RUNNER_TEMP/all" ]]; then
-              echo "$package: no tests listed, nothing to run under load"
+              echo "$package $args: no tests listed, nothing to run under load"
               : > "$RUNNER_TEMP/skip-$key"
               continue
             fi
@@ -229,16 +228,16 @@ jobs:
             skip=()
             while read -r path; do skip+=(--skip "$path"); done < "$RUNNER_TEMP/skip-$key"
             cargo test --locked -p "$package" $args -- --list --exact "${skip[@]}" 2>/dev/null | grep ': test$' | sort > "$RUNNER_TEMP/listed" || true
-            [[ -s "$RUNNER_TEMP/listed" ]] || { echo "$package: nothing left to run" >&2; exit 1; }
+            [[ -s "$RUNNER_TEMP/listed" ]] || { echo "$package $args: nothing left to run" >&2; exit 1; }
             comm -23 "$RUNNER_TEMP/all" "$RUNNER_TEMP/listed" > "$RUNNER_TEMP/removed"
             sed 's/$/: test/' "$RUNNER_TEMP/skip-$key" | sort > "$RUNNER_TEMP/expected"
             [[ -s "$RUNNER_TEMP/skip-$key" ]] || : > "$RUNNER_TEMP/expected"
             if ! cmp -s "$RUNNER_TEMP/removed" "$RUNNER_TEMP/expected"; then
-              echo "$package: the skip list removed other tests than the known debt:" >&2
+              echo "$package $args: the skip list removed other tests than the known debt:" >&2
               diff "$RUNNER_TEMP/expected" "$RUNNER_TEMP/removed" >&2 || true
               exit 1
             fi
-            echo "$package: $(wc -l < "$RUNNER_TEMP/listed") tests run, $(wc -l < "$RUNNER_TEMP/removed") skipped as known debt:"
+            echo "$package $args: $(wc -l < "$RUNNER_TEMP/listed") tests run, $(wc -l < "$RUNNER_TEMP/removed") skipped as known debt:"
             cat "$RUNNER_TEMP/skip-$key"
           done < "$RUNNER_TEMP/plan"
       - if: steps.crates.outputs.packages != ''
