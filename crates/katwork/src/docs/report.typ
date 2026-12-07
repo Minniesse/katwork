@@ -56,33 +56,22 @@
       let fixed = range(n).map(j => calc.max(0pt, ..b.figures.map(r => figure_width(r.at(j)))))
       let whole = range(n).map(j => calc.max(0pt, ..b.figures.map(r => whole_width(r.at(j)))))
       let fits = natural.sum() + n * 4pt <= size.width
-      // The widest word a column cannot break. Where a Thai word breaks is Typst's to find, and
-      // its pieces cannot be measured, but their number can: the word laid out in no width at
-      // all has a line for each. A word of many pieces counts as one syllable, as its pieces are
-      // short; one of two (a run of marks breaks once, `ก่ก่ก่…`) or none counts as itself, for a
-      // piece may be most of it. Typst shares the page between `auto` columns and does not keep
-      // a word its width, so a column with such a word is given it: the word never runs into
-      // an empty cell beside it. Where the table is then too wide it runs off the page, and the
-      // render is made again for this table, in which only a word that cannot break at all
-      // counts as itself.
+      // The widest word of a column, to choose roomy widths. A Thai word counts as one syllable:
+      // where it breaks is Typst's to find. A guess that is wrong draws a word across a rule,
+      // which the renderer refuses, and the table is drawn again with the old widths.
       let thai(w) = w.clusters().any(k => k >= "\u{0e00}" and k <= "\u{0e7f}")
       let syllable = measure("\u{0e01}\u{0e35}\u{0e49}").width
-      let line = measure(par("\u{0e01}")).height
-      let step = measure(width: 0pt, par("\u{0e01} \u{0e01}")).height - line
-      let again = data.fixed.contains(b.block)
-      let few(w) = thai(w) and measure(width: 0pt, par(w)).height - line < (if again { 0.5 } else { 1.5 }) * step
       let words(c) = plain(c).replace("\u{200b}", " ").split(" ")
-      let word(c) = words(c).map(w => if thai(w) and not few(w) { syllable } else { measure(w).width })
-      let hard(c) = words(c).map(w => if few(w) { measure(w).width } else { 0pt })
-      let hardest = range(n).map(j => calc.max(0pt, ..b.rows.map(r => calc.max(0pt, ..hard(r.at(j))))))
+      let word(c) = words(c).map(w => if thai(w) { syllable } else { measure(w).width })
       let widest = range(n).map(j => calc.max(0pt, ..b.rows.map(r => calc.max(0pt, ..word(r.at(j))))))
       // Whole tokens only where every column still keeps its widest word, else the pieces.
-      let roomy = range(n).map(j => calc.max(whole.at(j), widest.at(j)) + 4pt).sum() <= size.width
-      let roomy = roomy and not data.fixed.contains(b.block)
-      let given = range(n).map(j => if roomy { calc.max(whole.at(j), widest.at(j)) } else { calc.max(fixed.at(j), hardest.at(j)) })
-      let columns = range(n).map(j => if fits or (fixed.at(j) == 0pt and hardest.at(j) == 0pt) { auto } else { given.at(j) + 4pt })
-      // The marker tells the renderer which table the text after it belongs to.
-      { [#metadata((block: b.block)) <kw-table>]; table(columns: columns, inset: 2pt,
+      let room = range(n).map(j => calc.max(whole.at(j), widest.at(j)) + 4pt).sum() <= size.width
+      let pick(r) = range(n).map(j => if fits or fixed.at(j) == 0pt { auto }
+        else if r { calc.max(whole.at(j), widest.at(j)) + 4pt } else { fixed.at(j) + 4pt })
+      let columns = pick(room and not data.fixed.contains(b.block))
+      // The marker tells the renderer which table the text after it belongs to, and whether the
+      // old widths would lay it out differently.
+      { [#metadata((block: b.block, differs: columns != pick(false))) <kw-table>]; table(columns: columns, inset: 2pt,
         ..b.rows.enumerate().map(((i, r)) => r.map(c => cell(i, c))).flatten()) }
     }))
   }
