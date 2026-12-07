@@ -2054,4 +2054,18 @@ mod tests {
         let rendered = render_pdf_report(&c, &[], &DocLimits::default());
         assert_eq!(rendered.map(|_| ()), Ok(()));
     }
+
+    #[test]
+    fn the_widened_retry_is_not_used_with_two_auto_columns_to_share_the_room() {
+        // Typst shares the room left between two auto columns, so one can get less than its
+        // widest word. Main leaves the neighbour auto too, and the table renders.
+        let c = table_of(json!([[
+            ["\u{0e01}\u{0e48}".repeat(48)],
+            ["alpha bravo"],
+            [MONTHLY],
+            ["a supercalifragilisticexpialidocious b c d e f g h i j k"]
+        ]]));
+        let rendered = render_pdf_report(&c, &[], &DocLimits::default());
+        assert_eq!(rendered.map(|_| ()), Ok(()));
+    }
 }

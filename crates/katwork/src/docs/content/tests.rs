@@ -1677,3 +1677,10 @@ fn an_inline_that_starts_with_sara_am_is_refused_as_stray() {
         Err("stray_thai_mark U+0E33 cell:S!B1".to_owned())
     );
 }
+
+#[test]
+fn a_year_span_whose_second_part_is_no_date_is_not_split() {
+    // The scanner reads `FY2024\u{2013}26` as one date, and `26` alone holds none: the span stays
+    // one piece, as before the date-range break.
+    assert_eq!(pieces("FY2024\u{2013}26"), ["FY2024\u{2013}26"]);
+}
