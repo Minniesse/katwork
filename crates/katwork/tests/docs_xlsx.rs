@@ -1650,9 +1650,28 @@ fn hidden_cells_never_supply_headers_or_unit_context() {
         .iter()
         .filter(|block| block.hidden.is_none())
     {
-        let shown = format!("{block:?}");
-        for secret in ["ฝ่าย ข", "ซ่อน", "หน่วย"] {
-            assert!(!shown.contains(secret), "{secret} in {shown}");
+        // `{:?}` escapes Thai tone marks, so search each text field itself.
+        let cell = block.cell.iter().flat_map(|c| {
+            [
+                &c.cached,
+                &c.displayed,
+                &c.formula,
+                &c.row_header,
+                &c.col_header,
+                &c.header_unit,
+            ]
+        });
+        let fields = cell
+            .chain([&block.unit_context])
+            .filter_map(|f| f.as_deref())
+            .chain([block.text.as_str()]);
+        for field in fields {
+            for secret in ["ฝ่าย ข", "ซ่อน", "หน่วย"] {
+                assert!(
+                    !field.contains(secret),
+                    "{secret} in {field:?} of {block:?}"
+                );
+            }
         }
     }
 }

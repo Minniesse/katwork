@@ -21,7 +21,7 @@ use std::{
 };
 
 use katwork::{
-    agent::ToolRegistry,
+    agent::{ToolError, ToolRegistry},
     artifacts::MediaType,
     docs::{
         self, DocError, DocLimits, Extracted, HiddenWhy, MediaKind, Rendered, TextLayer,
@@ -1602,11 +1602,17 @@ async fn a_thai_mark_with_no_base_consonant_is_refused_by_name(
         );
         let error = call(&pdf_tool(&env), &env.ctx(), args).await.unwrap_err();
         assert_eq!(error.code(), "invalid_args", "{text:?}");
-        let shown = format!("{error:?} {error}");
-        assert!(shown.contains("stray_thai_mark U+0E"), "{text:?}: {shown}");
+        // `{:?}` escapes Thai tone marks and `Display` is the bare code, so read the field.
+        let ToolError::InvalidArgs(shown) = &error else {
+            panic!("{text:?}: {error:?}");
+        };
+        assert!(
+            shown.contains("stray_thai_mark U+0E"),
+            "{text:?}: {shown:?}"
+        );
         assert!(
             !shown.contains("12.5") && !shown.contains(text.trim()),
-            "{shown}"
+            "{text:?}: {shown:?}"
         );
     }
     assert_eq!(env.output_versions().await, 0);
@@ -2265,12 +2271,12 @@ async fn a_word_joiner_in_report_content_is_stripped_not_refused(
     let receipt = call(&pdf_tool(&env), &env.ctx(), args).await.unwrap();
     let stored = env.stored_claims(&file_id(&receipt)).await;
     assert_eq!(stored.len(), 2, "{stored:?}");
-    assert!(
-        stored
-            .iter()
-            .all(|s| !format!("{s:?}").contains('\u{2060}')),
-        "{stored:?}"
-    );
+    // `{:?}` escapes U+2060, so look at each stored text field itself.
+    for (_, kind, text, location, _) in &stored {
+        for field in [kind, text, location] {
+            assert!(!field.contains('\u{2060}'), "{field:?} in {stored:?}");
+        }
+    }
     assert!(stored.iter().any(|s| s.2 == "12.5"), "{stored:?}");
 }
 
