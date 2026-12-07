@@ -204,7 +204,7 @@ def self_test():
             'crates/a/src/plain.rs': 'pub fn f() {}\n',
             'crates/a/tests/one.rs': 'mod sub;\nmod support;\nuse support::locks as gate;\nfn t() { gate::wait(); }\n',
             'crates/a/tests/one/sub.rs': '',
-            'crates/a/tests/two.rs': 'mod support;\n',
+            'crates/a/tests/two.rs': 'mod support;\n#[test]\nfn dup() {}\n',
             'crates/a/tests/support/mod.rs': 'pub mod locks;\npub mod cancel;\nmod legacy;\npub use legacy::Fixture;\n',
             'crates/a/tests/support/locks.rs': '',
             'crates/a/tests/support/cancel.rs': '',
@@ -274,6 +274,16 @@ def self_test():
         got = skips(str(allow), str(root), listing)
         if got != ['slow_one', 'tests::slow_two']:
             failed.append(f'skips: got {got}, wanted exact paths')
+        # a debt entry belongs to the package and target that compile its file: the same libtest
+        # path listed by another package or target is not skipped
+        keyed = root / 'keyed.txt'
+        keyed.write_text('crates/a/tests/two.rs::dup:Duration::from_secs(1)\tKNOWN DEBT: x\n')
+        for package, args, expected in [('a', ['--test', 'two'], ['dup']), ('a', ['--test', 'one'], []),
+                                        ('a', ['--lib'], []), ('b', ['--test', 'solo'], []),
+                                        ('b', ['--bin', 'b'], [])]:
+            got = skips(str(keyed), str(root), ['dup'], target_files(meta, str(root), package, args))
+            if got != expected:
+                failed.append(f'skips for {package} {args}: got {got}, wanted {expected}')
     if failed:
         print('ci-load-plan self-test FAILED:', file=sys.stderr)
         for f in failed:
