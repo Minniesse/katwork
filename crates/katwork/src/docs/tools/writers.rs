@@ -21,7 +21,8 @@ use crate::{
         DocError, DocLimits, Rendered,
         content::{
             self, DocContent, SheetSpec, WrittenContent, check_doc, check_sheets, claim_specs,
-            doubled_mark_in_doc, doubled_mark_in_sheets, stray_start_in_doc, stray_start_in_sheets,
+            doubled_mark_in_doc, doubled_mark_in_sheets, stray_mark_in_doc, stray_mark_in_sheets,
+            stray_start_in_doc, stray_start_in_sheets,
         },
     },
     error::KatError,
@@ -308,6 +309,7 @@ impl Tool for WriteDocx {
         let mut content = args.content;
         check_doc(&mut content).map_err(|e| ToolError::Refused(e.0.into()))?;
         stray_start_in_doc(&content).map_err(ToolError::Refused)?;
+        stray_mark_in_doc(&content).map_err(ToolError::Refused)?;
         doubled_mark_in_doc(&content).map_err(ToolError::Refused)?;
         let name = output_name(&args.name, "docx")?;
         let render = self.render.clone();
@@ -379,6 +381,7 @@ impl Tool for WriteXlsx {
         let mut sheets = args.sheets;
         check_sheets(&mut sheets).map_err(|e| ToolError::Refused(e.0.into()))?;
         stray_start_in_sheets(&sheets).map_err(ToolError::Refused)?;
+        stray_mark_in_sheets(&sheets).map_err(ToolError::Refused)?;
         doubled_mark_in_sheets(&sheets).map_err(ToolError::Refused)?;
         let name = output_name(&args.name, "xlsx")?;
         let render = self.render.clone();

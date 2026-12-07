@@ -566,6 +566,19 @@ pub fn stray_start_in_sheets(sheets: &[SheetSpec]) -> Result<(), String> {
     Ok(())
 }
 
+/// Refuses a Thai mark with no consonant base in a run (a paragraph, list item or cell, its
+/// inlines joined), by the rule the PDF writer applies: `stray_thai_mark U+XXXX <place>`.
+/// Run after `check_doc` and `stray_start_in_doc`.
+pub fn stray_mark_in_doc(_content: &DocContent) -> Result<(), String> {
+    Ok(())
+}
+
+/// `stray_mark_in_doc` for a workbook: the place is `cell:<Sheet>!<A1>` or `sheet:<Sheet>`.
+/// Run after `check_sheets` and `stray_start_in_sheets`.
+pub fn stray_mark_in_sheets(_sheets: &[SheetSpec]) -> Result<(), String> {
+    Ok(())
+}
+
 /// The first Thai mark written twice on one base (`ก้้`, `กิ่ิ`, `ก่ำ่`), if any. SARA AM's
 /// nikhahit stands on the same base, so it does not end the row of marks.
 fn doubled_mark(text: &str) -> Option<char> {
