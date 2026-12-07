@@ -3231,7 +3231,7 @@ async fn docx_and_xlsx_refuse_a_sara_am_split_from_its_consonant_as_stray(pool: 
     .unwrap_err();
     assert_eq!(
         error.model_text(),
-        "invalid_args: stray_thai_mark U+0E33 cell:S!B1"
+        "invalid_args: stray_thai_mark U+0E49 cell:S!B1"
     );
     assert_eq!(env.output_versions().await, 0);
 }

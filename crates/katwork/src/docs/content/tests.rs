@@ -1844,7 +1844,9 @@ fn the_three_writers_refuse_the_same_text_with_the_same_name_and_mark() {
             json!([{"type": "paragraph", "text": text}]),
         );
         let pdf = pdf_chain(&content);
-        if pdf.as_ref().err().is_some_and(|e| !e.contains("thai_mark")) {
+        // Only the Thai mark checks are compared, not the content checks `check_doc` makes
+        // (`thai_mark_order` reads the text with its word joiners, which PDF has stripped).
+        if pdf.as_ref().err().is_some_and(|e| !e.contains(' ')) {
             continue;
         }
         let docx = docx_chain(&content);
@@ -1862,7 +1864,7 @@ fn the_three_writers_refuse_the_same_text_with_the_same_name_and_mark() {
             .unwrap();
             let xlsx = xlsx_chain(&sheets);
             assert_eq!(kind_of(&xlsx), kind_of(&pdf), "xlsx: {inlines:?}");
-            if let Err(place) = &xlsx {
+            if let Some(place) = xlsx.as_ref().err().filter(|e| e.contains(' ')) {
                 assert!(place.ends_with("cell:S!A1"), "{place}");
             }
             // A sheet name is a run of its own: the same rule, a different place.
