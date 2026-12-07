@@ -12,42 +12,89 @@ use uuid::Uuid;
 
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
+/// The program and its arguments, never the environment: a `Command`'s Debug form prints the
+/// variables it carries, such as `KATWORK_DEMO_PASSWORD`, into CI logs.
+fn describe(command: &Command) -> String {
+    std::iter::once(command.get_program())
+        .chain(command.get_args())
+        .map(|part| part.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+/// `timeout -k` exits 124 when it stopped its command and 137 when it had to force-kill it.
+fn hung(command: &Command, code: i32) -> String {
+    format!(
+        "command hung and was stopped (exit {code}): {}",
+        describe(command)
+    )
+}
 fn output(command: &mut Command) -> Output {
-    let result = command.output().expect("start command");
-    // `timeout` exits 124 when it had to stop its command.
-    assert_ne!(
-        result.status.code(),
-        Some(124),
-        "command hung and was stopped: {command:?}"
-    );
+    let result = command
+        .output()
+        .unwrap_or_else(|error| panic!("start {}: {error}", describe(command)));
+    // A forced kill takes `timeout` down with its command, so that case is a signal, not a code.
+    let code = result
+        .status
+        .code()
+        .or_else(|| std::os::unix::process::ExitStatusExt::signal(&result.status).map(|n| 128 + n));
+    if let Some(code @ (124 | 137)) = code {
+        panic!("{}", hung(command, code));
+    }
     result
+}
+#[test]
+fn a_command_that_ignores_term_is_force_killed_and_fails_the_test() {
+    // Without `-k` this would wait for the 30 s sleep, because `timeout` only sends TERM.
+    let failure = std::panic::catch_unwind(|| {
+        output(Command::new("timeout").args(["-k", "1", "1", "sh", "-c", "trap '' TERM; sleep 30"]))
+    })
+    .expect_err("a command stopped by timeout fails the test");
+    let message = failure.downcast_ref::<String>().unwrap();
+    assert!(
+        message.contains("exit 137") && message.contains("sleep 30"),
+        "{message}"
+    );
+}
+#[test]
+fn a_hung_command_message_names_the_command_but_not_its_environment() {
+    let mut command = Command::new("timeout");
+    command
+        .args(["-k", "10", "30", "docker", "compose", "up"])
+        .env("KATWORK_DEMO_PASSWORD", "fake-password-1b2c3d");
+    for code in [124, 137] {
+        let message = hung(&command, code);
+        assert!(message.contains("docker compose up"), "{message}");
+        assert!(!message.contains("fake-password-1b2c3d"), "{message}");
+    }
 }
 fn checked(command: &mut Command) -> String {
     let result = output(command);
     assert!(
         result.status.success(),
-        "command failed: {}",
+        "command failed: {}: {}",
+        describe(command),
         String::from_utf8_lossy(&result.stderr)
     );
     String::from_utf8(result.stdout).unwrap()
 }
 /// One `docker` command, bounded by `timeout`: a daemon that never answers fails the test with
 /// the command that hung instead of waiting out the caller's own deadline.
-fn docker_status(args: &[&str]) -> (bool, String) {
+fn docker_status(args: &[&str]) -> (bool, String, String) {
     let result = output(
         Command::new("timeout")
-            .args(["30", "docker"])
+            .args(["-k", "10", "30", "docker"])
             .args(args)
             .stdin(Stdio::null()),
     );
     (
         result.status.success(),
         String::from_utf8_lossy(&result.stdout).trim().to_owned(),
+        String::from_utf8_lossy(&result.stderr).trim().to_owned(),
     )
 }
 fn docker(args: &[&str]) -> String {
-    let (ok, out) = docker_status(args);
-    assert!(ok, "docker {} failed", args.join(" "));
+    let (ok, out, err) = docker_status(args);
+    assert!(ok, "docker {} failed: {err}", args.join(" "));
     out
 }
 /// The harness client: no proxy, and a total deadline (body included) for ordinary requests.
@@ -211,6 +258,8 @@ impl Stack {
         let mut cmd = Command::new("timeout");
         cmd.current_dir(ROOT)
             .args([
+                "-k",
+                "10",
                 &seconds.to_string(),
                 "docker",
                 "compose",
@@ -458,7 +507,10 @@ impl Stack {
         // The same container id throughout, so a target that already stopped is an error.
         let late = plant("KATWORK_TEST_KILL_LANDS_LATE").then(|| {
             Command::new("sh")
-                .args(["-c", &format!("sleep 0.3; timeout 30 docker kill {id}")])
+                .args([
+                    "-c",
+                    &format!("sleep 0.3; timeout -k 10 30 docker kill {id}"),
+                ])
                 .stdout(Stdio::null())
                 .spawn()
                 .unwrap()
@@ -477,7 +529,11 @@ impl Stack {
                 .as_mut()
                 .and_then(|delayed| delayed.try_wait().unwrap())
             {
-                assert!(status.success(), "the delayed docker kill failed");
+                assert!(
+                    status.success(),
+                    "the delayed `docker kill {id}` failed (exit {:?}; 124 or 137 means it hung)",
+                    status.code()
+                );
             }
             docker(&["inspect", "--format", "{{.State.Running}}", &id]) == "false"
         })
@@ -496,10 +552,13 @@ impl Stack {
     }
     /// Once the server has created its hold marker, the model call is held: a kill now always
     /// lands on the held call, so a recovery run follows it.
-    fn held_marker_exists(&self) -> bool {
+    fn held_marker_exists(&self) -> Result<(), String> {
         let id = self.run(&["ps", "-q", "katwork"]);
-        // The image has no shell, so `docker cp` reads the marker.
-        docker_status(&["cp", &format!("{}:/tmp/katwork-held-once", id.trim()), "-"]).0
+        // The image has no shell, so `docker cp` reads the marker. An absent marker is retried;
+        // on expiry `poll` shows this stderr.
+        let (ok, _, error) =
+            docker_status(&["cp", &format!("{}:/tmp/katwork-held-once", id.trim()), "-"]);
+        ok.then_some(()).ok_or(error)
     }
     fn effective_smoke(&self) {
         let env = self.server_env();
@@ -525,31 +584,53 @@ impl Stack {
         env.iter().map(|v| v.as_str().unwrap().to_owned()).collect()
     }
 }
-/// For cleanup: a command that hung must not panic inside a drop that is already unwinding.
-fn quiet(command: &mut Command) -> Output {
-    command.output().expect("start command")
-}
 impl Drop for Stack {
     fn drop(&mut self) {
-        if std::thread::panicking() {
-            let logs = quiet(self.compose().args(["logs", "--no-color", "--tail", "40"]));
+        // Cleanup never panics (a drop that is unwinding would abort the test process): a failure
+        // is reported on stderr with the project name.
+        let report = |what: &str, command: &mut Command| match command.output() {
+            Ok(result) if result.status.success() => Some(result),
+            Ok(result) => {
+                eprintln!(
+                    "cleanup of {}: {what} exited {:?}: {}",
+                    self.project,
+                    result.status.code(),
+                    String::from_utf8_lossy(&result.stderr)
+                );
+                None
+            }
+            Err(error) => {
+                eprintln!("cleanup of {}: {what} did not start: {error}", self.project);
+                None
+            }
+        };
+        if std::thread::panicking()
+            && let Some(logs) = report(
+                "compose logs",
+                self.compose().args(["logs", "--no-color", "--tail", "40"]),
+            )
+        {
             eprintln!(
                 "Compose diagnostics: {}",
                 String::from_utf8_lossy(&logs.stdout)
             );
         }
-        let _ = quiet(
+        report(
+            "compose down",
             self.compose_within(300)
                 .args(["down", "-v", "--remove-orphans"]),
         );
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            let owner = fs::metadata(&self.dir).unwrap();
+            let Ok(owner) = fs::metadata(&self.dir) else {
+                return;
+            };
             for folder in ["backups", "backups-demo"] {
                 let path = self.dir.join(folder);
                 if fs::metadata(&path).is_ok_and(|m| m.uid() != owner.uid()) {
-                    let _ = quiet(
+                    report(
+                        "chown",
                         Command::new("sudo")
                             .args(["-n", "chown", &format!("{}:{}", owner.uid(), owner.gid())])
                             .arg(path),
@@ -560,14 +641,31 @@ impl Drop for Stack {
         let _ = fs::remove_dir_all(&self.dir);
     }
 }
-async fn poll(mut ready: impl FnMut() -> bool) {
-    tokio::time::timeout(Duration::from_secs(120), async {
-        while !ready() {
+/// What a `poll` check returns: a flag, or `Err` with why it is not ready yet (shown on expiry).
+trait Ready {
+    fn check(self) -> Result<(), String>;
+}
+impl Ready for bool {
+    fn check(self) -> Result<(), String> {
+        self.then_some(())
+            .ok_or_else(|| "condition still false".into())
+    }
+}
+impl Ready for Result<(), String> {
+    fn check(self) -> Result<(), String> {
+        self
+    }
+}
+async fn poll<R: Ready>(mut ready: impl FnMut() -> R) {
+    let mut last = String::new();
+    let seen = tokio::time::timeout(Duration::from_secs(120), async {
+        while let Err(why) = ready().check() {
+            last = why;
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
     })
-    .await
-    .expect("observed state before timeout");
+    .await;
+    assert!(seen.is_ok(), "observed state before timeout; last: {last}");
 }
 
 // The image's first-start server listens only on its socket and then stops; a socket
@@ -990,7 +1088,12 @@ async fn restart_smoke_posts_one_reply() {
     stack.seed_login().await;
     let thread = stack.thread().await;
     let job = stack.post(&thread).await;
-    poll(|| stack.sql(&format!("SELECT count(*) FROM tasks t JOIN runs r ON r.task_id=t.id WHERE t.job_id='{job}' AND t.state='leased' AND r.state='running'")) == "1" && stack.held_marker_exists()).await;
+    poll(|| if stack.sql(&format!("SELECT count(*) FROM tasks t JOIN runs r ON r.task_id=t.id WHERE t.job_id='{job}' AND t.state='leased' AND r.state='running'")) == "1" {
+        stack.held_marker_exists()
+    } else {
+        Err("the job's run is not recorded as running yet".into())
+    })
+    .await;
     let (stopped, late_kill) = stack.kill_katwork().await;
     // No recreate: a new container would lose the marker, and the recovery run would be held.
     stack.run(&["up", "-d", "--no-build", "--no-recreate", "katwork"]);
