@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::{
     fs,
     path::PathBuf,
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
     time::Duration,
 };
 use uuid::Uuid;
@@ -23,6 +23,28 @@ fn checked(command: &mut Command) -> String {
         String::from_utf8_lossy(&result.stderr)
     );
     String::from_utf8(result.stdout).unwrap()
+}
+/// One `docker` command, bounded by `timeout`: a daemon that never answers fails the test with
+/// the command that hung instead of waiting out the caller's own deadline.
+fn docker(args: &[&str]) -> String {
+    let result = output(
+        Command::new("timeout")
+            .args(["30", "docker"])
+            .args(args)
+            .stdin(Stdio::null()),
+    );
+    let command = format!("docker {}", args.join(" "));
+    assert_ne!(
+        result.status.code(),
+        Some(124),
+        "{command} did not finish in 30 s"
+    );
+    assert!(
+        result.status.success(),
+        "{command} failed: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    String::from_utf8(result.stdout).unwrap().trim().to_owned()
 }
 /// The harness client: no proxy, and a total deadline (body included) for ordinary requests.
 fn http_client() -> reqwest::ClientBuilder {
@@ -400,64 +422,48 @@ impl Stack {
         assert!(replies[0]["body"].as_str().unwrap().contains("สวัสดี"));
     }
     /// Kills the server process. `docker kill` also stops the restart policy from bringing the
-    /// container back, so the caller restarts it with `up -d`. Two switches simulate a loaded
-    /// host so a change can be shown red before its fix (#249): `KATWORK_TEST_STALL_BEFORE_KILL`
-    /// delays the kill, and `KATWORK_TEST_KILL_LANDS_LATE` makes the kill command return before
-    /// the container has stopped.
+    /// container back, so the caller restarts it with `up -d`. Two switches, active only on the
+    /// value `1`, simulate a loaded host so a change can be shown red before its fix (#249):
+    /// `KATWORK_TEST_STALL_BEFORE_KILL` delays the kill past the old 20 s hold, and
+    /// `KATWORK_TEST_KILL_LANDS_LATE` makes the kill land after the caller's next step would run.
     async fn kill_katwork(&self) {
-        let id = self.run(&["ps", "-q", "katwork"]);
         const STALL: Duration = Duration::from_secs(25);
-        if std::env::var_os("KATWORK_TEST_STALL_BEFORE_KILL").is_some() {
-            std::thread::sleep(STALL);
+        let plant = |name: &str| std::env::var(name).is_ok_and(|value| value == "1");
+        let id = self.run(&["ps", "-q", "katwork"]).trim().to_owned();
+        if plant("KATWORK_TEST_STALL_BEFORE_KILL") {
+            tokio::time::sleep(STALL).await;
         }
-        if std::env::var_os("KATWORK_TEST_KILL_LANDS_LATE").is_some() {
-            let mut kill = Command::new("sh")
-                .args(["-c", &format!("sleep 0.3; docker kill {}", id.trim())])
+        // The same container id throughout, so a target that already stopped is an error.
+        let late = plant("KATWORK_TEST_KILL_LANDS_LATE").then(|| {
+            Command::new("sh")
+                .args(["-c", &format!("sleep 0.3; timeout 30 docker kill {id}")])
+                .stdout(Stdio::null())
                 .spawn()
-                .unwrap();
-            std::thread::spawn(move || kill.wait());
-        } else {
-            self.run(&["kill", "katwork"]);
+                .unwrap()
+        });
+        if late.is_none() {
+            docker(&["kill", &id]);
         }
-        // Without this, `up -d` can read the state before the kill lands, find the container
-        // running and leave it to die with no restart policy to bring it back.
-        poll(|| {
-            checked(Command::new("docker").args([
-                "inspect",
-                "--format",
-                "{{.State.Running}}",
-                id.trim(),
-            ]))
-            .trim()
-                == "false"
-        })
-        .await;
+        // `docker kill` returns once the container is marked stopped, but `compose up -d` lists
+        // containers from a view the daemon saves a moment later (#249: the list still said
+        // running, so `up -d` started nothing and nothing restarts a killed container).
+        // `docker inspect` takes the container's lock, which the daemon holds until that view is
+        // saved, so once it reports false the list agrees.
+        poll(|| docker(&["inspect", "--format", "{{.State.Running}}", &id]) == "false").await;
+        if let Some(kill) = late {
+            assert!(kill.wait_with_output().unwrap().status.success());
+        }
     }
-    /// Freezes the server once the job's run is recorded as running. The model call is held for
-    /// 20 s, and a loaded host can take longer than that between seeing the run and killing the
-    /// server, so the job would answer first and leave nothing to recover (#249). The hold cannot
-    /// grow past the 30 s first-chunk timeout, so the run is frozen instead: it cannot finish
-    /// however long the kill takes. `kill_katwork` then ends the frozen process.
-    async fn freeze_while_running(&self, job: &str) {
-        let id = self.run(&["ps", "-q", "katwork"]);
-        let id = id.trim();
-        poll(|| {
-            checked(Command::new("docker").args(["pause", id]));
-            let running = self.sql(&format!("SELECT count(*) FROM tasks t JOIN runs r ON r.task_id=t.id WHERE t.job_id='{job}' AND t.state='leased' AND r.state='running'")) == "1";
-            if !running {
-                checked(Command::new("docker").args(["unpause", id]));
-            }
-            running
-        })
-        .await;
+    /// The server holds the first model call of its first run until it is killed, however long
+    /// the harness takes (the fixed 20 s hold let a slow harness see the job answer first, #249).
+    fn hold_first_run_until_killed(&self) {
+        let settings = self.dir.join(".env");
+        let mut env = fs::read_to_string(&settings).unwrap();
+        env.push_str("\nKATWORK_SMOKE_HOLD_ONCE=/tmp/katwork-held-once\n");
+        fs::write(settings, env).unwrap();
     }
     fn effective_smoke(&self) {
-        let id = self.run(&["ps", "-q", "katwork"]);
-        let inspect: Value = serde_json::from_str(&checked(
-            Command::new("docker").args(["inspect", id.trim()]),
-        ))
-        .unwrap();
-        let env = inspect[0]["Config"]["Env"].as_array().unwrap();
+        let env = self.server_env();
         for setting in [
             "KATWORK_SMOKE_HOLD_SECS=20",
             "KATWORK_DEMO=1",
@@ -472,6 +478,15 @@ impl Stack {
                 "missing smoke setting {setting}"
             );
         }
+    }
+    fn server_env(&self) -> Vec<String> {
+        let id = self.run(&["ps", "-q", "katwork"]);
+        let inspect: Value = serde_json::from_str(&checked(
+            Command::new("docker").args(["inspect", id.trim()]),
+        ))
+        .unwrap();
+        let env = inspect[0]["Config"]["Env"].as_array().unwrap();
+        env.iter().map(|v| v.as_str().unwrap().to_owned()).collect()
     }
 }
 impl Drop for Stack {
@@ -920,11 +935,19 @@ async fn offline_demo_uses_synthetic_provider_with_host_keys_cleared() {
 #[ignore = "Docker daemon; run scripts/smoke.sh"]
 async fn restart_smoke_posts_one_reply() {
     let mut stack = Stack::new(false);
+    stack.hold_first_run_until_killed();
     stack.start().await;
+    assert!(
+        stack
+            .server_env()
+            .iter()
+            .any(|v| v == "KATWORK_SMOKE_HOLD_ONCE=/tmp/katwork-held-once"),
+        "the server was not given its one-shot hold"
+    );
     stack.seed_login().await;
     let thread = stack.thread().await;
     let job = stack.post(&thread).await;
-    stack.freeze_while_running(&job).await;
+    poll(|| stack.sql(&format!("SELECT count(*) FROM tasks t JOIN runs r ON r.task_id=t.id WHERE t.job_id='{job}' AND t.state='leased' AND r.state='running'")) == "1").await;
     stack.kill_katwork().await;
     stack.run(&["up", "-d", "--no-build", "katwork"]);
     stack.connect().await;

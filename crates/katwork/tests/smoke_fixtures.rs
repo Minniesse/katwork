@@ -198,3 +198,64 @@ async fn doc_limits_follow_the_config() {
         (12_345, 123_456_789)
     );
 }
+
+#[cfg(feature = "smoke-fixtures")]
+#[tokio::test(start_paused = true)]
+async fn held_once_holds_the_first_call_until_the_bound_and_no_later_call() {
+    let dir = std::env::temp_dir().join(format!("katwork-hold-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir(&dir).unwrap();
+    let marker = dir.join("held");
+    let provider = FakeProvider::demo_held_once(&marker, Duration::from_secs(110));
+    let mut first = provider.stream(request()).await.unwrap();
+    assert!(first.next().now_or_never().is_none());
+    // Well past the fixed 20 s hold: the run is still checkpointed.
+    tokio::time::advance(Duration::from_secs(109)).await;
+    assert!(first.next().now_or_never().is_none());
+    assert!(marker.exists());
+    // A restarted server finds the marker, so its recovery run is not held.
+    let mut recovery = provider.stream(request()).await.unwrap();
+    assert!(recovery.next().now_or_never().is_some());
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(first.next().now_or_never().is_some());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn smoke_hold_once_environment_only_affects_feature_builds() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "hold_once_registry_probe"])
+        .env("KATWORK_SMOKE_TEST", "1")
+        .env("KATWORK_SMOKE_HOLD_ONCE", "/nonexistent-dir/held")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn hold_once_registry_probe() {
+    if std::env::var("KATWORK_SMOKE_TEST").is_err() {
+        return;
+    }
+    let config = katwork::config::Config::from_lookup(|key| match key {
+        "DATABASE_URL" => Some("postgres://localhost/fixture".into()),
+        "KATWORK_SECRET" => Some(uuid::Uuid::now_v7().to_string()),
+        "KATWORK_DEMO" => Some("1".into()),
+        _ => None,
+    })
+    .unwrap();
+    let selected = Registry::from_config(&config)
+        .for_tier(
+            katwork::types::ModelTier::Fast,
+            &katwork::types::SpacePolicy {
+                allow_external: false,
+            },
+        )
+        .unwrap();
+    // The model guard's first-chunk limit must outlast the hold, or the held run fails.
+    let longer = selected.entry.timeouts.first_chunk > Duration::from_secs(110);
+    assert_eq!(longer, cfg!(feature = "smoke-fixtures"));
+}
