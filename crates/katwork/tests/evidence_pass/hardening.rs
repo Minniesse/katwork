@@ -147,10 +147,9 @@ async fn one_slow_output_does_not_starve_the_next(opts: PgPoolOptions, conn: PgC
     let record = spent.clone();
     let ex: ExtractFn = Arc::new(move |kind, bytes, limits| {
         if bytes == slow_bytes.as_slice() {
-            let start = std::time::Instant::now();
             loop {
                 if let Err(e) = katwork::docs::deadline::check() {
-                    *record.lock().unwrap() = Some(start.elapsed());
+                    *record.lock().unwrap() = Some(std::time::Instant::now());
                     return Err(e);
                 }
                 std::thread::yield_now();
@@ -160,9 +159,10 @@ async fn one_slow_output_does_not_starve_the_next(opts: PgPoolOptions, conn: PgC
     });
     // A third of the window, less the reserve, is far more than the fast outputs' own work, so a
     // loaded host cannot run them out of their share; the slow one still spends its whole share.
-    // A first output given the whole window, or any slot over its third, fails the share check
-    // below (#244).
+    // A first output whose pass ends more than 3 s after its 13 s (a fixed slot over 18 s, or the
+    // whole window, even when something delays its extraction) fails the share check below (#244).
     let window = std::time::Duration::from_secs(45);
+    let began = std::time::Instant::now();
     let timed = pass::PassEnv {
         deadline: Some(tokio::time::Instant::now() + window),
         ..env.env(&ex)
@@ -203,14 +203,17 @@ async fn one_slow_output_does_not_starve_the_next(opts: PgPoolOptions, conn: PgC
         matches!(&settled, EvidenceOutcome::Unavailable { name, .. } if name == "a.docx"),
         "{settled:?}"
     );
-    // The slow pass held its share of the window: a third, less the reserve (13 s of 45), not a
-    // fixed or larger slot. Three seconds of slack cover a host that runs the deadline check late;
-    // a fixed 22 s slot, which the old half-window bound let through, ends its pass at 20 s.
+    // The slow pass ended by its share of the window: a third, less the reserve (13 s of 45),
+    // counted from the window's start, so a delay before extraction does not hide a larger slot.
+    // Three seconds of slack cover a host that runs the deadline check late; a fixed 22 s slot,
+    // which the old half-window bound let through, ends its pass at 20 s, and a fixed 19 s slot
+    // at 17 s; both are over the 16 s bound.
     let took = spent
         .lock()
         .unwrap()
-        .expect("the slow pass ended on its deadline");
-    let share = window / 3 + std::time::Duration::from_secs(3);
+        .expect("the slow pass ended on its deadline")
+        .duration_since(began);
+    let share = std::time::Duration::from_secs(16);
     assert!(
         took < share,
         "the first output used {took:?} of {window:?}, over its share of {share:?}"
@@ -252,36 +255,41 @@ async fn a_cut_off_output_gets_its_reserve_to_record_unavailable(
     let mut observer = sqlx::PgConnection::connect_with(&env.pool.connect_options())
         .await
         .unwrap();
+    // The observer polls in its own task, so a slow query of its own cannot hold the pass back,
+    // and stops on an explicit signal once the pass has returned.
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let watcher = tokio::spawn(async move {
+        let mut stopped = stopped;
+        let mut waits = std::collections::BTreeSet::new();
+        while stopped.try_recv().is_err() {
+            // Transactions that queue on a row lock in this test's own database; sibling tests of
+            // the cluster queue in theirs.
+            let queued: Vec<String> = sqlx::query_scalar(
+                "SELECT pid::text || ' ' || xact_start::text FROM pg_stat_activity
+                  WHERE datname = current_database() AND wait_event_type = 'Lock'
+                    AND query ILIKE '%FOR SHARE%'",
+            )
+            .fetch_all(&mut observer)
+            .await
+            .unwrap();
+            waits.extend(queued);
+        }
+        observer.close().await.unwrap();
+        waits
+    });
     let ex = fake(&[&src]);
     // One output, so its slot is the whole window: the pass ends 2 s before it (the reserve).
+    let began = std::time::Instant::now();
     let timed = pass::PassEnv {
         deadline: Some(tokio::time::Instant::now() + std::time::Duration::from_secs(10)),
         // Longer than the window, so only the deadline ends a lock wait.
         lock_timeout: std::time::Duration::from_secs(60),
         ..env.env(&ex)
     };
-    let work = pass::verify_run(&timed, RunId(env.f.run));
-    tokio::pin!(work);
-    let mut waits = std::collections::BTreeSet::new();
-    let outcomes = loop {
-        tokio::select! {
-            biased;
-            done = &mut work => break done.unwrap(),
-            () = tokio::task::yield_now() => {
-                // Transactions that queue on a row lock in this test's own database; sibling
-                // tests of the cluster queue in theirs.
-                let queued: Vec<String> = sqlx::query_scalar(
-                    "SELECT pid::text || ' ' || xact_start::text FROM pg_stat_activity
-                      WHERE datname = current_database() AND wait_event_type = 'Lock'
-                        AND query ILIKE '%FOR SHARE%'",
-                )
-                .fetch_all(&mut observer)
-                .await
-                .unwrap();
-                waits.extend(queued);
-            }
-        }
-    };
+    let outcomes = pass::verify_run(&timed, RunId(env.f.run)).await.unwrap();
+    let took = began.elapsed();
+    stop.send(()).unwrap();
+    let waits = watcher.await.unwrap();
     sqlx::query("ROLLBACK").execute(&mut holder).await.unwrap();
     // The lock never came, so the record could not commit: the pass leaves no outcome.
     assert!(outcomes.is_empty(), "{outcomes:?}");
@@ -289,7 +297,12 @@ async fn a_cut_off_output_gets_its_reserve_to_record_unavailable(
         waits.len() >= 2,
         "the record of the cut-off output never waited on its lock: {waits:?}"
     );
-    observer.close().await.unwrap();
+    // The record's lock wait ends with the slot (10 s), not at its own `lock_timeout` or a later
+    // deadline. One second of slack covers a host that fires the timeout late.
+    assert!(
+        took < std::time::Duration::from_secs(11),
+        "the record of the cut-off output outlived its slot: {took:?} of 10s"
+    );
     holder.close().await.unwrap();
     close(&env).await;
 }
