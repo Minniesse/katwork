@@ -399,6 +399,24 @@ CASES = [
         'fn long() { let delay = 5000; sleep(Duration::from_millis(delay)); }\n'}, 0),
     ('a mutable binding is unresolved', snippet('let mut delay = 5000; delay = 50; sleep(Duration::from_millis(delay));'), 1),
     ('a shadowing binding wins', snippet('let d = 5000; let d = 50; sleep(Duration::from_millis(d));'), 1),
+    ('a block-scoped shadow does not hide a short wait after the block', snippet(
+        'let d = 50; { let d = 5000; } sleep(Duration::from_millis(d)).await;'), 1),
+    ('an unrelated inner binding leaves a long outer one resolved', snippet(
+        'let d = 5000; { let e = 1; } sleep(Duration::from_millis(d)).await;'), 0),
+    ('a short shadow inside a block is a hit', snippet(
+        'let d = 5000; { let d = 50; sleep(Duration::from_millis(d)).await; }'), 1),
+    ('an immediately invoked closure shadow does not hide a short wait', snippet(
+        'let d = 50; (|| { let d = 5000; })(); sleep(Duration::from_millis(d)).await;'), 1),
+    ('a closure parameter shadows a long outer binding', snippet(
+        'let d = 5000; let f = |d: u64| sleep(Duration::from_millis(d)); f(1);'), 1),
+    ('a closure parameter does not hide a short wait after the closure', snippet(
+        'let d = 50; let f = |d: u64| d + 1; f(1); sleep(Duration::from_millis(d)).await;'), 1),
+    ('a macro_rules body shadow does not hide a short wait', snippet(
+        'let d = 50; macro_rules! m { () => { let d = 5000; }; } m!(); sleep(Duration::from_millis(d)).await;'), 1),
+    ('a macro_rules body in parentheses does not hide a short wait', snippet(
+        'let d = 50; macro_rules! m { () => ( let d = 5000; ); } m!(); sleep(Duration::from_millis(d)).await;'), 1),
+    ('a const in a nested module does not resolve outside it', {'crates/x/tests/t.rs':
+        'mod a { const MS: u64 = 5000; }\nfn t() {\n    sleep(Duration::from_millis(MS)).await;\n}\n'}, 1),
     ('a binding of another fn does not resolve a parameter', {'crates/x/tests/t.rs':
         'fn a() { let d = 5000; }\nfn b(d: u64) { sleep(Duration::from_millis(d)); }\n'}, 1),
     ('named const argument', {'crates/x/tests/t.rs':
