@@ -10,7 +10,10 @@ use katwork::{
     ids::*,
 };
 use serde_json::json;
-use sqlx::{Connection, PgPool};
+use sqlx::{
+    Connection, PgPool,
+    postgres::{PgConnectOptions, PgPoolOptions},
+};
 use uuid::Uuid;
 
 use crate::{
@@ -36,6 +39,26 @@ async fn other_space(env: &Env) -> Uuid {
     .fetch_one(&env.pool)
     .await
     .unwrap()
+}
+
+/// The test's pool, waiting up to ten minutes for a connection. Every `sqlx::test` pool of this
+/// binary draws on one parent pool of 20 connections, and under load the default 30 s acquire
+/// timeout turned a slow runner into `database_unavailable` (#244). The wait only bounds a hang.
+async fn patient(opts: PgPoolOptions, conn: PgConnectOptions) -> Env {
+    let pool = opts
+        .acquire_timeout(std::time::Duration::from_secs(600))
+        .connect_with(conn)
+        .await
+        .unwrap();
+    Env::new(pool).await
+}
+
+/// Closes the test's pool, which waits for every connection to come back. A connection a pass
+/// leaked would hang the test until the job timeout; this fails it with the cause instead.
+async fn close(env: &Env) {
+    tokio::time::timeout(std::time::Duration::from_secs(60), env.pool.close())
+        .await
+        .expect("a pool connection was never returned (a pass leaked it)");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -107,11 +130,12 @@ async fn frozen_locator_must_be_the_fresh_blocks_own(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn one_slow_output_does_not_starve_the_next(pool: PgPool) {
-    let env = Env::new(pool).await;
+async fn one_slow_output_does_not_starve_the_next(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let env = patient(opts, conn).await;
     let (slow, c1) = env.cited(THAI).await;
     let (quick, c2) = env.cited(THAI).await;
-    env.write_docx_claims("a", json!([claim(THAI, "number", &[c1])]))
+    let first = env
+        .write_docx_claims("a", json!([claim(THAI, "number", &[c1])]))
         .await;
     env.write_docx_claims("b", json!([claim(THAI, "number", &[c2])]))
         .await;
@@ -123,10 +147,9 @@ async fn one_slow_output_does_not_starve_the_next(pool: PgPool) {
     let record = spent.clone();
     let ex: ExtractFn = Arc::new(move |kind, bytes, limits| {
         if bytes == slow_bytes.as_slice() {
-            let start = std::time::Instant::now();
             loop {
                 if let Err(e) = katwork::docs::deadline::check() {
-                    *record.lock().unwrap() = Some(start.elapsed());
+                    *record.lock().unwrap() = Some(std::time::Instant::now());
                     return Err(e);
                 }
                 std::thread::yield_now();
@@ -134,31 +157,154 @@ async fn one_slow_output_does_not_starve_the_next(pool: PgPool) {
         }
         inner(kind, bytes, limits)
     });
-    // Each output's share is far larger than the fast outputs' own work, so a loaded host cannot
-    // run them out of their share; the slow one still spends its whole share.
-    let window = std::time::Duration::from_secs(30);
+    // A third of the window, less the reserve, is far more than the fast outputs' own work, so a
+    // loaded host cannot run them out of their share; the slow one still spends its whole share.
+    // A first output whose pass ends more than 3 s after its 13 s (a fixed slot over 18 s, or the
+    // whole window, even when something delays its extraction) fails the share check below (#244).
+    let window = std::time::Duration::from_secs(45);
+    let began = std::time::Instant::now();
     let timed = pass::PassEnv {
         deadline: Some(tokio::time::Instant::now() + window),
         ..env.env(&ex)
     };
     let outcomes = pass::verify_run(&timed, RunId(env.f.run)).await.unwrap();
+    // The cut-off output records `unavailable` in the reserve its share keeps back (at most 2 s).
+    // A loaded host can run that record past the reserve; `verify_run_checked` then leaves the
+    // output without an outcome, for conclusion to record (#244). It never has a report.
+    let rest = match outcomes.as_slice() {
+        [EvidenceOutcome::Unavailable { name, code, .. }, rest @ ..] if name == "a.docx" => {
+            assert_eq!(*code, "verification_unavailable");
+            rest
+        }
+        all => all,
+    };
     assert!(
         matches!(
-            outcomes.as_slice(),
-            [EvidenceOutcome::Unavailable { name: a, .. }, EvidenceOutcome::Report(b), EvidenceOutcome::Report(c)]
-                if a == "a.docx" && b.name == "b.docx" && c.name == "c.docx"
+            rest,
+            [EvidenceOutcome::Report(b), EvidenceOutcome::Report(c)]
+                if b.name == "b.docx" && c.name == "c.docx"
         ),
         "{outcomes:?}"
     );
-    // The slow pass held its share of the window (a third, less the reserve), not all of it.
+    // No report row exists for the slow output, so the check below settles it from nothing.
+    let reports: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM evidence_reports WHERE artifact_version_id = $1 AND outcome = 'report'",
+    )
+    .bind(first)
+    .fetch_one(&env.pool)
+    .await
+    .unwrap();
+    assert_eq!(reports, 0, "the cut-off output has a report row");
+    // The fallback with no deadline settles the slow output as `unavailable`, never a report.
+    let settled = pass::record_unavailable(&env.env(&ex), first)
+        .await
+        .unwrap();
+    assert!(
+        matches!(&settled, EvidenceOutcome::Unavailable { name, .. } if name == "a.docx"),
+        "{settled:?}"
+    );
+    // The slow pass ended by its share of the window: a third, less the reserve (13 s of 45),
+    // counted from the window's start, so a delay before extraction does not hide a larger slot.
+    // Three seconds of slack cover a host that runs the deadline check late; a fixed 22 s slot,
+    // which the old half-window bound let through, ends its pass at 20 s, and a fixed 19 s slot
+    // at 17 s; both are over the 16 s bound.
     let took = spent
         .lock()
         .unwrap()
-        .expect("the slow pass ended on its deadline");
+        .expect("the slow pass ended on its deadline")
+        .duration_since(began);
+    let share = std::time::Duration::from_secs(16);
     assert!(
-        took < window / 2,
-        "the first output used {took:?} of {window:?}"
+        took < share,
+        "the first output used {took:?} of {window:?}, over its share of {share:?}"
     );
+    close(&env).await;
+}
+
+/// A cut-off output's `unavailable` record starts inside the reserve its slot keeps back and
+/// runs under the slot's end, not the pass's expired deadline. No clock decides it: another
+/// connection holds the output's artifact row, so the pass waits for its lock until its deadline,
+/// and the record then waits for the same lock until the slot's end. Seeing a second lock wait,
+/// after the pass's own, shows the record started with time left; a slot with no reserve, or a
+/// record given the pass's deadline, never sends it (#244).
+#[sqlx::test(migrations = "./migrations")]
+async fn a_cut_off_output_gets_its_reserve_to_record_unavailable(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let env = patient(opts, conn).await;
+    let (src, cite) = env.cited(THAI).await;
+    let version = env
+        .write_docx_claims("a", json!([claim(THAI, "number", &[cite])]))
+        .await;
+    let artifact: Uuid =
+        sqlx::query_scalar("SELECT artifact_id FROM artifact_versions WHERE id = $1")
+            .bind(version)
+            .fetch_one(&env.pool)
+            .await
+            .unwrap();
+    let mut holder = sqlx::PgConnection::connect_with(&env.pool.connect_options())
+        .await
+        .unwrap();
+    sqlx::query("BEGIN").execute(&mut holder).await.unwrap();
+    sqlx::query("SELECT 1 FROM artifacts WHERE id = $1 FOR UPDATE")
+        .bind(artifact)
+        .execute(&mut holder)
+        .await
+        .unwrap();
+    let mut observer = sqlx::PgConnection::connect_with(&env.pool.connect_options())
+        .await
+        .unwrap();
+    // The observer polls in its own task, so a slow query of its own cannot hold the pass back,
+    // and stops on an explicit signal once the pass has returned.
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let watcher = tokio::spawn(async move {
+        let mut stopped = stopped;
+        let mut waits = std::collections::BTreeSet::new();
+        while stopped.try_recv().is_err() {
+            // Transactions that queue on a row lock in this test's own database; sibling tests of
+            // the cluster queue in theirs.
+            let queued: Vec<String> = sqlx::query_scalar(
+                "SELECT pid::text || ' ' || xact_start::text FROM pg_stat_activity
+                  WHERE datname = current_database() AND wait_event_type = 'Lock'
+                    AND query ILIKE '%FOR SHARE%'",
+            )
+            .fetch_all(&mut observer)
+            .await
+            .unwrap();
+            waits.extend(queued);
+        }
+        observer.close().await.unwrap();
+        waits
+    });
+    let ex = fake(&[&src]);
+    // One output, so its slot is the whole window: the pass ends 2 s before it (the reserve).
+    let began = std::time::Instant::now();
+    let timed = pass::PassEnv {
+        deadline: Some(tokio::time::Instant::now() + std::time::Duration::from_secs(10)),
+        // Longer than the window, so only the deadline ends a lock wait.
+        lock_timeout: std::time::Duration::from_secs(60),
+        ..env.env(&ex)
+    };
+    let outcomes = pass::verify_run(&timed, RunId(env.f.run)).await.unwrap();
+    let took = began.elapsed();
+    stop.send(()).unwrap();
+    let waits = watcher.await.unwrap();
+    sqlx::query("ROLLBACK").execute(&mut holder).await.unwrap();
+    // The lock never came, so the record could not commit: the pass leaves no outcome.
+    assert!(outcomes.is_empty(), "{outcomes:?}");
+    assert!(
+        waits.len() >= 2,
+        "the record of the cut-off output never waited on its lock: {waits:?}"
+    );
+    // The record's lock wait ends with the slot (10 s), not at its own `lock_timeout` or a later
+    // deadline. One second of slack covers a host that fires the timeout late.
+    assert!(
+        took < std::time::Duration::from_secs(11),
+        "the record of the cut-off output outlived its slot: {took:?} of 10s"
+    );
+    holder.close().await.unwrap();
+    close(&env).await;
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -563,8 +709,8 @@ async fn a_late_acknowledged_report_is_never_followed_by_unavailable(pool: PgPoo
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn many_refs_to_one_large_block_stay_bounded(pool: PgPool) {
-    let env = Env::new(pool).await;
+async fn many_refs_to_one_large_block_stay_bounded(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let env = patient(opts, conn).await;
     let big = format!("{THAI} {}", "ก".repeat(50_000));
     let src = env.src("big.txt", vec![text_block(1, &big)]).await;
     let cite = env.cite_quote(src.spans[0], THAI).await;
@@ -583,7 +729,8 @@ async fn many_refs_to_one_large_block_stay_bounded(pool: PgPool) {
         ..env.env(&ex)
     };
     let error = pass::verify_version(&tight, version).await.unwrap_err();
-    assert_eq!(error.code(), "verification_unavailable");
+    assert_eq!(error.code(), "verification_unavailable", "{error:?}");
+    close(&env).await;
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -611,8 +758,11 @@ async fn claim_text_is_charged_against_the_byte_bound(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn claim_text_over_the_bound_is_refused_before_any_claim_row_is_read(pool: PgPool) {
-    let env = Env::new(pool).await;
+async fn claim_text_over_the_bound_is_refused_before_any_claim_row_is_read(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let env = patient(opts, conn).await;
     let (src, cite) = env.cited(THAI).await;
     let text = THAI.repeat(20);
     let version = env
@@ -626,6 +776,10 @@ async fn claim_text_over_the_bound_is_refused_before_any_claim_row_is_read(pool:
     // Reading the claim rows needs `claim_refs` (their ref counts). Held exclusively, it stalls
     // any load that gets that far; the early text check refuses without touching it.
     let (mut holder, _pid) = lock_table(&env, "claim_refs").await;
+    // The probe has a connection of its own, so a busy pool cannot delay or fail it.
+    let mut observer = sqlx::PgConnection::connect_with(&env.pool.connect_options())
+        .await
+        .unwrap();
     let work = pass::verify_version(&tight, version);
     tokio::pin!(work);
     let outcome = {
@@ -633,15 +787,20 @@ async fn claim_text_over_the_bound_is_refused_before_any_claim_row_is_read(pool:
             biased;
             done = &mut work => done,
             () = async {
-                // A condition, not a clock: some other backend is queued on a lock.
+                // A condition, not a clock: a backend queued on `claim_refs` in this test's own
+                // database. `pg_locks` lists the whole cluster, where sibling tests queue on their
+                // own locks (#244); only this database's wait counts.
                 loop {
-                    let waiting: i64 = sqlx::query_scalar(
-                        "SELECT count(*) FROM pg_locks WHERE NOT granted AND pid <> pg_backend_pid()",
+                    let waiting: bool = sqlx::query_scalar(
+                        "SELECT EXISTS (SELECT 1 FROM pg_locks
+                          WHERE NOT granted AND locktype = 'relation'
+                            AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                            AND relation = 'claim_refs'::regclass)",
                     )
-                    .fetch_one(&env.pool)
+                    .fetch_one(&mut observer)
                     .await
                     .unwrap();
-                    if waiting > 0 {
+                    if waiting {
                         return;
                     }
                     tokio::task::yield_now().await;
@@ -649,6 +808,9 @@ async fn claim_text_over_the_bound_is_refused_before_any_claim_row_is_read(pool:
             } => panic!("the load queued on a lock: the claim text was not refused first"),
         }
     };
-    assert_eq!(outcome.unwrap_err().code(), "verification_unavailable");
+    let error = outcome.unwrap_err();
+    assert_eq!(error.code(), "verification_unavailable", "{error:?}");
     sqlx::query("ROLLBACK").execute(&mut holder).await.unwrap();
+    observer.close().await.unwrap();
+    close(&env).await;
 }
