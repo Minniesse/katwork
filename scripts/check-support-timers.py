@@ -59,6 +59,26 @@ CASES = [
     ('an allow entry without a reason is a problem', ('tokio::time::sleep(D).await;', ''), 'crates/x/tests/support/h.rs::probe\n', 1, 1),
     ('comments and blank lines in the allow-list are ignored', ('tokio::time::sleep(D).await;', ''),
      '# note\n\ncrates/x/tests/support/h.rs::probe\treviewed\n', 0, 0),
+    ('a module alias of tokio::time', ('clock::sleep(D).await;', 'use tokio::time as clock;\n'), '', 1, 0),
+    ('a module alias, timeout', ('clock::timeout(D, w).await;', 'use tokio::time as clock;\n'), '', 1, 0),
+    ('a self alias in a group', ('tt::sleep(D).await;', 'use tokio::time::{self as tt};\n'), '', 1, 0),
+    ('self and a function in one group', ('time::timeout(D, w).await; sleep(D);', 'use tokio::time::{self, sleep};\n'), '', 2, 0),
+    ('an alias of the tokio crate', ('tk::time::sleep(D).await;', 'use tokio as tk;\n'), '', 1, 0),
+    ('a leading :: path', ('::tokio::time::sleep(D).await;', ''), '', 1, 0),
+    ('a wall-clock wrapper named time::sleep is accepted', ('wall::time::sleep(D);', ''), '', 0, 0),
+    ('a time module that is not tokio is accepted', ('time::sleep(D);', 'use crate::wall::time;\n'), '', 0, 0),
+    ('a std time module is accepted', ('time::sleep(D);', 'use std::time;\n'), '', 0, 0),
+    ('an exception for a free fn does not allow a method of the same name', {'crates/x/tests/support/h.rs':
+        'fn run() { tokio::time::timeout(D, w); }\nimpl Fake { async fn run() { tokio::time::sleep(D).await; } }\n'},
+     'crates/x/tests/support/h.rs'+'::run\tthe runtime owner\n', 1, 0),
+    ('an exception names a method by its impl', {'crates/x/tests/support/h.rs':
+        'impl Fake { async fn run() { tokio::time::sleep(D).await; } }\n'}, 'crates/x/tests/support/h.rs'+'::Fake::run\treviewed\n', 0, 0),
+    ('an exception for the bare name does not match a method', {'crates/x/tests/support/h.rs':
+        'impl Fake { async fn run() { tokio::time::sleep(D).await; } }\n'}, 'crates/x/tests/support/h.rs'+'::run\treviewed\n', 1, 1),
+    ('an exception names a fn of a module by the module', {'crates/x/tests/support/h.rs':
+        'mod inner { fn run() { tokio::time::sleep(D); } }\n'}, 'crates/x/tests/support/h.rs'+'::inner::run\treviewed\n', 0, 0),
+    ('a trait impl is keyed by its type', {'crates/x/tests/support/h.rs':
+        'impl Probe for Fake { fn run() { tokio::time::sleep(D); } }\n'}, 'crates/x/tests/support/h.rs'+'::Fake::run\treviewed\n', 0, 0),
     ('a timer outside any fn is keyed with a dash', {'crates/x/tests/support/h.rs': 'static T: u8 = tokio::time::sleep(D);\n'}, 'crates/x/tests/support/h.rs::-\treviewed\n', 0, 0),
 ]
 
