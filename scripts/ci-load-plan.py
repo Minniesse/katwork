@@ -239,6 +239,7 @@ def self_test():
             'crates/b/src/main.rs': '#[test]\nfn t() {}\n',
             'crates/b/tests/solo/main.rs': '#[path = "../../../a/tests/shared.rs"]\nmod shared;\n',
             'crates/b/tests/solo/helper.rs': '',
+            'crates/b/tests/two.rs': '#[test]\nfn dup() {}\n',
             'crates/c/src/lib.rs': '',
             'tests_file.rs': (
                 '#[sqlx::test(migrations = "./migrations")]\nasync fn slow_one(pool: P) {}\n'
@@ -257,7 +258,8 @@ def self_test():
         meta = {'workspace_root': str(root), 'workspace_members': ['a 1', 'b 1', 'c 1'], 'packages': [
             pkg('a', [('a', 'lib', 'src/lib.rs'), ('one', 'test', 'tests/one.rs'),
                       ('two', 'test', 'tests/two.rs')]),
-            pkg('b', [('b', 'bin', 'src/main.rs'), ('solo', 'test', 'tests/solo/main.rs')]),
+            pkg('b', [('b', 'bin', 'src/main.rs'), ('solo', 'test', 'tests/solo/main.rs'),
+                      ('two', 'test', 'tests/two.rs')]),
             pkg('c', [('c', 'lib', 'src/lib.rs')])]}
 
         def want(paths, expected):
@@ -266,12 +268,12 @@ def self_test():
                 failed.append(f'{paths}: got {got}, wanted {expected}')
         want(['crates/a/tests/two.rs'], ['a --test two'])
         want(['crates/a/tests/one/sub.rs'], ['a --test one'])
-        want(['crates/a/tests/one.rs', 'crates/a/tests/two.rs'], ['a --test one --test two'])
-        want(['crates/a/tests/support/mod.rs'], ['a --test one --test two'])
+        want(['crates/a/tests/one.rs', 'crates/a/tests/two.rs'], ['a --test one', 'a --test two'])
+        want(['crates/a/tests/support/mod.rs'], ['a --test one', 'a --test two'])
         want(['crates/a/tests/support/locks.rs'], ['a --test one'])
         want(['crates/a/tests/support/cancel.rs'], [])
         # reached through a private `mod legacy;` and a re-export
-        want(['crates/a/tests/support/legacy.rs'], ['a --test one --test two'])
+        want(['crates/a/tests/support/legacy.rs'], ['a --test one', 'a --test two'])
         # reached from another crate through #[path]
         want(['crates/a/tests/shared.rs'], ['b --test solo'])
         # an empty list prints nothing, not a blank line
@@ -284,7 +286,8 @@ def self_test():
         want(['crates/b/tests/solo/helper.rs'], ['b --test solo'])
         want(['crates/c/src/lib.rs', 'README.md', 'scripts/x.sh', 'web/a.ts'], [])
         want(['crates/c/Cargo.toml'], ['c --lib'])
-        want(['Cargo.lock'], ['a --lib --test one --test two', 'b --bin b --test solo', 'c --lib'])
+        want(['Cargo.lock'], ['a --lib', 'a --test one', 'a --test two', 'b --bin b', 'b --test solo',
+                        'b --test two', 'c --lib'])
         want(['crates/gone/tests/x.rs'], [])
         allow = root / 'allow.txt'
         allow.write_text(
@@ -310,6 +313,20 @@ def self_test():
             got = skips(str(keyed), str(root), ['dup'], target_files(meta, str(root), package, args))
             if got != expected:
                 failed.append(f'skips for {package} {args}: got {got}, wanted {expected}')
+        # the package key alone: package b has a target `two` with the same `dup` test, and only
+        # package a's file carries the debt
+        got = skips(str(keyed), str(root), ['dup'], target_files(meta, str(root), 'b', ['--test', 'two']))
+        if got != []:
+            failed.append(f"skips for b --test two: got {got}, wanted []")
+        # each plan line is one target, so one skip list never spans two test binaries
+        plan = targets(['Cargo.lock'], meta, str(root))
+        for line in plan:
+            package, *args = line.split()
+            got = skips(str(keyed), str(root), ['dup'], target_files(meta, str(root), package, args))
+            if got != (['dup'] if line == 'a --test two' else []):
+                failed.append(f'plan line {line!r}: got skips {got}')
+        if any(line.count('--') > 1 for line in plan):
+            failed.append(f'a plan line names several targets: {plan}')
     if failed:
         print('ci-load-plan self-test FAILED:', file=sys.stderr)
         for f in failed:
