@@ -13,6 +13,7 @@ use typst::foundations::Datetime;
 use typst_layout::PagedDocument;
 use typst_pdf::{PdfOptions, PdfStandard, PdfStandards, Timestamp};
 
+use super::pdf_layer::StrayMarks;
 use super::{
     Block, DocError, DocLimits, Locator, MediaKind, PageInfo, Rendered,
     content::{
@@ -61,6 +62,10 @@ pub const MAX_FOOTNOTES: usize = 2_000;
 const CHARS_PER_PAGE: usize = 4_000;
 const ROWS_PER_PAGE: usize = 60;
 const FOOTNOTES_PER_PAGE: usize = 60;
+/// The most characters in one run of figures in a table cell. A run that long fills far more than
+/// a row can hold, and the PDF writer fails on one of tens of thousands (`1–` repeated): it is
+/// refused as `overflow` before the render, as a figure too wide for its cell is after it.
+const MAX_CELL_FIGURE_CHARS: usize = 4_000;
 
 /// A lower bound of the pages `content` lays out to, from its characters, table rows and
 /// footnotes (floor division, so it never passes the real count).
@@ -88,8 +93,11 @@ pub fn page_estimate(content: &DocContent) -> usize {
 }
 
 /// Refuses content the bundled fonts cannot show: the first character no font has a glyph for
-/// is the error, `unsupported_character U+XXXX`, never the text itself. Run by the tool after
-/// `check_doc`.
+/// is the error, `unsupported_character U+XXXX`, never the text itself. A Thai mark with no
+/// consonant under it (`stray_thai_mark U+XXXX`, by the rule `check_page` applies to the text
+/// layer) is refused too: it makes the page's text layer suspect, and a claim after it on a
+/// block Typst writes with `/ActualText` then cannot be read back, which failed as `Internal`.
+/// Run by the tool after `check_doc`.
 pub fn check_pdf_content(content: &DocContent) -> Result<(), String> {
     let texts = content.title.iter().map(String::as_str).chain(
         content.blocks.iter().flat_map(block_runs).flat_map(|run| {
@@ -108,6 +116,32 @@ pub fn check_pdf_content(content: &DocContent) -> Result<(), String> {
         {
             return Err(format!("unsupported_character U+{:04X}", c as u32));
         }
+    }
+    // The text layer's rule reads a line, so a mark is checked against the whole of its run (a
+    // paragraph, a list item or a cell), whose inlines the reader joins. A cited claim is
+    // followed by its footnote marker `[n]`, so a mark right after it stands on `]`.
+    let title = content.title.iter().map(|t| [t.as_str()]);
+    let runs = content.blocks.iter().flat_map(block_runs);
+    let check = |parts: &mut dyn Iterator<Item = (&str, bool)>| {
+        let mut marks = StrayMarks::default();
+        for (text, cited) in parts {
+            if let Some(c) = text.chars().find_map(|c| marks.push(c)) {
+                return Err(format!("stray_thai_mark U+{:04X}", c as u32));
+            }
+            if cited {
+                marks.push(']');
+            }
+        }
+        Ok(())
+    };
+    for t in title {
+        check(&mut t.into_iter().map(|t| (t, false)))?;
+    }
+    for run in runs {
+        check(&mut run.iter().map(|inline| match inline {
+            Inline::Text(text) => (text.as_str(), false),
+            Inline::Claim(c) => (c.claim.text.as_str(), !c.claim.cite.is_empty()),
+        }))?;
     }
     Ok(())
 }
@@ -129,12 +163,65 @@ fn soften(text: &str, fit: usize) -> String {
     soften_runs(text, fit, false)
 }
 
-/// Whether `run` is a figure: digits with the signs, separators and percent sign of a number.
+/// Whether `c` may be part of a figure: the characters `uncited_claims` reads as one, and the
+/// set the template reserves a column's width for (`figure_runs`). A numeral of any script
+/// (Thai digits, superscripts, fractions), the ASCII signs and separators, a combining mark, a
+/// private-use code point, the spaces that group digits, and any other non-ASCII punctuation or
+/// symbol: U+2212 and the other minus signs, curly quotes, the middle dot, Arabic separators and
+/// U+FFFD. Wider than the scanner's own rule on purpose (it takes dashes and arrows too): a
+/// column reserved for too much only costs width. A test holds it to the scanner.
+pub(crate) fn is_figure_char(c: char) -> bool {
+    use unicode_properties::{GeneralCategory as G, UnicodeGeneralCategory};
+    if c.is_ascii() {
+        return c.is_ascii_digit() || ",.+%$'`-".contains(c);
+    }
+    c.is_numeric()
+        || matches!(c, '\u{2007}'..='\u{200A}' | '\u{202F}')
+        || matches!(
+            c.general_category(),
+            G::NonspacingMark
+                | G::SpacingMark
+                | G::EnclosingMark
+                | G::PrivateUse
+                | G::ConnectorPunctuation
+                | G::DashPunctuation
+                | G::OpenPunctuation
+                | G::ClosePunctuation
+                | G::InitialPunctuation
+                | G::FinalPunctuation
+                | G::OtherPunctuation
+                | G::MathSymbol
+                | G::CurrencySymbol
+                | G::ModifierSymbol
+                | G::OtherSymbol
+        )
+}
+
+/// Whether `run` (grapheme clusters) is a figure: figure characters only, with a numeral.
 fn is_figure(run: &[&str]) -> bool {
-    run.iter().any(|c| c.chars().all(|c| c.is_ascii_digit()))
-        && run
-            .iter()
-            .all(|c| c.chars().all(|c| c.is_ascii_digit() || ",.-+%".contains(c)))
+    run.iter().any(|c| c.chars().any(|c| c.is_numeric()))
+        && run.iter().all(|c| c.chars().all(is_figure_char))
+}
+
+/// The figures of `text`, as the template draws them: each maximal run of figure characters
+/// that holds a numeral. The template gives a figure's column that width, so a figure is never
+/// split (the column is as wide as it) or drawn over the next cell.
+fn figure_runs(text: &str) -> Vec<String> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut runs = Vec::new();
+    let mut run: Vec<&str> = Vec::new();
+    let text = text.replace('\u{2060}', "");
+    for cluster in text.graphemes(true).chain(std::iter::once(" ")) {
+        if cluster.chars().all(is_figure_char) {
+            run.push(cluster);
+        } else {
+            if is_figure(&run) {
+                runs.push(run.concat());
+            }
+            run.clear();
+        }
+    }
+    runs
 }
 
 /// `soften`, but with `keep_figures` a figure is never given a break, however long: a table
@@ -144,13 +231,59 @@ fn soften_runs(text: &str, fit: usize, keep_figures: bool) -> String {
     use unicode_segmentation::UnicodeSegmentation;
     let mut out = String::with_capacity(text.len());
     let mut run: Vec<&str> = Vec::new();
+    // A zero-width character inside a figure is a place Typst may break it, and the scanner reads
+    // the figure through it (`1<ZWSP>234`): in a cell it is dropped, which `match_key` ignores.
+    let joined;
+    let text = if keep_figures {
+        let chars: Vec<char> = text.chars().collect();
+        let figure = |at: Option<&char>| at.copied().is_some_and(is_figure_char);
+        joined = chars
+            .iter()
+            .enumerate()
+            .filter(|&(i, c)| {
+                !(matches!(c, '\u{200B}'..='\u{200D}')
+                    && i > 0
+                    && figure(chars.get(i - 1))
+                    && figure(chars.get(i + 1)))
+            })
+            .map(|(_, c)| *c)
+            .collect::<String>();
+        joined.as_str()
+    } else {
+        text
+    };
     let flush = |run: &mut Vec<&str>, out: &mut String| {
-        let join = if run.len() > fit && !(keep_figures && is_figure(run)) {
-            "\u{200B}"
+        if run.len() > fit && keep_figures && is_figure(run) {
+            // A figure stays whole, but a long run of figures the scanner reads as separate ones
+            // (`12.5%–15.0%–17.5%`) may break where one ends and the next starts, never inside one
+            // (`1920×1080`, `12.5±0.3`). Typst may also break after a dash, so a word joiner
+            // (U+2060, which `match_key` drops) ties a leading sign to its digits: `–2,000` is
+            // never left as `–` at the end of one line and `2,000` on the next.
+            let breaks = super::content::figure_breaks(&run.concat());
+            let mut at = 0u32;
+            let mut next = breaks.iter().peekable();
+            // Only a piece after a break needs it: the first has nothing before it to be pulled onto.
+            let mut before_digits = false;
+            for (i, cluster) in run.iter().enumerate() {
+                // A break inside a cluster goes before the cluster, not inside it.
+                let mut split = false;
+                while next.next_if(|&&start| start <= at).is_some() {
+                    split = true;
+                }
+                if split {
+                    out.push('\u{200B}');
+                    before_digits = true;
+                } else if before_digits && i > 0 {
+                    out.push('\u{2060}');
+                }
+                out.push_str(cluster);
+                before_digits &= !cluster.chars().any(|c| c.is_numeric());
+                at += cluster.chars().count() as u32;
+            }
         } else {
-            ""
-        };
-        out.push_str(&run.join(join));
+            let join = if run.len() > fit { "\u{200B}" } else { "" };
+            out.push_str(&run.join(join));
+        }
         run.clear();
     };
     for cluster in text.graphemes(true) {
@@ -169,16 +302,19 @@ fn soften_runs(text: &str, fit: usize, keep_figures: bool) -> String {
 /// control character, and every character the fonts lack, replaced by `?` (not U+FFFD: more
 /// than 1% of it on a page makes its text layer suspect).
 fn display_text(display: &str) -> String {
-    clean_text(display)
-        .chars()
-        .map(|c| {
-            if is_bidi_control(c) || !typst_world::covers(c) {
-                '?'
-            } else {
-                c
-            }
-        })
-        .collect()
+    // A mark with no consonant under it makes the page's text layer suspect, and a file name is
+    // not the Kat's to change: the footnote shows `?` for it, as for a character no font has.
+    let mut marks = StrayMarks::default();
+    let mut out = String::with_capacity(display.len());
+    for c in clean_text(display).chars() {
+        let c = if is_bidi_control(c) || !typst_world::covers(c) {
+            '?'
+        } else {
+            c
+        };
+        out.push(if marks.push(c).is_some() { '?' } else { c });
+    }
+    out
 }
 
 /// Clears Typst's process-wide memoization cache after every render, failed ones included, so a
@@ -234,6 +370,23 @@ fn inlines_value(inlines: &[Inline], fit: usize, keep_figures: bool) -> Value {
             Inline::Claim(c) => {
                 json!({"claim": {"text": soften_runs(&c.claim.text, fit, keep_figures), "cite": c.claim.cite}})
             }
+        })
+        .collect()
+}
+
+/// The figures of a table cell as the template draws them (after `soften_runs`), each with
+/// whether it is cited: a cited one is followed by a footnote mark.
+fn cell_figures(inlines: &[Inline], fit: usize) -> Value {
+    inlines
+        .iter()
+        .flat_map(|inline| {
+            let (text, cited) = match inline {
+                Inline::Text(text) => (text, false),
+                Inline::Claim(c) => (&c.claim.text, !c.claim.cite.is_empty()),
+            };
+            figure_runs(&soften_runs(text, fit, true))
+                .into_iter()
+                .map(move |run| json!([run, cited]))
         })
         .collect()
 }
@@ -299,24 +452,32 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
                 for first in (0..width).step_by(per_group) {
                     let last = (first + per_group).min(width);
                     let mut shown = Vec::with_capacity(grid.len());
+                    let mut figures = Vec::with_capacity(grid.len());
                     for (r, row) in grid.iter().enumerate() {
                         let mut cells = Vec::with_capacity(last - first);
+                        let mut cell_figs = Vec::with_capacity(last - first);
                         for c in first..last {
                             match row.get(c).zip(starts[r].get(c)) {
                                 Some((cell, &at)) => {
                                     cells.push(inlines_value(cell, fit, true));
+                                    cell_figs.push(cell_figures(cell, fit));
                                     order.extend(at..at + claims_in(cell));
                                 }
-                                None => cells.push(json!([])),
+                                None => {
+                                    cells.push(json!([]));
+                                    cell_figs.push(json!([]));
+                                }
                             }
                         }
                         shown.push(Value::Array(cells));
+                        figures.push(Value::Array(cell_figs));
                     }
                     blocks.push(json!({
                         "type": "table",
                         "size": size,
                         "head": !header.is_empty(),
                         "rows": shown,
+                        "figures": figures,
                     }));
                 }
                 continue;
@@ -357,6 +518,31 @@ fn data(content: &DocContent, sources: &[CitationRow]) -> Result<(Vec<u8>, Vec<u
 #[doc(hidden)]
 pub fn report_data(content: &DocContent, sources: &[CitationRow]) -> Result<Vec<u8>, DocError> {
     data(content, sources).map(|(bytes, _)| bytes)
+}
+
+/// Refuses a table cell that holds a run of figures longer than `MAX_CELL_FIGURE_CHARS`.
+fn check_cell_figures(content: &DocContent) -> Result<(), DocError> {
+    for block in &content.blocks {
+        let ContentBlock::Table { header, rows } = block else {
+            continue;
+        };
+        for cell in std::iter::once(header).chain(rows).flatten() {
+            let text: String = cell
+                .iter()
+                .map(|inline| match inline {
+                    Inline::Text(text) => text.as_str(),
+                    Inline::Claim(c) => c.claim.text.as_str(),
+                })
+                .collect();
+            if figure_runs(&text)
+                .iter()
+                .any(|run| run.chars().count() > MAX_CELL_FIGURE_CHARS)
+            {
+                return Err(DocError::TooComplex("overflow"));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// What follows the compile. The refusal comes first: a report over the limit is
@@ -415,6 +601,7 @@ pub fn render_pdf_report(
     if page_estimate(content) > limits.max_output_pages as usize * 3 / 2 {
         return Err(DocError::TooComplex("pages"));
     }
+    check_cell_figures(content)?;
     let (data, order) = data(content, sources)?;
     let world = ReportWorld::new(data);
     let _evict = EvictOnDrop;

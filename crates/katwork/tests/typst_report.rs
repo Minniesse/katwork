@@ -862,6 +862,12 @@ fn figure_beside_words(width: usize, cited: bool, figure: &str, neighbour: &str)
         }
     };
     let extracted = pdf_text(&rendered.bytes);
+    // Drawn, the figure is whole on one line: never split a character per line.
+    assert!(
+        lines_of(&extracted).iter().any(|l| l.contains(figure)),
+        "{figure} is broken across lines: {:?}",
+        lines_of(&extracted)
+    );
     let boxes: Vec<_> = extracted.blocks.iter().flat_map(|b| &b.lines).collect();
     for (i, a) in boxes.iter().enumerate() {
         for b in &boxes[i + 1..] {
@@ -911,6 +917,56 @@ fn a_plain_figure_that_overlaps_a_little_is_never_drawn_over_the_next_cell() {
 fn a_cited_figure_that_overlaps_a_little_is_never_drawn_over_the_next_cell() {
     let figure = "-1012,456.890";
     figure_beside_words(9, true, figure, "alpha bravo charlie delta echo foxtrot");
+}
+
+#[test]
+fn a_figure_with_a_minus_sign_or_thai_digits_in_a_narrow_column_is_whole_and_clear_or_refused() {
+    // The template's figure set must hold every character `uncited_claims` reads as part of a
+    // figure: U+2212 (a minus) and the Thai digits were outside it, so the column was not
+    // widened and the figure was drawn over the next cell or one character per line.
+    let words = "alpha bravo charlie delta echo foxtrot golf hotel india juliet";
+    let thai = |s: &str| -> String {
+        s.chars()
+            .map(|c| match c {
+                '0'..='9' => char::from_u32(0x0E50 + u32::from(c) - 48).unwrap(),
+                c => c,
+            })
+            .collect()
+    };
+    let long = "-1012,456.890,2345,678";
+    let figures = [
+        "\u{2212}101".to_owned(),
+        thai("-1012,456.84"),
+        long.replacen('-', "\u{2212}", 1),
+        thai(long),
+    ];
+    for width in [8, 9, 10] {
+        for cited in [false, true] {
+            for figure in &figures {
+                figure_beside_words(width, cited, figure, words);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_zero_width_character_inside_a_table_figure_is_dropped() {
+    // Typst may break a line at U+200B, and the scanner reads `12<U+200B>345` as one figure: in a
+    // cell it is dropped, so the figure cannot be split there. `match_key` ignores it, so the
+    // claim still reads back whole. Outside a table it stays.
+    for zw in ["\u{200B}", "\u{200C}", "\u{200D}"] {
+        let c = content(json!([
+            para(vec![json!(format!("12{zw}345"))]),
+            {"type": "table", "header": [], "rows": [[[format!("12{zw}345")], ["x"]]]},
+        ]));
+        let data: Value = serde_json::from_slice(&report_data(&c, &[]).unwrap()).unwrap();
+        assert_eq!(data["blocks"][0]["text"][0], format!("12{zw}345"));
+        assert_eq!(data["blocks"][1]["rows"][0][0][0], "12345", "{zw:?}");
+        assert_eq!(
+            data["blocks"][1]["figures"][0][0],
+            json!([["12345", false]])
+        );
+    }
 }
 
 #[test]
@@ -1419,4 +1475,497 @@ async fn write_pdf_report_refuses_characters_without_a_glyph(pool: PgPool) {
     assert!(shown.contains("unsupported_character U+0664"), "{shown}");
     assert!(!shown.contains('٤'));
     assert_eq!(env.output_versions().await, 0);
+}
+
+// ---- The claim cap, for the PDF writer ----
+
+/// `figures` uncited figures, 34 to a paragraph.
+fn flood_blocks(figures: usize) -> Vec<Value> {
+    (0..figures)
+        .step_by(34)
+        .map(|at| para(vec![json!("1 ".repeat(34.min(figures - at)))]))
+        .collect()
+}
+
+const LOW_CAP: usize = 100;
+
+fn low_cap_limits() -> DocLimits {
+    DocLimits {
+        max_claims: LOW_CAP,
+        ..patient_limits()
+    }
+}
+
+#[sqlx::test]
+async fn a_pdf_over_the_claim_cap_is_refused(pool: PgPool) {
+    let env = Env::with_limits(pool, low_cap_limits()).await;
+    // The cap itself is allowed; one more figure is not.
+    let ok = call(
+        &pdf_tool(&env),
+        &patient_ctx(&env),
+        doc_args("at-cap", flood_blocks(LOW_CAP)),
+    )
+    .await;
+    assert!(ok.is_ok(), "{ok:?}");
+    assert_eq!(env.claims().await, LOW_CAP as i64);
+    let over = call(
+        &pdf_tool(&env),
+        &patient_ctx(&env),
+        doc_args("over", flood_blocks(LOW_CAP + 1)),
+    )
+    .await;
+    assert_eq!(code(over), "invalid_args");
+    assert_eq!(env.output_versions().await, 1);
+}
+
+// The refusal comes before the render: a renderer that fails (here with `Internal`) proves the
+// refusal did not wait for it.
+#[sqlx::test]
+async fn the_pdf_claim_cap_refuses_before_the_render(pool: PgPool) {
+    let env = Env::with_limits(pool, low_cap_limits()).await;
+    let tool = WritePdfReport::with_renderer(
+        env.deps(),
+        std::sync::Arc::new(|_, _, _| Err(katwork::docs::DocError::Internal)),
+    );
+    let over = call(
+        &tool,
+        &patient_ctx(&env),
+        doc_args("over", flood_blocks(LOW_CAP + 1)),
+    )
+    .await;
+    assert_eq!(code(over), "invalid_args");
+    assert_eq!(env.output_versions().await, 0);
+}
+
+// A tone mark after SARA AM with no consonant before them has no base: the page's text layer is
+// then `Suspect("marks")`, and a block Typst writes with `/ActualText` is no longer readable, so
+// the claim after it could not be found and the write failed as `Internal`. It is refused by name.
+#[sqlx::test]
+async fn a_thai_mark_with_no_base_consonant_is_refused_by_name(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (_, source) = env.cited("12.5").await;
+    for text in [
+        "\u{0E33}\u{0E48}",
+        " \u{0E33}\u{0E48} ",
+        "a\u{0E49}",
+        "\u{0E48}",
+    ] {
+        let args = doc_args(
+            "a",
+            vec![para(vec![json!(text), claim("12.5", "number", &[source])])],
+        );
+        let error = call(&pdf_tool(&env), &env.ctx(), args).await.unwrap_err();
+        assert_eq!(error.code(), "invalid_args", "{text:?}");
+        let shown = format!("{error:?} {error}");
+        assert!(shown.contains("stray_thai_mark U+0E"), "{text:?}: {shown}");
+        assert!(
+            !shown.contains("12.5") && !shown.contains(text.trim()),
+            "{shown}"
+        );
+    }
+    assert_eq!(env.output_versions().await, 0);
+}
+
+#[sqlx::test]
+async fn a_thai_tone_mark_after_sara_am_on_a_consonant_still_renders(pool: PgPool) {
+    let env = Env::with_limits(pool, patient_limits()).await;
+    let (_, source) = env.cited("12.5").await;
+    // Consonant, SARA AM, tone mark; consonant, tone mark, SARA AM; and a tone mark on a base
+    // in the previous inline.
+    let args = doc_args(
+        "a",
+        vec![
+            para(vec![json!("ก\u{0E33}\u{0E48} ก\u{0E48}\u{0E33} น้ำ")]),
+            para(vec![
+                json!("ก"),
+                json!("\u{0E48}"),
+                claim("12.5", "number", &[source]),
+            ]),
+        ],
+    );
+    let ok = call(&pdf_tool(&env), &patient_ctx(&env), args).await;
+    assert!(ok.is_ok(), "{ok:?}");
+    assert_eq!(env.output_versions().await, 1);
+}
+
+// ---- Stray Thai marks, refused by name wherever they stand ----
+
+fn stray(blocks: Value, title: Option<&str>) -> Result<(), String> {
+    let c = match title {
+        Some(t) => titled(t, blocks),
+        None => content(blocks),
+    };
+    check_pdf_content(&c)
+}
+
+#[test]
+fn a_stray_thai_mark_is_refused_in_the_title_and_in_every_kind_of_block() {
+    let bad = "\u{0E33}\u{0E48}";
+    let want = Err("stray_thai_mark U+0E48".to_owned());
+    // No claim anywhere: a report with no claims is refused too.
+    assert_eq!(stray(json!([]), Some(bad)), want, "title");
+    assert_eq!(
+        stray(
+            json!([{"type": "heading", "level": 1, "text": [bad]}]),
+            None
+        ),
+        want,
+        "heading"
+    );
+    assert_eq!(
+        stray(
+            json!([{"type": "list", "ordered": false, "items": [[bad]]}]),
+            None
+        ),
+        want,
+        "list"
+    );
+    assert_eq!(
+        stray(
+            json!([{"type": "table", "header": [], "rows": [[[bad], ["x"]]]}]),
+            None
+        ),
+        want,
+        "table cell"
+    );
+    assert_eq!(
+        stray(json!([para(vec![json!(bad)])]), None),
+        want,
+        "paragraph"
+    );
+    // The same text with a base consonant is fine.
+    assert_eq!(
+        stray(
+            json!([para(vec![json!("ก\u{0E33}\u{0E48}")])]),
+            Some("ก\u{0E48}")
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_thai_mark_right_after_a_cited_claim_is_refused_but_after_an_uncited_one_on_a_consonant_is_not()
+{
+    // The drawn footnote marker `[1]` sits between the claim's last consonant and the mark.
+    let id = CitationId::new();
+    let after_cited = content(json!([para(vec![
+        claim("ราคา 12.5 ก", "fact", &[id]),
+        json!("\u{0E48}ต่อ")
+    ])]));
+    assert_eq!(
+        check_pdf_content(&after_cited),
+        Err("stray_thai_mark U+0E48".to_owned())
+    );
+    // With no citation nothing is drawn between them.
+    let uncited = content(json!([para(vec![
+        claim("ราคา 12.5 ก", "fact", &[]),
+        json!("\u{0E48}ต่อ")
+    ])]));
+    assert_eq!(check_pdf_content(&uncited), Ok(()));
+}
+
+/// Every page of `bytes` reads back (`TextLayer::Ok`).
+fn all_pages_ok(bytes: &[u8]) -> bool {
+    pdf_text(bytes)
+        .pages
+        .iter()
+        .all(|p| p.text_layer == TextLayer::Ok)
+}
+
+#[test]
+fn a_stray_mark_in_a_footnote_text_is_replaced_and_the_page_still_reads_back() {
+    // A file name the Kat cannot change: the footnote shows `?` for a mark with no consonant, so
+    // the text layer stays `Ok` and every claim on the page is placed.
+    for (display, drawn) in [
+        ("\u{0E48}x", "?x"),
+        ("a\u{0E33}\u{0E48}", "a\u{0E33}?"),
+        ("ก\u{0E48} \u{0E49}", "ก\u{0E48} ?"),
+    ] {
+        let id = CitationId::new();
+        let c = content(json!([para(vec![
+            json!("ราคา "),
+            claim("12.5", "number", &[id])
+        ])]));
+        let rendered = render_pdf_report(&c, &[row(id, display)], &DocLimits::default());
+        assert!(rendered.is_ok(), "{display:?}: {:?}", rendered.err());
+        let bytes = rendered.unwrap().bytes;
+        assert!(
+            all_pages_ok(&bytes),
+            "{display:?}: {:?}",
+            pdf_text(&bytes).pages
+        );
+        // The footnote draws `?` where the mark was.
+        let lines = lines_of(&pdf_text(&bytes));
+        assert!(
+            lines.iter().any(|l| key(l).contains(&key(drawn))),
+            "{display:?}: no {drawn:?} in {lines:?}"
+        );
+    }
+}
+
+#[test]
+fn a_stray_mark_in_a_footnote_does_not_unplace_a_thai_claim_with_marks_on_the_page() {
+    // Footnote 1 holds a stray mark; claim 2 is Thai text with marks. A suspect page drops the
+    // Thai block (its text is written with /ActualText), and the claim was not found: `Internal`.
+    let (a, b) = (CitationId::new(), CitationId::new());
+    let c = content(json!([para(vec![
+        claim("12.5", "number", &[a]),
+        json!(" "),
+        claim("ค่าน้ำ ๓๔ บาท", "fact", &[b]),
+    ])]));
+    let rows = [row(a, "\u{0E48}x"), row(b, "plain")];
+    let rendered = render_pdf_report(&c, &rows, &DocLimits::default());
+    assert!(rendered.is_ok(), "{:?}", rendered.err());
+    let rendered = rendered.unwrap();
+    assert!(all_pages_ok(&rendered.bytes));
+    let lines = lines_of(&pdf_text(&rendered.bytes));
+    assert!(
+        lines.iter().any(|l| key(l).contains("?x")),
+        "no ?x in {lines:?}"
+    );
+    let placed: Vec<(&str, &str)> = rendered
+        .claims
+        .iter()
+        .map(|c| (c.text.as_str(), c.location.as_str()))
+        .collect();
+    assert_eq!(placed, [("12.5", "page:1"), ("ค่าน้ำ ๓๔ บาท", "page:1")]);
+}
+
+/// `shape` in the first cell of a `width`-column row, the others words: the report is refused as
+/// too complex or drawn with every one of `figures` whole on one line, and a cited claim of it is
+/// placed on its page.
+fn shape_in_a_cell(width: usize, cited: bool, shape: &str, figures: &[&str]) {
+    if let Some(problem) = shape_problem(width, cited, shape, figures) {
+        panic!("{problem}");
+    }
+}
+
+/// What `shape_in_a_cell` asserts, as a message instead of a panic.
+fn shape_problem(width: usize, cited: bool, shape: &str, figures: &[&str]) -> Option<String> {
+    let id = CitationId::new();
+    let first = if cited {
+        json!([claim(shape, "number", &[id])])
+    } else {
+        json!([shape])
+    };
+    let cells: Vec<Value> = (0..width)
+        .map(|i| {
+            if i == 0 {
+                first.clone()
+            } else {
+                json!(["alpha bravo charlie"])
+            }
+        })
+        .collect();
+    let c = content(json!([{"type": "table", "header": [], "rows": [cells]}]));
+    let rendered = match render_pdf_report(&c, &[row(id, "s")], &DocLimits::default()) {
+        Ok(rendered) => rendered,
+        Err(DocError::TooComplex("overflow")) => return None,
+        Err(e) => return Some(format!("{shape} at {width} columns: {e:?}")),
+    };
+    // A word joiner is invisible and `match_key` drops it, as the zero-width space.
+    let lines: Vec<String> = lines_of(&pdf_text(&rendered.bytes))
+        .iter()
+        .map(|l| l.replace('\u{2060}', ""))
+        .collect();
+    for figure in figures {
+        if !lines.iter().any(|l| l.contains(figure)) {
+            return Some(format!(
+                "{shape} at {width} columns, cited {cited}: {figure} is broken across lines: {lines:?}"
+            ));
+        }
+    }
+    if !all_pages_ok(&rendered.bytes) {
+        return Some(format!("{shape} at {width} columns: a page is not Ok"));
+    }
+    if cited && rendered.claims[0].location != "page:1" {
+        return Some(format!("{shape}: claim not on page 1"));
+    }
+    None
+}
+
+#[test]
+fn a_figure_the_scanner_reads_as_one_is_never_broken_at_a_symbol_inside_it() {
+    // One figure each to the scanner: a break inside it is a figure split across lines.
+    let shapes: [(&str, &[&str]); 9] = [
+        ("1920\u{00D7}1080", &["1920\u{00D7}1080"]),
+        ("12.5\u{00B1}0.3", &["12.5\u{00B1}0.3"]),
+        ("1,234.5\u{00B1}12.25", &["1,234.5\u{00B1}12.25"]),
+        (
+            "25\u{00B0}30\u{2032}15\u{2033}",
+            &["25\u{00B0}30\u{2032}15\u{2033}"],
+        ),
+        ("1,000\u{2026}2,000\u{2026}3,000", &["1,000\u{2026}2,000"]),
+        (
+            "3840\u{00D7}2160\u{00D7}60",
+            &["3840\u{00D7}2160\u{00D7}60"],
+        ),
+        ("2019-05-12\u{00B1}2", &["2019-05-12"]),
+        ("\u{00B1}5,000,000", &["\u{00B1}5,000,000"]),
+        ("\u{2013}5,000,000", &["\u{2013}5,000,000"]),
+    ];
+    for (shape, figures) in shapes {
+        for width in [4usize, 6, 8, 10] {
+            for cited in [false, true] {
+                shape_in_a_cell(width, cited, shape, figures);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_long_run_of_separate_figures_breaks_between_them_and_is_accepted() {
+    // The scanner reads each of these as separate figures: the row breaks between them instead of
+    // being refused, and each stays whole.
+    for joiner in ["\u{2013}", "\u{2192}", "-", "\u{2014}"] {
+        for width in [6usize, 8, 10] {
+            let figures: Vec<String> = (0..8).map(|i| format!("{}.5%", 10 + i)).collect();
+            let run = figures.join(joiner);
+            let refs: Vec<&str> = figures.iter().map(String::as_str).collect();
+            // The first cell is a cited claim, the others plain text.
+            let id = CitationId::new();
+            let cells: Vec<Value> = (0..width)
+                .map(|i| {
+                    if i == 0 {
+                        json!([claim(&run, "number", &[id])])
+                    } else {
+                        json!([run.clone()])
+                    }
+                })
+                .collect();
+            let c = content(json!([{"type": "table", "header": [], "rows": [cells]}]));
+            let rendered = render_pdf_report(&c, &[row(id, "s")], &DocLimits::default());
+            assert!(
+                rendered.is_ok(),
+                "{joiner:?} at {width}: {:?}",
+                rendered.err()
+            );
+            let rendered = rendered.unwrap();
+            assert_eq!(
+                rendered.claims[0].location, "page:1",
+                "{joiner:?} at {width}"
+            );
+            let lines = lines_of(&pdf_text(&rendered.bytes));
+            for figure in &refs {
+                assert!(
+                    lines.iter().any(|l| l.contains(figure)),
+                    "{joiner:?} at {width}: {figure} not whole: {lines:?}"
+                );
+            }
+            // And it did break: no line holds the whole run.
+            assert!(
+                !lines.iter().any(|l| l.contains(&run)),
+                "{joiner:?} at {width}"
+            );
+        }
+    }
+    // 2019-2023 and a dash used as a minus stay readable as figures.
+    for (shape, figures) in [
+        ("2019\u{2013}2023", vec!["2019", "2023"]),
+        ("\u{2013}5\u{2013}6", vec!["5", "6"]),
+    ] {
+        for width in [6usize, 8, 10] {
+            shape_in_a_cell(width, true, shape, &figures);
+        }
+    }
+}
+
+#[test]
+fn a_sign_or_symbol_that_starts_a_figure_stays_on_its_line_with_its_digits() {
+    // The break between two figures goes where the figures part, never between a leading sign,
+    // dash or currency symbol and its digits: a minus left at the end of the line above reads as
+    // a positive number.
+    let shapes: [(&str, &[&str]); 9] = [
+        (
+            "1,000\u{2192}\u{2013}2,000\u{2192}\u{2013}3,000",
+            &["\u{2013}2,000", "\u{2013}3,000"],
+        ),
+        (
+            "5\u{2013}\u{2013}6\u{2013}\u{2013}7\u{2013}\u{2013}8",
+            &["\u{2013}6", "\u{2013}7", "\u{2013}8"],
+        ),
+        (
+            "10.5%\u{2192}\u{2013}12.5%\u{2192}\u{2013}14.5%\u{2192}\u{2013}16.5%",
+            &["\u{2013}12.5%", "\u{2013}14.5%", "\u{2013}16.5%"],
+        ),
+        (
+            "\u{20AC}1,000\u{2013}\u{20AC}2,000\u{2013}\u{20AC}3,000",
+            &["\u{20AC}2,000", "\u{20AC}3,000"],
+        ),
+        (
+            "12.5%\u{2013}+15.0%\u{2013}+17.5%\u{2013}+19.5%",
+            &["+15.0%", "+17.5%", "+19.5%"],
+        ),
+        (
+            "1,000\u{2192}\u{00B1}5\u{2192}\u{00B1}6\u{2192}\u{00B1}7",
+            &["\u{00B1}5", "\u{00B1}6", "\u{00B1}7"],
+        ),
+        (
+            "\u{2013}6\u{2192}\u{2013}7\u{2192}\u{2013}8\u{2192}\u{2013}9\u{2192}\u{2013}10",
+            &["\u{2013}7", "\u{2013}8", "\u{2013}9"],
+        ),
+        // A symbol written after a figure stays with it, not with the next figure.
+        (
+            "100\u{20AC}\u{2013}200\u{20AC}\u{2013}300\u{20AC}",
+            &["100\u{20AC}", "\u{2013}200\u{20AC}", "\u{2013}300\u{20AC}"],
+        ),
+        (
+            "5\u{00A2}\u{2013}10\u{00A2}\u{2013}15\u{00A2}",
+            &["5\u{00A2}", "\u{2013}10\u{00A2}", "\u{2013}15\u{00A2}"],
+        ),
+    ];
+    let mut problems = Vec::new();
+    for (shape, figures) in shapes {
+        for width in [6usize, 8, 10] {
+            for cited in [false, true] {
+                problems.extend(shape_problem(width, cited, shape, figures));
+            }
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "{} of 54 renders: {:#?}",
+        problems.len(),
+        problems
+    );
+}
+
+#[test]
+fn figures_the_scanner_reads_as_overlapping_runs_are_never_cut_in_every_cell_of_a_row() {
+    // `1\u{2013}2\u{2013}\u{2026}\u{2013}12` is one figure to the scanner and so is
+    // `9\u{2013}10\u{2013}11\u{2013}12` inside it: a break between the figures it finds would
+    // fall inside a figure. With the run in every cell the row is refused, not cut.
+    let run = (1..=12)
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join("\u{2013}");
+    for width in [6usize, 8, 10] {
+        let cells: Vec<Value> = (0..width).map(|_| json!([run.clone()])).collect();
+        let c = content(json!([{"type": "table", "header": [], "rows": [cells]}]));
+        match render_pdf_report(&c, &[], &DocLimits::default()) {
+            Err(e) => assert_eq!(e, DocError::TooComplex("overflow"), "{width}"),
+            Ok(rendered) => {
+                let lines = lines_of(&pdf_text(&rendered.bytes));
+                assert!(
+                    lines.iter().any(|l| l.contains(&run)),
+                    "{width} columns: {run} is cut across lines: {lines:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_very_long_chain_of_figures_in_one_cell_is_refused_by_name_before_the_render() {
+    // `1\u{2013}` repeated is one figure to the scanner and cannot fit a cell: refused as
+    // `overflow` at every length, never `Internal` (and never a panic in the PDF writer).
+    for n in [12_000usize, 20_000] {
+        let run = "1\u{2013}".repeat(n);
+        let c = content(json!([{"type": "table", "header": [], "rows": [[[run], ["a"]]]}]));
+        assert_eq!(
+            render_pdf_report(&c, &[], &DocLimits::default()).err(),
+            Some(DocError::TooComplex("overflow")),
+            "{n}"
+        );
+    }
 }

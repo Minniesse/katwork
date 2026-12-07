@@ -1105,3 +1105,37 @@ fn bounded_scan_polls_the_deadline_between_blocks() {
     ));
     assert_eq!(FIGURE_RUNS.get(), 4);
 }
+
+/// The PDF template reserves a figure's width from `is_figure_char`. Every code point the scanner
+/// reads as part of a figure, written before, between or after digits, must be in that set;
+/// otherwise a figure with it is softened at every character or drawn over the next cell.
+#[test]
+fn the_pdf_figure_set_holds_every_character_the_scanner_reads_as_part_of_a_figure() {
+    use crate::docs::typst_report::is_figure_char;
+    let mut missing = Vec::new();
+    // Only a code point the fonts cover can reach the template (`check_pdf_content` refuses the
+    // rest), nor the soft hyphen, nor a zero-width character (a table cell drops it inside a
+    // figure: `a_zero_width_character_inside_a_table_figure_is_dropped`). Letters are left out:
+    // a code such as `1920x1080` is a figure to the scanner, but a word with a digit in it must
+    // stay breakable in a narrow cell.
+    for c in ('\0'..=char::MAX).filter(|&c| {
+        !c.is_control()
+            && !c.is_alphabetic()
+            && !matches!(c, '\u{00AD}' | '\u{200B}'..='\u{200D}')
+            && crate::docs::typst_world::covers(c)
+    }) {
+        let inside = |run: &str, at: u32| {
+            spans(run, |_, _| true)
+                .unwrap()
+                .iter()
+                .any(|&(start, end, _)| start <= at && at < end)
+        };
+        let figure = inside(&format!("1{c}2"), 1)
+            || inside(&format!("{c}1"), 0)
+            || inside(&format!("1{c}"), 1);
+        if figure && !is_figure_char(c) {
+            missing.push(format!("U+{:04X}", c as u32));
+        }
+    }
+    assert!(missing.is_empty(), "{missing:?}");
+}

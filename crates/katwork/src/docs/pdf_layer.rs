@@ -31,18 +31,40 @@ fn is_private(c: char) -> bool {
     matches!(c, '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{FFFFD}' | '\u{100000}'..='\u{10FFFD}')
 }
 
-/// A Thai mark whose base, skipping other marks and SARA AM, is not a Thai consonant, or that
-/// starts its line.
+/// Reads text one character at a time and says which Thai marks have no base: it remembers
+/// whether the last base character (one that is neither a mark nor SARA AM) is a Thai consonant,
+/// so a text of any length costs one step a character.
+#[derive(Default)]
+pub(crate) struct StrayMarks {
+    consonant_base: bool,
+}
+
+impl StrayMarks {
+    /// The next character of the text: `Some(c)` when `c` is a mark with no consonant base, or
+    /// one that starts the line.
+    pub(crate) fn push(&mut self, c: char) -> Option<char> {
+        if is_thai_mark(c) {
+            return (!self.consonant_base).then_some(c);
+        }
+        if c != '\u{0E33}' {
+            self.consonant_base = is_thai_consonant(c);
+        }
+        None
+    }
+}
+
+/// The first Thai mark of `text` with no consonant base, in one pass.
+pub(crate) fn first_stray_mark_in(text: impl IntoIterator<Item = char>) -> Option<char> {
+    let mut marks = StrayMarks::default();
+    text.into_iter().find_map(|c| marks.push(c))
+}
+
+pub(crate) fn first_stray_mark(line: &str) -> Option<char> {
+    first_stray_mark_in(line.chars())
+}
+
 fn stray_mark(line: &str) -> bool {
-    let chars: Vec<char> = line.chars().collect();
-    chars.iter().enumerate().any(|(at, c)| {
-        is_thai_mark(*c)
-            && !chars[..at]
-                .iter()
-                .rev()
-                .find(|before| !is_thai_mark(**before) && **before != '\u{0E33}')
-                .is_some_and(|base| is_thai_consonant(*base))
-    })
+    first_stray_mark(line).is_some()
 }
 
 /// `Absent` when nothing visible is on the page but an image is; else `Suspect("fffd")` when
@@ -109,6 +131,30 @@ mod tests {
             check_page(&page(&["a\u{E49}"])),
             TextLayer::Suspect("marks")
         );
+    }
+
+    #[test]
+    fn the_stray_mark_check_is_one_pass_over_the_text() {
+        // `check_doc`'s limit is 200,000 characters: one consonant, then marks only, which the
+        // old rule re-walked from every mark back to the consonant. The checker takes an
+        // iterator, so the pulls count its steps: each character is read exactly once.
+        let text = format!("ก{}", "\u{0E48}".repeat(199_999));
+        let pulled = std::cell::Cell::new(0usize);
+        let steps = text.chars().inspect(|_| pulled.set(pulled.get() + 1));
+        assert_eq!(first_stray_mark_in(steps), None);
+        assert_eq!(pulled.get(), text.chars().count());
+        let stray = format!("\u{0E48}ก{}", "\u{0E48}".repeat(199_998));
+        let pulled = std::cell::Cell::new(0usize);
+        let steps = stray.chars().inspect(|_| pulled.set(pulled.get() + 1));
+        assert_eq!(first_stray_mark_in(steps), Some('\u{0E48}'));
+        assert_eq!(pulled.get(), 1);
+    }
+
+    #[test]
+    fn the_stray_mark_state_is_one_flag_so_it_cannot_hold_a_history_to_walk() {
+        // Counting the pulls does not rule out a checker that keeps its own history and walks it;
+        // a state of one flag cannot.
+        assert_eq!(size_of::<StrayMarks>(), size_of::<bool>());
     }
 
     #[test]
