@@ -188,14 +188,12 @@ struct Placed<'a> {
     pages: HashMap<u32, Vec<PageBlock>>,
 }
 
-/// A readable PDF block: its ordinal, its pieces joined, and, once a claim needs them, its match
-/// key and the key of it joined to the next page's first block, so a block is normalised once
-/// however many claims look at it.
+/// A readable PDF block: its ordinal, its pieces joined, and, once a claim needs it, its match
+/// key, so a block is normalised once however many claims look at it.
 struct PageBlock {
     ordinal: u32,
     text: String,
     key: std::cell::OnceCell<String>,
-    joined: std::cell::OnceCell<String>,
 }
 
 impl PageBlock {
@@ -204,8 +202,18 @@ impl PageBlock {
             ordinal,
             text,
             key: std::cell::OnceCell::new(),
-            joined: std::cell::OnceCell::new(),
         }
+    }
+
+    /// The match key of the block, made on first use.
+    fn key(&self) -> &str {
+        self.key.get_or_init(|| {
+            #[cfg(test)]
+            BLOCK_KEYS.with(|n| n.set(n.get() + 1));
+            #[cfg(test)]
+            KEY_BYTES.with(|n| n.set(n.get() + self.text.len()));
+            match_key(&self.text).text
+        })
     }
 }
 
@@ -271,36 +279,22 @@ impl<'a> Placed<'a> {
         let next = page
             .checked_add(1)
             .and_then(|n| self.pages.get(&n))
-            .and_then(|b| b.first())
-            .map(|first| first.text.as_str());
+            .and_then(|b| b.first());
         // A claim that breaks across the page starts in a block of this page and ends in the
-        // next page's first block, whatever blocks (footnotes) follow it on this page.
+        // next page's first block, whatever blocks (footnotes) follow it on this page. A match
+        // key has no spaces, so the keys of the two blocks side by side are the key of both.
         blocks.iter().any(|block| {
-            let own = block.key.get_or_init(|| {
-                #[cfg(test)]
-                BLOCK_KEYS.with(|n| n.set(n.get() + 1));
-                #[cfg(test)]
-                KEY_BYTES.with(|n| n.set(n.get() + block.text.len()));
-                match_key(&block.text).text
-            });
+            let own = block.key();
             if own.contains(want) {
                 return true;
             }
             let Some(next) = next else {
                 return false;
             };
-            let joined = block.joined.get_or_init(|| {
-                #[cfg(test)]
-                BLOCK_KEYS.with(|n| n.set(n.get() + 1));
-                #[cfg(test)]
-                KEY_BYTES.with(|n| n.set(n.get() + block.text.len() + next.len()));
-                match_key(&format!("{} {next}", block.text)).text
-            });
-            let own_len = own.chars().count();
-            joined.match_indices(want).any(|(at, _)| {
-                let start = joined[..at].chars().count();
-                start < own_len && start + want.chars().count() > own_len
-            })
+            let next = next.key();
+            want.char_indices()
+                .skip(1)
+                .any(|(split, _)| own.ends_with(&want[..split]) && next.starts_with(&want[split..]))
         })
     }
 

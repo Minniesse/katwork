@@ -199,30 +199,37 @@ fn soften(text: &str, fit: usize) -> String {
     soften_runs(text, fit, false)
 }
 
-/// `text` with a zero-width space before a Thai consonant, leading vowel or digit at least `fit` characters after the
-/// last break in a run of Thai script, never after a leading vowel (which belongs to the consonant
-/// after it) and never before a mark. The line breaker finds the breaks of real Thai words; a
-/// long file name with none (`ก่ก่ก่…`) would otherwise run off the page and be refused. A break
+/// `text` with a zero-width space before a Thai syllable (a consonant or a leading vowel) or a
+/// number, at least `fit` characters after the last break in a run of Thai script. Never after a
+/// leading vowel (which belongs to the consonant after it), never before a mark, and never inside
+/// a number shorter than `fit`. The line breaker finds the breaks of real Thai words; a long file
+/// name with none (`ก่ก่ก่…`) would otherwise run off the page and be refused. A break
 /// opportunity is taken only when the line is full, so words it can break are unchanged.
 fn thai_breaks(text: &str, fit: usize) -> String {
     let thai = |c: char| ('\u{0E00}'..='\u{0E7F}').contains(&c);
+    let digit = |c: char| ('\u{0E50}'..='\u{0E59}').contains(&c);
     let mut out = String::with_capacity(text.len());
-    let mut since = 0usize;
+    // Characters since the last break, and Thai digits in a row up to the current character.
+    let (mut since, mut run) = (0usize, 0usize);
     let mut before: Option<char> = None;
     for c in text.chars() {
         if !thai(c) {
             since = 0;
+            run = 0;
         } else {
-            // A syllable starts at a consonant, a leading vowel or a Thai digit.
+            // A syllable starts at a consonant or a leading vowel; a number starts at its first
+            // digit and breaks inside only when it is itself as long as a line.
             let starts = ('\u{0E01}'..='\u{0E2E}').contains(&c)
                 || ('\u{0E40}'..='\u{0E44}').contains(&c)
-                || ('\u{0E50}'..='\u{0E59}').contains(&c);
+                || (digit(c) && (run == 0 || run >= fit));
             let leading = before.is_some_and(|b| ('\u{0E40}'..='\u{0E44}').contains(&b));
             if starts && since >= fit && before.is_some_and(thai) && !leading {
                 out.push('\u{200B}');
                 since = 0;
+                run = 0;
             }
             since += 1;
+            run = if digit(c) { run + 1 } else { 0 };
         }
         before = Some(c);
         out.push(c);
