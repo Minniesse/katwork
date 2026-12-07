@@ -898,6 +898,8 @@ pub(crate) fn figure_breaks(run: &str) -> Vec<u32> {
                 .rev()
                 .take_while(|&&c| c == '+' || c == '\u{00B1}' || c == '\u{2213}' || is_currency(c))
                 .count();
+            // A gap of only such symbols is the previous figure's unit (`100€–200€`), not a sign.
+            let leading = if leading == gap.len() { 0 } else { leading };
             breaks.push(start - leading as u32);
         }
         end = end.max(stop);
