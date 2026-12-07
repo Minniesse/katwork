@@ -2265,12 +2265,12 @@ async fn a_word_joiner_in_report_content_is_stripped_not_refused(
     let receipt = call(&pdf_tool(&env), &env.ctx(), args).await.unwrap();
     let stored = env.stored_claims(&file_id(&receipt)).await;
     assert_eq!(stored.len(), 2, "{stored:?}");
-    assert!(
-        stored
-            .iter()
-            .all(|s| !format!("{s:?}").contains('\u{2060}')),
-        "{stored:?}"
-    );
+    // `{:?}` escapes U+2060, so look at each stored text field itself.
+    for (_, kind, text, location, _) in &stored {
+        for field in [kind, text, location] {
+            assert!(!field.contains('\u{2060}'), "{field:?} in {stored:?}");
+        }
+    }
     assert!(stored.iter().any(|s| s.2 == "12.5"), "{stored:?}");
 }
 
