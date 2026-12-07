@@ -218,7 +218,7 @@ jobs:
               : > "$RUNNER_TEMP/skip-$package"
               continue
             fi
-            python3 -I scripts/ci-load-plan.py skips "$RUNNER_TEMP/all" > "$RUNNER_TEMP/skip-$package"
+            python3 -I scripts/ci-load-plan.py skips "$RUNNER_TEMP/all" "$package" $args > "$RUNNER_TEMP/skip-$package"
             skip=()
             while read -r path; do skip+=(--skip "$path"); done < "$RUNNER_TEMP/skip-$package"
             cargo test --locked -p "$package" $args -- --list --exact "${skip[@]}" 2>/dev/null | grep ': test$' | sort > "$RUNNER_TEMP/listed" || true
