@@ -1166,9 +1166,10 @@ fn scan(document: &PagedDocument) -> Scan {
     let mut seen = Scan::default();
     let mut current = None;
     let mut cells = HashMap::new();
-    // Per cell: its lines (over all pages) and, from its last line that did not cross, the group,
-    // column and width that line needs. A cell of one line is a word or a phrase that fit.
-    let mut lone: HashMap<usize, (usize, Option<(usize, usize, f64)>)> = HashMap::new();
+    // Per cell: its number of lines (over all pages), and the group, column and width that a line
+    // of it that did not cross needs. A cell of one line is a word or a phrase that fit.
+    let mut line_count: HashMap<usize, usize> = HashMap::new();
+    let mut line_width: HashMap<usize, (usize, usize, f64)> = HashMap::new();
     for page in document.pages() {
         let mut walk = Walk {
             rules: Vec::new(),
@@ -1202,11 +1203,12 @@ fn scan(document: &PagedDocument) -> Scan {
             });
             let crossed = hit || outside || ink.1 > right;
             if let (Some(group), Some((cell, _))) = (line.group, line.cell) {
-                let entry = lone.entry(cell).or_default();
-                entry.0 += 1;
-                entry.1 = column_width(&walk.rules, &line, ink, group)
-                    .filter(|_| !crossed)
-                    .map(|(column, width)| (group, column, width));
+                *line_count.entry(cell).or_default() += 1;
+                if let Some((column, width)) =
+                    column_width(&walk.rules, &line, ink, group).filter(|_| !crossed)
+                {
+                    line_width.insert(cell, (group, column, width));
+                }
             }
             if crossed {
                 seen.crossings = true;
@@ -1225,8 +1227,8 @@ fn scan(document: &PagedDocument) -> Scan {
             }
         }
     }
-    for (_, (_, lone)) in lone.into_iter().filter(|(_, (lines, _))| *lines == 1) {
-        if let Some((group, column, width)) = lone {
+    for (cell, (group, column, width)) in line_width {
+        if line_count.get(&cell) == Some(&1) {
             record(&mut seen.fit, group, column, width);
         }
     }
@@ -1899,7 +1901,7 @@ mod tests {
         let (_, sent) = scan(100.0).fallback(&overflow);
         assert_eq!(sent[&0], [300.0, 100.0]);
         // 300 + 200 does not: the measured widths go alone.
-        assert!(300.0 + 200.0 > TEXT_WIDTH_PT);
+        assert!([300.0, 200.0].iter().sum::<f64>() > TEXT_WIDTH_PT);
         let (_, sent) = scan(200.0).fallback(&overflow);
         assert_eq!(sent[&0], [300.0, 0.0]);
     }
@@ -1919,7 +1921,7 @@ mod tests {
         let (_, sent) = scan([0.0, 60.0, 60.0], [0.0; 3]).fallback(&overflow);
         assert_eq!(sent[&0], [300.0, 60.0, 60.0]);
         // 300 + 100 + 100 does not, but 300 + 60 (the neighbour that only just fit) does.
-        assert!(300.0 + 100.0 + 100.0 > TEXT_WIDTH_PT);
+        assert!([300.0, 100.0, 100.0].iter().sum::<f64>() > TEXT_WIDTH_PT);
         let (_, sent) = scan([0.0, 100.0, 100.0], [0.0, 0.0, 60.0]).fallback(&overflow);
         assert_eq!(sent[&0], [300.0, 0.0, 60.0]);
         // Neither does: the measured width goes alone.
