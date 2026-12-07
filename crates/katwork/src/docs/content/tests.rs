@@ -1235,6 +1235,31 @@ fn a_date_range_breaks_after_its_dash_and_each_date_stays_whole() {
 }
 
 #[test]
+fn a_dash_breaks_only_between_two_whole_dates_and_only_in_a_short_span() {
+    // A dash with a number or a part of a date on one side is no range: the pieces are what the
+    // scanner's own spans give. The em dash breaks like the en dash.
+    for (run, expected) in [
+        ("5\u{2013}1/1/2024", vec!["5\u{2013}1/1/2024"]),
+        ("1\u{2013}31/12/2024", vec!["1\u{2013}31/12/2024"]),
+        ("1/1\u{2013}31/12/2024", vec!["1/", "1\u{2013}31/12/2024"]),
+        (
+            "January\u{2013}December2024",
+            vec!["January\u{2013}December2024"],
+        ),
+        (
+            "1/1/2024\u{2014}31/12/2024",
+            vec!["1/1/2024\u{2014}", "31/12/2024"],
+        ),
+    ] {
+        assert_eq!(pieces(run), expected, "{run}");
+    }
+    // A span longer than `RANGE_SPAN_MAX` characters is never split.
+    let long = ["1/1/2024"; 9].join("\u{2013}");
+    assert!(long.chars().count() > 64);
+    assert_eq!(pieces(&long), [long.as_str()]);
+}
+
+#[test]
 fn the_parts_of_a_date_are_no_figures_of_their_own_where_letters_touch_it() {
     // Without the filter the day of the date is a figure too, `-9` stays together and the dash
     // no longer breaks from the day; with it only the date is.

@@ -1928,4 +1928,65 @@ mod tests {
         let (_, sent) = scan([0.0, 100.0, 100.0], [0.0, 100.0, 100.0]).fallback(&overflow);
         assert_eq!(sent[&0], [300.0, 0.0, 0.0]);
     }
+
+    #[test]
+    fn a_column_with_a_wrapped_cell_is_not_pinned_to_its_short_cell() {
+        // Main leaves the second column `auto`: `x` is one line there, the phrase below it wraps.
+        // Pinning the column to the width of `x` (9.4 pt) squeezes the phrase across its rule.
+        let c = table_of(json!([
+            [
+                ["\u{0e01}\u{0e48}".repeat(30)],
+                ["x"],
+                ["x"],
+                ["y"],
+                [PROSE9]
+            ],
+            [
+                [""],
+                ["alpha bravo charlie delta echo"],
+                [""],
+                [""],
+                [PROSE9]
+            ],
+        ]));
+        let rendered = render_pdf_report(&c, &[], &DocLimits::default());
+        assert_eq!(rendered.map(|_| ()), Ok(()));
+    }
+
+    #[test]
+    fn the_widened_retry_leaves_an_auto_column_room_for_its_widest_word() {
+        // Main leaves both phrases `auto` and they wrap at their spaces. Keeping each at the
+        // width of its one line (95.3 pt) next to the measured 250.8 pt sums to 441.4 of 453 pt
+        // and starves the prose column, whose widest word needs 36 pt.
+        let phrase = "alpha bravo charlie";
+        let c = table_of(json!([[
+            ["\u{0e01}\u{0e48}".repeat(40)],
+            [phrase],
+            [phrase],
+            [PROSE9]
+        ]]));
+        let seen = first_scan(&c);
+        assert_eq!(seen.crossed, [0]);
+        let rendered = render_pdf_report(&c, &[], &DocLimits::default());
+        assert_eq!(rendered.map(|_| ()), Ok(()));
+    }
+
+    #[test]
+    fn a_line_that_crosses_its_rule_is_not_a_fitted_width() {
+        // Five no-break spaces and a `1` are one line of one cell, and its ink crosses: it is
+        // measured as `need` and gives no `fit` for its column.
+        let nbsp = "\u{a0}".repeat(5);
+        let c = table_of(json!([[
+            [nbsp, "1"],
+            [""],
+            [CHAIN],
+            [CHAIN],
+            [MONTHLY],
+            [THAI_LINE]
+        ],]));
+        let seen = first_scan(&c);
+        assert_eq!(seen.crossed, [0]);
+        let fitted = seen.fit.get(&0).and_then(|w| w.first()).copied();
+        assert_eq!(fitted.unwrap_or(0.0), 0.0);
+    }
 }
