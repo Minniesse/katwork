@@ -469,6 +469,26 @@ CASES = [
         'let d = 50; macro_rules! m { () => ( let d = 5000; ); } m!(); sleep(Duration::from_millis(d)).await;'), 1),
     ('a const in a nested module does not resolve outside it', {'crates/x/tests/t.rs':
         'mod a { const MS: u64 = 5000; }\nfn t() {\n    sleep(Duration::from_millis(MS)).await;\n}\n'}, 1),
+    ('an import shadows a long outer const with a short one', {'crates/x/tests/t.rs':
+        'const MS: u64 = 5000;\nmod nested { pub const MS: u64 = 50; }\n'
+        'fn t() {\n    use nested::MS;\n    sleep(Duration::from_millis(MS)).await;\n}\n'}, 1),
+    ('an aliased import shadows a long outer const', {'crates/x/tests/t.rs':
+        'const D: u64 = 5000;\nmod nested { pub const SHORT: u64 = 50; }\n'
+        'fn t() {\n    use nested::SHORT as D;\n    sleep(Duration::from_millis(D)).await;\n}\n'}, 1),
+    ('a grouped import shadows a long outer const', {'crates/x/tests/t.rs':
+        'const MS: u64 = 5000;\nmod nested { pub const MS: u64 = 50; pub const X: u64 = 1; }\n'
+        'fn t() {\n    use nested::{X, MS};\n    sleep(Duration::from_millis(MS)).await;\n}\n'}, 1),
+    ('an import of another name leaves a long const resolved', {'crates/x/tests/t.rs':
+        'const MS: u64 = 5000;\nmod nested { pub const X: u64 = 50; }\n'
+        'fn t() {\n    use nested::X;\n    sleep(Duration::from_millis(MS)).await;\n}\n'}, 0),
+    ('a block assigned to a local hides no shadow', snippet(
+        'let d = 5000; let v = { let d = 50; sleep(Duration::from_millis(d)); };'), 1),
+    ('a closure assigned to a local hides no shadow', snippet(
+        'let d = 5000; let f = || { let d = 50; sleep(Duration::from_millis(d)); };'), 1),
+    ('a block in a macro call assigned to a local hides no shadow', snippet(
+        'let d = 5000; let v = m!({ let d = 50; sleep(Duration::from_millis(d)); });'), 1),
+    ('an assigned block of other names leaves a long binding resolved', snippet(
+        'let d = 5000; let v = { let e = 1; e }; sleep(Duration::from_millis(d)).await;'), 0),
     ('a binding of another fn does not resolve a parameter', {'crates/x/tests/t.rs':
         'fn a() { let d = 5000; }\nfn b(d: u64) { sleep(Duration::from_millis(d)); }\n'}, 1),
     ('named const argument', {'crates/x/tests/t.rs':
