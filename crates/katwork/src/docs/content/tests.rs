@@ -1171,7 +1171,7 @@ fn a_gap_of_only_a_sign_leads_the_next_figure_and_only_currency_is_the_previous_
         ),
         (
             "100\u{20AC}\u{2013}200\u{20AC}",
-            vec!["100\u{20AC}\u{2013}", "200\u{20AC}"],
+            vec!["100\u{20AC}", "\u{2013}200\u{20AC}"],
         ),
         (
             "5\u{2013}<6\u{2013}<7",
@@ -1209,6 +1209,13 @@ fn a_date_or_a_date_range_is_one_figure_and_never_broken() {
     ] {
         assert_eq!(pieces(run), [run], "{run}");
     }
+}
+
+#[test]
+fn the_parts_of_a_date_are_no_figures_of_their_own_where_letters_touch_it() {
+    // Without the filter the day of the date is a figure too, `-9` stays together and the dash
+    // no longer breaks from the day; with it only the date is.
+    assert_eq!(pieces("a-9/2/43"), ["a", "-", "9/2/43"]);
 }
 
 #[test]

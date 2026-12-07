@@ -964,7 +964,7 @@ fn a_zero_width_character_inside_a_table_figure_is_dropped() {
         assert_eq!(data["blocks"][1]["rows"][0][0][0], "12345", "{zw:?}");
         assert_eq!(
             data["blocks"][1]["figures"][0][0],
-            json!([["12345", false]])
+            json!([[["12345"], false]])
         );
     }
 }
@@ -2043,7 +2043,9 @@ fn a_figure_with_letters_attached_is_whole_or_refused_and_a_long_word_with_a_dig
         );
     }
     // An ordinary long word with a digit in it is no figure: it breaks and is accepted.
-    let word = "abcdefghij5klmnopqrstuvwxyz";
+    // Longer than any of these cells, so it must break to be drawn.
+    let word = format!("abcdefghij5{}", "klmnopqrst".repeat(8));
+    let word = word.as_str();
     for width in [8, 9, 10] {
         for cited in [false, true] {
             let lines = drawn(width, cited, word)
