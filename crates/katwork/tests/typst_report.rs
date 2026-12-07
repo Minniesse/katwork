@@ -2342,7 +2342,13 @@ fn row_lines(cells: &[Value]) -> Result<Vec<String>, DocError> {
     let c = content(json!([{"type": "table", "header": [], "rows": [cells]}]));
     let rendered = render_pdf_report(&c, &[], &DocLimits::default())?;
     assert!(all_pages_ok(&rendered.bytes));
-    Ok(lines_of(&pdf_text(&rendered.bytes)))
+    Ok(lines_of(&pdf_text(&rendered.bytes))
+        .iter()
+        .map(|l| {
+            l.replace(['\u{200B}', '\u{2060}'], "")
+                .replace('\u{A0}', " ")
+        })
+        .collect())
 }
 
 #[test]
