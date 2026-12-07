@@ -1975,4 +1975,22 @@ mod tests {
         let full = scan([0.0, 100.0, 100.0], [0.0; 3]);
         assert!(full.wide(&sent(&full)).is_empty());
     }
+
+    #[test]
+    fn the_widened_retry_is_not_used_beside_an_auto_column_of_thai_words() {
+        // The template counts a Thai word as one syllable, so it cannot tell what an auto column
+        // of Thai needs: main leaves the phrase `auto` and the table renders.
+        let report = "\u{0E23}\u{0E32}\u{0E22}\u{0E07}\u{0E32}\u{0E19}\u{0E1C}\u{0E25}\u{0E01}\u{0E32}\u{0E23}\u{0E14}\u{0E33}\u{0E40}\u{0E19}\u{0E34}\u{0E19}\u{0E07}\u{0E32}\u{0E19}\u{0E1B}\u{0E23}\u{0E30}\u{0E08}\u{0E33}\u{0E40}\u{0E14}\u{0E37}\u{0E2D}\u{0E19}";
+        let c = table_of(json!([
+            [
+                ["\u{0e01}\u{0e48}".repeat(48)],
+                ["alpha bravo charlie delta"],
+                [""],
+                [""]
+            ],
+            [[""], [""], [""], [report]],
+        ]));
+        let rendered = render_pdf_report(&c, &[], &DocLimits::default());
+        assert_eq!(rendered.map(|_| ()), Ok(()));
+    }
 }
