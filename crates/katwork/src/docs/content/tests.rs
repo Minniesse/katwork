@@ -1284,3 +1284,140 @@ fn an_ordinary_word_after_a_no_break_space_is_no_unit_of_the_figure_before_it() 
         assert_eq!(pieces(&run)[0], "123456789012", "{run}");
     }
 }
+
+// ---- Thai mark order ----
+
+const TYPED: &str = "ก\u{0E33}\u{0E48}";
+const LOGICAL: &str = "ก\u{0E48}\u{0E33}";
+
+fn doc_of(title: Option<&str>, blocks: serde_json::Value) -> DocContent {
+    serde_json::from_value(json!({"title": title, "blocks": blocks})).unwrap()
+}
+
+#[test]
+fn check_doc_puts_a_tone_mark_in_front_of_sara_am_in_every_text() {
+    let mut content = doc_of(
+        Some(TYPED),
+        json!([
+            {"type": "heading", "level": 1, "text": [TYPED]},
+            {"type": "paragraph", "text": [TYPED, {"claim": {"text": TYPED, "kind": "fact",
+                "cite": [CitationId::new()]}}]},
+            {"type": "list", "ordered": false, "items": [[TYPED]]},
+            {"type": "table", "header": [[TYPED]], "rows": [[[TYPED]]]},
+        ]),
+    );
+    check_doc(&mut content).unwrap();
+    let text = serde_json::to_string(&content).unwrap();
+    assert!(!text.contains(TYPED), "{text}");
+    assert_eq!(text.matches(LOGICAL).count(), 8, "{text}");
+}
+
+#[test]
+fn check_doc_leaves_a_tone_mark_with_no_consonant_where_it_is() {
+    let mut content = doc_of(
+        None,
+        json!([{"type": "paragraph", "text": [" \u{0E33}\u{0E48}"]}]),
+    );
+    check_doc(&mut content).unwrap();
+    assert_eq!(
+        serde_json::to_string(&content)
+            .unwrap()
+            .matches(" \u{0E33}\u{0E48}")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn check_sheets_puts_a_tone_mark_in_front_of_sara_am_in_text_and_claim_cells() {
+    let mut sheets: Vec<SheetSpec> = serde_json::from_value(json!([{"name": "S", "rows": [
+        [TYPED, {"claim": {"text": TYPED, "kind": "fact", "cite": [CitationId::new()]}}]]}]))
+    .unwrap();
+    check_sheets(&mut sheets).unwrap();
+    let text = serde_json::to_string(&sheets).unwrap();
+    assert!(!text.contains(TYPED), "{text}");
+    assert_eq!(text.matches(LOGICAL).count(), 2, "{text}");
+}
+
+#[test]
+fn a_doubled_thai_mark_is_refused_by_name_and_block() {
+    let doubled = "ก\u{0E48}\u{0E48}";
+    let refused = |title: Option<&str>, blocks: serde_json::Value| {
+        let mut content = doc_of(title, blocks);
+        check_doc(&mut content).unwrap();
+        doubled_mark_in_doc(&content)
+    };
+    let want = |at: &str| Err(format!("doubled_thai_mark U+0E48 {at}"));
+    assert_eq!(refused(Some(doubled), json!([])), want("block:0"));
+    let para = |text: serde_json::Value| json!({"type": "paragraph", "text": [text]});
+    assert_eq!(
+        refused(None, json!([para(json!("ก")), para(json!(doubled))])),
+        want("block:2")
+    );
+    let cited = json!({"claim": {"text": doubled, "kind": "fact", "cite": [CitationId::new()]}});
+    assert_eq!(refused(None, json!([para(cited)])), want("block:1"));
+    assert_eq!(
+        refused(
+            None,
+            json!([para(json!("ก")), {"type": "list", "ordered": true,
+            "items": [["x"], [doubled]]}])
+        ),
+        want("block:2")
+    );
+    assert_eq!(
+        refused(
+            None,
+            json!([{"type": "table", "header": [], "rows": [[["x"], [doubled]]]}])
+        ),
+        want("block:1")
+    );
+    // A tone typed twice after SARA AM is doubled once the reorder has run.
+    assert_eq!(
+        refused(None, json!([para(json!("ก\u{0E33}\u{0E48}\u{0E48}"))])),
+        want("block:1")
+    );
+    // Another mark, other than a tone mark, doubled.
+    assert_eq!(
+        refused(None, json!([para(json!("ก\u{0E34}\u{0E34}"))])),
+        Err("doubled_thai_mark U+0E34 block:1".to_owned())
+    );
+    // The same mark on two bases, or two different marks on one base, is fine.
+    for text in [
+        "ก\u{0E48} ก\u{0E48}",
+        "ก\u{0E48}ก\u{0E48}",
+        "ก\u{0E34}\u{0E48}",
+        "น้ำ",
+        "ก\u{0E48}",
+    ] {
+        assert_eq!(
+            refused(None, json!([para(json!(text))])),
+            Ok(()),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn a_doubled_thai_mark_in_a_workbook_is_refused_with_its_cell_or_sheet() {
+    let doubled = "ก\u{0E49}\u{0E49}";
+    let refused = |name: &str, rows: serde_json::Value| {
+        let mut sheets: Vec<SheetSpec> =
+            serde_json::from_value(json!([{"name": name, "rows": rows}])).unwrap();
+        check_sheets(&mut sheets).unwrap();
+        doubled_mark_in_sheets(&sheets)
+    };
+    assert_eq!(
+        refused("S", json!([["x", "y"], ["z", doubled]])),
+        Err("doubled_thai_mark U+0E49 cell:S!B2".to_owned())
+    );
+    let cited = json!({"claim": {"text": doubled, "kind": "fact", "cite": [CitationId::new()]}});
+    assert_eq!(
+        refused("S", json!([[cited]])),
+        Err("doubled_thai_mark U+0E49 cell:S!A1".to_owned())
+    );
+    assert_eq!(
+        refused(doubled, json!([["x"]])),
+        Err(format!("doubled_thai_mark U+0E49 sheet:{doubled}"))
+    );
+    assert_eq!(refused("S", json!([["น้ำ", "ก\u{0E49}"]])), Ok(()));
+}

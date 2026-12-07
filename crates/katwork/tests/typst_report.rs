@@ -2986,3 +2986,132 @@ fn a_slash_whose_ink_reaches_the_rule_past_its_advance_is_redrawn() {
         }
     }
 }
+
+// ---- Thai mark order: the claim text and the drawn text are one string ----
+
+const TYPED: &str = "ก\u{0E33}\u{0E48}";
+const LOGICAL: &str = "ก\u{0E48}\u{0E33}";
+
+async fn shown_text(env: &Env, receipt: &Value) -> String {
+    lines_of(&pdf_text(&env.bytes(&file_id(receipt)).await)).join("\n")
+}
+
+#[sqlx::test]
+async fn a_tone_after_sara_am_in_a_cited_claim_is_recorded_and_drawn_in_logical_order(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
+    let env = Env::with_limits(pool, patient_limits()).await;
+    let (_, source) = env.cited("ราคา 12.5 ก").await;
+    let text = format!("ราคา 12.5 {TYPED}");
+    let args = doc_args("a", vec![para(vec![claim(&text, "fact", &[source])])]);
+    let receipt = call(&pdf_tool(&env), &patient_ctx(&env), args)
+        .await
+        .unwrap();
+    let stored = env.stored_claims(&file_id(&receipt)).await;
+    assert_eq!(stored.len(), 1, "{stored:?}");
+    assert_eq!(stored[0].2, format!("ราคา 12.5 {LOGICAL}"));
+    let shown = shown_text(&env, &receipt).await;
+    assert!(
+        shown.contains(LOGICAL) && !shown.contains(TYPED),
+        "{shown:?}"
+    );
+}
+
+#[sqlx::test]
+async fn a_tone_after_sara_am_in_uncited_text_is_drawn_in_logical_order_and_its_figure_recorded(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
+    let env = Env::with_limits(pool, patient_limits()).await;
+    let args = doc_args("a", vec![para(vec![json!(format!("{TYPED} 12.5"))])]);
+    let receipt = call(&pdf_tool(&env), &patient_ctx(&env), args)
+        .await
+        .unwrap();
+    let stored = env.stored_claims(&file_id(&receipt)).await;
+    assert_eq!(stored.len(), 1, "{stored:?}");
+    assert_eq!((stored[0].2.as_str(), stored[0].4), ("12.5", false));
+    let shown = shown_text(&env, &receipt).await;
+    assert!(
+        shown.contains(LOGICAL) && !shown.contains(TYPED),
+        "{shown:?}"
+    );
+}
+
+// The paragraph of #228: it ends with a tone mark after SARA AM with no consonant before them
+// (after a space), which stays refused by name, never `Internal`.
+#[sqlx::test]
+async fn the_paragraph_of_the_sara_am_report_ends_in_a_refusal_or_a_render_never_internal(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
+    let env = Env::with_limits(pool, patient_limits()).await;
+    let (_, source) = env.cited("12.5").await;
+    let paragraph = " น้ำ ปั้น กี่ปี่ ผู้ใหญ่ ฐ ฎ ญ ฤๅ ฦๅ \u{0E33}\u{0E48} ";
+    let args = doc_args(
+        "a",
+        vec![para(vec![
+            json!(paragraph),
+            claim("12.5", "number", &[source]),
+        ])],
+    );
+    let error = call(&pdf_tool(&env), &patient_ctx(&env), args)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "invalid_args");
+    assert!(
+        format!("{error:?}").contains("stray_thai_mark U+0E48"),
+        "{error:?}"
+    );
+    // With a consonant before them it is reordered and written.
+    let fixed = paragraph.replace(" \u{0E33}\u{0E48}", " ก\u{0E33}\u{0E48}");
+    let (_, source) = env.cited("12.5").await;
+    let args = doc_args(
+        "b",
+        vec![para(vec![json!(fixed), claim("12.5", "number", &[source])])],
+    );
+    let receipt = call(&pdf_tool(&env), &patient_ctx(&env), args)
+        .await
+        .unwrap();
+    assert!(shown_text(&env, &receipt).await.contains(LOGICAL));
+}
+
+#[sqlx::test]
+async fn a_doubled_thai_mark_is_refused_by_name_and_block_in_a_pdf_report(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
+    let env = Env::with_limits(pool, patient_limits()).await;
+    let (_, source) = env.cited("12.5").await;
+    for (blocks, at) in [
+        (
+            vec![
+                para(vec![json!("ok")]),
+                para(vec![json!("ก\u{0E48}\u{0E48}")]),
+            ],
+            "block:2",
+        ),
+        (
+            vec![para(vec![claim("ก\u{0E48}\u{0E48}", "fact", &[source])])],
+            "block:1",
+        ),
+        (
+            vec![para(vec![json!("ก\u{0E33}\u{0E49}\u{0E49}")])],
+            "block:1",
+        ),
+    ] {
+        let error = call(&pdf_tool(&env), &patient_ctx(&env), doc_args("a", blocks))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "invalid_args", "{at}");
+        let shown = format!("{error:?} {error}");
+        assert!(shown.contains("doubled_thai_mark U+0E4"), "{at}: {shown}");
+        assert!(shown.contains(at), "{at}: {shown}");
+        assert!(!shown.contains("ก"), "{shown}");
+    }
+    assert_eq!(env.output_versions().await, 0);
+}

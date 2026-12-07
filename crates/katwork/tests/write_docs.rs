@@ -3020,3 +3020,94 @@ fn the_docx_rs_guard_checks_applied_waivers() {
         assert_eq!(fixture_source_violation(code).is_some(), caught, "{code}");
     }
 }
+
+// ---- Thai mark order ----
+
+const TYPED: &str = "ก\u{0E33}\u{0E48}";
+const LOGICAL: &str = "ก\u{0E48}\u{0E33}";
+
+#[sqlx::test]
+async fn docx_writes_a_tone_after_sara_am_in_logical_order_cited_and_uncited(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (_, a) = env.cited("แหล่ง").await;
+    let receipt = call(
+        &env.docx(),
+        &env.ctx(),
+        doc_args(
+            "t",
+            vec![
+                para(vec![claim(&format!("ข้อ {TYPED}"), "fact", &[a])]),
+                para(vec![json!(format!("{TYPED} งบ 3,450 บาท"))]),
+            ],
+        ),
+    )
+    .await
+    .unwrap();
+    let id = file_id(&receipt);
+    let stored = env.stored_claims(&id).await;
+    assert_eq!(stored[0].2, format!("ข้อ {LOGICAL}"), "{stored:?}");
+    let xml = parts(&env.bytes(&id).await)
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect::<String>();
+    assert!(xml.contains(LOGICAL) && !xml.contains(TYPED), "{xml}");
+    assert_eq!(receipt["uncited"].as_array().unwrap().len(), 1, "{receipt}");
+}
+
+#[sqlx::test]
+async fn xlsx_writes_a_tone_after_sara_am_in_logical_order(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (_, a) = env.cited("แหล่ง").await;
+    let receipt = call(
+        &env.xlsx(),
+        &env.ctx(),
+        json!({"name": "t", "sheets": [{"name": "S", "rows": [
+            [TYPED, claim(&format!("ข้อ {TYPED}"), "fact", &[a])]]}]}),
+    )
+    .await
+    .unwrap();
+    let id = file_id(&receipt);
+    let stored = env.stored_claims(&id).await;
+    assert_eq!(stored[0].2, format!("ข้อ {LOGICAL}"), "{stored:?}");
+    let xml = parts(&env.bytes(&id).await)
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect::<String>();
+    assert!(xml.contains(LOGICAL) && !xml.contains(TYPED), "{xml}");
+}
+
+#[sqlx::test]
+async fn docx_and_xlsx_refuse_a_doubled_thai_mark_by_name_and_place(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (_, a) = env.cited("แหล่ง").await;
+    let doubled = "ก\u{0E48}\u{0E48}";
+    let refused = |error: ToolError, want: &str| {
+        assert_eq!(error.code(), "invalid_args");
+        let shown = format!("{error:?} {error}");
+        assert!(shown.contains(want), "{want}: {shown}");
+        assert!(!shown.contains("ก"), "{shown}");
+    };
+    for blocks in [
+        vec![para(vec![json!("ok")]), para(vec![json!(doubled)])],
+        vec![
+            para(vec![json!("ok")]),
+            para(vec![claim(doubled, "fact", &[a])]),
+        ],
+    ] {
+        let error = call(&env.docx(), &env.ctx(), doc_args("d", blocks))
+            .await
+            .unwrap_err();
+        refused(error, "doubled_thai_mark U+0E48 block:2");
+    }
+    for cell in [json!(doubled), claim(doubled, "fact", &[a])] {
+        let error = call(
+            &env.xlsx(),
+            &env.ctx(),
+            json!({"name": "x", "sheets": [{"name": "S", "rows": [[null, cell]]}]}),
+        )
+        .await
+        .unwrap_err();
+        refused(error, "doubled_thai_mark U+0E48 cell:S!B1");
+    }
+    assert_eq!(env.output_versions().await, 0);
+}
