@@ -163,7 +163,11 @@ fn hanging(pool: &PgPool) -> (Arc<Core>, Arc<Hanging>) {
     )
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn worker_killed_between_execute_and_complete_closes_run_once(pool: PgPool) {
+async fn worker_killed_between_execute_and_complete_closes_run_once(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     setup(&pool).await;
     let fake = FakeProvider::scripted(vec![answer(), answer()]);
     let core = core(&pool).with_registry(registry(Arc::new(fake.clone())));
@@ -185,7 +189,8 @@ async fn worker_killed_between_execute_and_complete_closes_run_once(pool: PgPool
     assert_eq!(fake.received().len(), 2);
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn zero_remaining_makes_no_model_call(pool: PgPool) {
+async fn zero_remaining_makes_no_model_call(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     setup(&pool).await;
     let fake = FakeProvider::scripted(vec![answer()]);
     let core = core(&pool).with_registry(registry(Arc::new(fake.clone())));
@@ -195,7 +200,11 @@ async fn zero_remaining_makes_no_model_call(pool: PgPool) {
     assert!(fake.received().is_empty());
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn remaining_micros_from_sql_for_future_and_expired_deadlines(pool: PgPool) {
+async fn remaining_micros_from_sql_for_future_and_expired_deadlines(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = setup(&pool).await;
     let core = core(&pool);
     let limits = Limits {
@@ -226,7 +235,8 @@ async fn remaining_micros_from_sql_for_future_and_expired_deadlines(pool: PgPool
     assert_eq!(micros, 0);
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn worker_cancels_run_when_renewal_fails(pool: PgPool) {
+async fn worker_cancels_run_when_renewal_fails(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = setup(&pool).await;
     let single = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
@@ -288,11 +298,13 @@ async fn heartbeat_pause(pool: &PgPool) -> (String, Vec<String>) {
     )
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn heartbeat_pause_has_one_terminal_run_event(pool: PgPool) {
+async fn heartbeat_pause_has_one_terminal_run_event(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     assert_eq!(heartbeat_pause(&pool).await.1, ["RUN_ERROR"]);
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn pausing_workspace_interrupts_running_task(pool: PgPool) {
+async fn pausing_workspace_interrupts_running_task(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     assert_eq!(heartbeat_pause(&pool).await.0, "interrupted");
 }
 
@@ -330,7 +342,11 @@ impl ModelProvider for PauseAfterTurn {
     }
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn pause_between_attempts_before_heartbeat_has_one_terminal_run_event(pool: PgPool) {
+async fn pause_between_attempts_before_heartbeat_has_one_terminal_run_event(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = setup(&pool).await;
     let provider = Arc::new(PauseAfterTurn {
         pool: pool.clone(),
@@ -366,7 +382,11 @@ async fn pause_between_attempts_before_heartbeat_has_one_terminal_run_event(pool
     while workers.join_next().await.is_some() {}
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn lease_expiring_mid_run_drops_stale_worker_facts(pool: PgPool) {
+async fn lease_expiring_mid_run_drops_stale_worker_facts(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = setup(&pool).await;
     let (core, provider) = hanging(&pool);
     let _clock = Clock::pause();
@@ -388,7 +408,8 @@ async fn lease_expiring_mid_run_drops_stale_worker_facts(pool: PgPool) {
     while workers.join_next().await.is_some() {}
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn shutdown_abandons_active_work_for_restart(pool: PgPool) {
+async fn shutdown_abandons_active_work_for_restart(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = setup(&pool).await;
     let (core, provider) = hanging(&pool);
     let _clock = Clock::pause();
@@ -422,7 +443,8 @@ async fn shutdown_abandons_active_work_for_restart(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn pool_drains_ready_tasks_without_idle_delay(pool: PgPool) {
+async fn pool_drains_ready_tasks_without_idle_delay(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = setup(&pool).await;
     let next = enqueue(&pool, &f, KatId(f.kat)).await;
     let next_job: JobId = sqlx::query_scalar("SELECT job_id FROM tasks WHERE id=$1")
@@ -441,7 +463,11 @@ async fn pool_drains_ready_tasks_without_idle_delay(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn infrastructure_failure_in_worker_gets_no_policy_verdict(pool: PgPool) {
+async fn infrastructure_failure_in_worker_gets_no_policy_verdict(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = setup(&pool).await;
     sqlx::query("ALTER TABLE events ADD CONSTRAINT fail_text CHECK (kind<>'TEXT_MESSAGE_CONTENT')")
         .execute(&pool)
@@ -551,7 +577,11 @@ impl ModelProvider for Panicking {
     }
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn panicking_tasks_finish_and_cannot_wipe_out_pool(pool: PgPool) {
+async fn panicking_tasks_finish_and_cannot_wipe_out_pool(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = setup(&pool).await;
     let other = setup(&pool).await;
     let core = Arc::new(core(&pool).with_registry(registry(Arc::new(Panicking(None)))));
@@ -591,7 +621,11 @@ async fn panicking_tasks_finish_and_cannot_wipe_out_pool(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn panic_after_effect_requires_review_before_retry(pool: PgPool) {
+async fn panic_after_effect_requires_review_before_retry(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Arc::new(setup(&pool).await);
     let provider = Panicking(Some((pool.clone(), f.clone())));
     let core = Arc::new(core(&pool).with_registry(registry(Arc::new(provider))));
@@ -628,7 +662,8 @@ async fn panic_after_effect_requires_review_before_retry(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn removed_requester_worker_still_answers(pool: PgPool) {
+async fn removed_requester_worker_still_answers(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = setup(&pool).await;
     sqlx::query("DELETE FROM memberships WHERE workspace_id=$1 AND user_id=$2")
         .bind(f.workspace)
@@ -684,7 +719,8 @@ impl ModelProvider for ShutdownAnswer {
     }
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn shutdown_preserves_finished_answer(pool: PgPool) {
+async fn shutdown_preserves_finished_answer(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = setup(&pool).await;
     let core = core(&pool);
     let provider = Arc::new(ShutdownAnswer(core.shutdown.clone()));
@@ -711,7 +747,8 @@ async fn shutdown_preserves_finished_answer(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn shutdown_drains_claim_before_releasing_lease(pool: PgPool) {
+async fn shutdown_drains_claim_before_releasing_lease(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = setup(&pool).await;
     let mut core = core(&pool);
     Arc::get_mut(&mut core.config).unwrap().lock_timeout = Duration::from_secs(30);
@@ -743,7 +780,8 @@ async fn shutdown_drains_claim_before_releasing_lease(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn first_watchdog_window_includes_claim_latency(pool: PgPool) {
+async fn first_watchdog_window_includes_claim_latency(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = setup(&pool).await;
     // Recovery should close the job after invalidation, without racing a second model call.
     sqlx::query("UPDATE tasks SET max_attempts=1 WHERE id=$1")
@@ -819,7 +857,11 @@ async fn first_watchdog_window_includes_claim_latency(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn failed_heartbeat_abandons_without_waiting_for_ttl(pool: PgPool) {
+async fn failed_heartbeat_abandons_without_waiting_for_ttl(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = setup(&pool).await;
     let (mut core, provider) = hanging(&pool);
     let config = &mut Arc::get_mut(&mut core).unwrap().config;
