@@ -712,25 +712,62 @@ fn after_compile(pages: usize, limits: &DocLimits) -> Result<(), DocError> {
 /// `scan` and the template, which gives a figure's column its width. Boxes
 /// that merely touch do not count.
 fn lines_overlap(blocks: &[Block]) -> bool {
+    use std::cmp::{Ordering, Reverse};
+    use std::collections::{BTreeMap, BinaryHeap};
+    /// An `f32` in the total order, to key a map and a heap.
+    #[derive(Clone, Copy, PartialEq)]
+    struct Key(f32);
+    impl Eq for Key {}
+    impl PartialOrd for Key {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+    impl Ord for Key {
+        fn cmp(&self, other: &Self) -> Ordering {
+            self.0.total_cmp(&other.0)
+        }
+    }
     #[cfg(test)]
     OVERLAP_COMPARISONS.set(0);
     let mut lines: Vec<&super::LineBox> = blocks.iter().flat_map(|b| &b.lines).collect();
     lines.sort_by(|a, b| a.page.cmp(&b.page).then(a.rect[0].total_cmp(&b.rect[0])));
-    // The boxes to the left that still reach the current one, on the current page.
-    let mut active: Vec<&super::LineBox> = Vec::new();
-    for line in lines {
-        active.retain(|a| a.page == line.page && a.rect[2] > line.rect[0] + 1.0);
-        let overlaps = |a: &&super::LineBox| {
+    // The boxes to the left that still reach the current one, on the current page: by the
+    // bottom edge, so the ones at the current height are found without a look at the rest, and
+    // by the right edge, so the ones that no longer reach it leave in order.
+    let mut by_bottom: BTreeMap<(Key, usize), &super::LineBox> = BTreeMap::new();
+    let mut by_right: BinaryHeap<Reverse<(Key, Key, usize)>> = BinaryHeap::new();
+    let (mut page, mut tallest) = (None, 0.0f32);
+    for (id, line) in lines.into_iter().enumerate() {
+        if page != Some(line.page) {
+            (page, tallest) = (Some(line.page), 0.0);
+            by_bottom.clear();
+            by_right.clear();
+        }
+        while let Some(&Reverse((right, bottom, old))) = by_right.peek() {
+            if right.0 > line.rect[0] + 1.0 {
+                break;
+            }
+            by_right.pop();
+            by_bottom.remove(&(bottom, old));
+        }
+        // A box that shares more than half the smaller height starts above this one's top and
+        // no further below its bottom than the tallest box is high.
+        let from = (Key(line.rect[1] - tallest), 0);
+        let to = (Key(line.rect[3]), usize::MAX);
+        let overlaps = by_bottom.range(from..=to).any(|(_, a)| {
             #[cfg(test)]
             OVERLAP_COMPARISONS.set(OVERLAP_COMPARISONS.get() + 1);
             let shared = a.rect[3].min(line.rect[3]) - a.rect[1].max(line.rect[1]);
             let smaller = (a.rect[3] - a.rect[1]).min(line.rect[3] - line.rect[1]);
             shared > smaller / 2.0
-        };
-        if active.iter().any(overlaps) {
+        });
+        if overlaps {
             return true;
         }
-        active.push(line);
+        tallest = tallest.max(line.rect[3] - line.rect[1]);
+        by_bottom.insert((Key(line.rect[1]), id), line);
+        by_right.push(Reverse((Key(line.rect[2]), Key(line.rect[1]), id)));
     }
     false
 }

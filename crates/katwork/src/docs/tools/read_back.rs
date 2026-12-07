@@ -182,8 +182,29 @@ struct Placed<'a> {
     /// A DOCX main-part paragraph's pieces joined, and whether every piece is visible.
     paragraphs: HashMap<u32, (String, bool)>,
     cells: HashMap<(&'a str, u32, u32), (String, bool)>,
-    /// Each PDF page's readable blocks, in order: (ordinal, the block's pieces joined).
-    pages: HashMap<u32, Vec<(u32, String)>>,
+    /// Each PDF page's readable blocks, in order.
+    pages: HashMap<u32, Vec<PageBlock>>,
+}
+
+/// A readable PDF block: its ordinal, its pieces joined, and, once a claim needs them, its match
+/// key and the key of it joined to the next page's first block, so a block is normalised once
+/// however many claims look at it.
+struct PageBlock {
+    ordinal: u32,
+    text: String,
+    key: std::cell::OnceCell<String>,
+    joined: std::cell::OnceCell<String>,
+}
+
+impl PageBlock {
+    fn new(ordinal: u32, text: String) -> Self {
+        Self {
+            ordinal,
+            text,
+            key: std::cell::OnceCell::new(),
+            joined: std::cell::OnceCell::new(),
+        }
+    }
 }
 
 impl<'a> Placed<'a> {
@@ -227,10 +248,10 @@ impl<'a> Placed<'a> {
                     // A block's pieces are contiguous ranges of its text: joined, they are it.
                     let blocks = placed.pages.entry(*page).or_default();
                     match blocks.last_mut() {
-                        Some((ordinal, text)) if *ordinal == block.ordinal => {
-                            text.push_str(&block.text);
+                        Some(last) if last.ordinal == block.ordinal => {
+                            last.text.push_str(&block.text);
                         }
-                        _ => blocks.push((block.ordinal, block.text.clone())),
+                        _ => blocks.push(PageBlock::new(block.ordinal, block.text.clone())),
                     }
                 }
                 _ => {}
@@ -249,22 +270,26 @@ impl<'a> Placed<'a> {
             .checked_add(1)
             .and_then(|n| self.pages.get(&n))
             .and_then(|b| b.first())
-            .map(|(_, text)| text);
+            .map(|first| first.text.as_str());
         // A claim that breaks across the page starts in a block of this page and ends in the
         // next page's first block, whatever blocks (footnotes) follow it on this page.
-        blocks.iter().any(|(_, block)| {
-            #[cfg(test)]
-            BLOCK_KEYS.with(|n| n.set(n.get() + 1));
-            let own = match_key(block).text;
+        blocks.iter().any(|block| {
+            let own = block.key.get_or_init(|| {
+                #[cfg(test)]
+                BLOCK_KEYS.with(|n| n.set(n.get() + 1));
+                match_key(&block.text).text
+            });
             if own.contains(want) {
                 return true;
             }
             let Some(next) = next else {
                 return false;
             };
-            #[cfg(test)]
-            BLOCK_KEYS.with(|n| n.set(n.get() + 1));
-            let joined = match_key(&format!("{block} {next}")).text;
+            let joined = block.joined.get_or_init(|| {
+                #[cfg(test)]
+                BLOCK_KEYS.with(|n| n.set(n.get() + 1));
+                match_key(&format!("{} {next}", block.text)).text
+            });
             let own_len = own.chars().count();
             joined.match_indices(want).any(|(at, _)| {
                 let start = joined[..at].chars().count();
