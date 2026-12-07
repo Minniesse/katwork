@@ -55,6 +55,10 @@ pub enum ToolError {
     NeedsApproval,
     #[error("invalid_args")]
     InvalidArgs(String),
+    /// `invalid_args` with a detail the model is shown: a rule's name and where it broke, built
+    /// from the agent's own arguments only, never file content or another tenant's data.
+    #[error("invalid_args")]
+    Refused(String),
     #[error("tool_failed")]
     Failed(String),
     #[error("timeout")]
@@ -89,11 +93,19 @@ pub const TOOL_CODES: &[&str] = &[
     "xlsx_would_be_repaired",
 ];
 impl ToolError {
+    /// What the model reads of this error: its code, and for `Refused` the detail after it.
+    pub fn model_text(&self) -> String {
+        match self {
+            Self::Refused(detail) => format!("invalid_args: {detail}"),
+            _ => self.code().to_owned(),
+        }
+    }
+
     pub fn code(&self) -> &'static str {
         match self {
             Self::NotAllowed => "not_allowed",
             Self::NeedsApproval => "needs_approval",
-            Self::InvalidArgs(_) => "invalid_args",
+            Self::InvalidArgs(_) | Self::Refused(_) => "invalid_args",
             Self::Failed(_) => "tool_failed",
             Self::Timeout => "timeout",
             Self::OutcomeUnknown => "outcome_unknown",

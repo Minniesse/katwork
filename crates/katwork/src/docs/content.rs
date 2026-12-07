@@ -7,7 +7,8 @@
 use std::{collections::HashSet, ops::Range};
 
 use katwork_thai::{
-    Normalized, NumberRole, TooLong, find_dates, find_numbers, match_key, normalize_th,
+    Normalized, NumberRole, TooLong, find_dates, find_numbers, fix_sara_am_order, match_key,
+    normalize_th,
 };
 use serde::{Deserialize, Serialize};
 use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
@@ -229,6 +230,25 @@ fn is_control(c: char) -> bool {
     )
 }
 
+/// A tone mark typed after SARA AM goes in front of it here, once, so the claim text, the scan
+/// and the drawn text are one string. Text where that move would disagree with the match key
+/// (`กำ่` then another mark) is left as typed, and refused.
+fn put_marks_in_order(text: &mut String) -> Result<(), ContentError> {
+    if let std::borrow::Cow::Owned(fixed) = fix_sara_am_order(text) {
+        *text = fixed;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let unmoved = chars.windows(3).any(|w| {
+        ('\u{0E01}'..='\u{0E2E}').contains(&w[0])
+            && w[1] == '\u{0E33}'
+            && ('\u{0E48}'..='\u{0E4B}').contains(&w[2])
+    });
+    if unmoved {
+        return Err(ContentError("thai_mark_order"));
+    }
+    Ok(())
+}
+
 /// Counts what content costs against its caps.
 struct Budget {
     chars: usize,
@@ -241,6 +261,7 @@ impl Budget {
             return Err(ContentError("bidi_control"));
         }
         *text = clean_text(text);
+        put_marks_in_order(text)?;
         self.chars = self.chars.saturating_add(text.chars().count());
         if self.chars > MAX_CHARS {
             return Err(ContentError("content_too_long"));
@@ -397,6 +418,7 @@ pub fn check_sheets(sheets: &mut [SheetSpec]) -> Result<(), ContentError> {
         if sheet.name.chars().any(is_bidi_control) {
             return Err(ContentError("bidi_control"));
         }
+        put_marks_in_order(&mut sheet.name)?;
         if !sheet_name_ok(&sheet.name) || !names.insert(sheet.name.to_lowercase()) {
             return Err(ContentError("sheet_name"));
         }
@@ -488,6 +510,123 @@ pub fn block_runs(block: &ContentBlock) -> Vec<&[Inline]> {
             .map(Vec::as_slice)
             .collect(),
     }
+}
+
+fn is_mark(c: char) -> bool {
+    super::pdf_layer::is_thai_mark(c)
+}
+
+fn stray_start(text: &str, at: impl FnOnce() -> String) -> Result<(), String> {
+    match text.chars().next() {
+        Some(c) if is_mark(c) || c == '\u{0E33}' => {
+            Err(format!("stray_thai_mark U+{:04X} {}", c as u32, at()))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn inline_text(inline: &Inline) -> &str {
+    match inline {
+        Inline::Text(text) => text,
+        Inline::Claim(c) => &c.claim.text,
+    }
+}
+
+/// Refuses a text or claim inline that starts with a Thai mark or SARA AM, which has no consonant under it
+/// in that inline: `stray_thai_mark U+XXXX <place>` (`block:<n>`, 0 for the title). No inline is
+/// reordered or joined across. Run after `check_doc`.
+pub fn stray_start_in_doc(content: &DocContent) -> Result<(), String> {
+    if let Some(title) = &content.title {
+        stray_start(title, || "block:0".into())?;
+    }
+    for (n, block) in content.blocks.iter().enumerate() {
+        for run in block_runs(block) {
+            for inline in run {
+                stray_start(inline_text(inline), || format!("block:{}", n + 1))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `stray_start_in_doc` for a workbook (`cell:<Sheet>!<A1>`). Run after `check_sheets`.
+pub fn stray_start_in_sheets(sheets: &[SheetSpec]) -> Result<(), String> {
+    for sheet in sheets {
+        for (r, row) in sheet.rows.iter().enumerate() {
+            for (c, cell) in row.iter().enumerate() {
+                let text = match cell {
+                    CellSpec::Text(text) => text,
+                    CellSpec::Claim(inline) => &inline.claim.text,
+                    CellSpec::Empty | CellSpec::Number(_) => continue,
+                };
+                stray_start(text, || cell_location(&sheet.name, r, c))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The first Thai mark written twice on one base (`ก้้`, `กิ่ิ`, `ก่ำ่`), if any. SARA AM's
+/// nikhahit stands on the same base, so it does not end the row of marks.
+fn doubled_mark(text: &str) -> Option<char> {
+    let mut seen = 0u32;
+    for c in text.chars() {
+        if c == '\u{0E33}' {
+            continue;
+        }
+        if !is_mark(c) {
+            seen = 0;
+            continue;
+        }
+        let bit = 1u32 << (c as u32 - 0x0E31);
+        if seen & bit != 0 {
+            return Some(c);
+        }
+        seen |= bit;
+    }
+    None
+}
+
+fn doubled_at(text: &str, at: impl FnOnce() -> String) -> Result<(), String> {
+    match doubled_mark(text) {
+        Some(c) => Err(format!("doubled_thai_mark U+{:04X} {}", c as u32, at())),
+        None => Ok(()),
+    }
+}
+
+/// Refuses a Thai mark written twice on one base in a run (a paragraph, list item or cell, its
+/// inlines joined): `doubled_thai_mark U+XXXX` and where (`block:<n>`, 0 for the title). Run
+/// after `check_doc` and `stray_start_in_doc`.
+pub fn doubled_mark_in_doc(content: &DocContent) -> Result<(), String> {
+    if let Some(title) = &content.title {
+        doubled_at(title, || "block:0".into())?;
+    }
+    for (n, block) in content.blocks.iter().enumerate() {
+        for run in block_runs(block) {
+            let joined: String = run.iter().map(inline_text).collect();
+            doubled_at(&joined, || format!("block:{}", n + 1))?;
+        }
+    }
+    Ok(())
+}
+
+/// `doubled_mark_in_doc` for a workbook: the place is `cell:<Sheet>!<A1>` or `sheet:<Sheet>`.
+/// Run after `check_sheets`.
+pub fn doubled_mark_in_sheets(sheets: &[SheetSpec]) -> Result<(), String> {
+    for sheet in sheets {
+        doubled_at(&sheet.name, || format!("sheet:{}", sheet.name))?;
+        for (r, row) in sheet.rows.iter().enumerate() {
+            for (c, cell) in row.iter().enumerate() {
+                let text = match cell {
+                    CellSpec::Text(text) => text,
+                    CellSpec::Claim(inline) => &inline.claim.text,
+                    CellSpec::Empty | CellSpec::Number(_) => continue,
+                };
+                doubled_at(text, || cell_location(&sheet.name, r, c))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The A1 name of a 0-based row and column (`(1, 1)` is `B2`).

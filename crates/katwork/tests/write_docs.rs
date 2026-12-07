@@ -3020,3 +3020,218 @@ fn the_docx_rs_guard_checks_applied_waivers() {
         assert_eq!(fixture_source_violation(code).is_some(), caught, "{code}");
     }
 }
+
+// ---- Thai mark order ----
+
+const TYPED: &str = "ก\u{0E33}\u{0E48}";
+const LOGICAL: &str = "ก\u{0E48}\u{0E33}";
+
+#[sqlx::test]
+async fn docx_writes_a_tone_after_sara_am_in_logical_order_cited_and_uncited(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (_, a) = env.cited("แหล่ง").await;
+    let receipt = call(
+        &env.docx(),
+        &env.ctx(),
+        doc_args(
+            "t",
+            vec![
+                para(vec![claim(&format!("ข้อ {TYPED}"), "fact", &[a])]),
+                para(vec![json!(format!("{TYPED} งบ 3,450 บาท"))]),
+            ],
+        ),
+    )
+    .await
+    .unwrap();
+    let id = file_id(&receipt);
+    let stored = env.stored_claims(&id).await;
+    assert_eq!(stored[0].2, format!("ข้อ {LOGICAL}"), "{stored:?}");
+    let xml = parts(&env.bytes(&id).await)
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect::<String>();
+    assert!(xml.contains(LOGICAL) && !xml.contains(TYPED), "{xml}");
+    assert_eq!(receipt["uncited"].as_array().unwrap().len(), 1, "{receipt}");
+}
+
+#[sqlx::test]
+async fn xlsx_writes_a_tone_after_sara_am_in_logical_order(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (_, a) = env.cited("แหล่ง").await;
+    let receipt = call(
+        &env.xlsx(),
+        &env.ctx(),
+        json!({"name": "t", "sheets": [{"name": "S", "rows": [
+            [TYPED, claim(&format!("ข้อ {TYPED}"), "fact", &[a])]]}]}),
+    )
+    .await
+    .unwrap();
+    let id = file_id(&receipt);
+    let stored = env.stored_claims(&id).await;
+    assert_eq!(stored[0].2, format!("ข้อ {LOGICAL}"), "{stored:?}");
+    let xml = parts(&env.bytes(&id).await)
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect::<String>();
+    assert!(xml.contains(LOGICAL) && !xml.contains(TYPED), "{xml}");
+}
+
+#[sqlx::test]
+async fn docx_and_xlsx_refuse_a_doubled_thai_mark_by_name_and_place(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (_, a) = env.cited("แหล่ง").await;
+    let doubled = "ก\u{0E48}\u{0E48}";
+    let refused = |error: ToolError, want: &str| {
+        assert_eq!(error.code(), "invalid_args");
+        let shown = format!("{error:?} {error}");
+        assert!(shown.contains(want), "{want}: {shown}");
+        assert!(!shown.contains("ก"), "{shown}");
+    };
+    for blocks in [
+        vec![para(vec![json!("ok")]), para(vec![json!(doubled)])],
+        vec![
+            para(vec![json!("ok")]),
+            para(vec![claim(doubled, "fact", &[a])]),
+        ],
+    ] {
+        let error = call(&env.docx(), &env.ctx(), doc_args("d", blocks))
+            .await
+            .unwrap_err();
+        refused(error, "doubled_thai_mark U+0E48 block:2");
+    }
+    for cell in [json!(doubled), claim(doubled, "fact", &[a])] {
+        let error = call(
+            &env.xlsx(),
+            &env.ctx(),
+            json!({"name": "x", "sheets": [{"name": "S", "rows": [[null, cell]]}]}),
+        )
+        .await
+        .unwrap_err();
+        refused(error, "doubled_thai_mark U+0E48 cell:S!B1");
+    }
+    assert_eq!(env.output_versions().await, 0);
+}
+
+#[sqlx::test]
+async fn docx_and_xlsx_refuse_an_inline_that_starts_with_a_thai_mark_as_stray(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (_, a) = env.cited("แหล่ง").await;
+    for inlines in [
+        vec![json!("ก"), json!("\u{0E48}")],
+        vec![json!("ok"), claim("\u{0E48}12.5", "number", &[a])],
+    ] {
+        let error = call(&env.docx(), &env.ctx(), doc_args("d", vec![para(inlines)]))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.model_text(),
+            "invalid_args: stray_thai_mark U+0E48 block:1"
+        );
+    }
+    let error = call(
+        &env.xlsx(),
+        &env.ctx(),
+        json!({"name": "x", "sheets": [{"name": "S", "rows": [["ok", "\u{0E48}ก"]]}]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.model_text(),
+        "invalid_args: stray_thai_mark U+0E48 cell:S!B1"
+    );
+    assert_eq!(env.output_versions().await, 0);
+}
+
+#[sqlx::test]
+async fn the_agent_is_told_the_mark_and_place_of_a_docx_or_xlsx_refusal(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let error = call(
+        &env.docx(),
+        &env.ctx(),
+        doc_args(
+            "d",
+            vec![
+                para(vec![json!("ok")]),
+                para(vec![json!("ก\u{0E48}\u{0E33}\u{0E48}")]),
+            ],
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.model_text(),
+        "invalid_args: doubled_thai_mark U+0E48 block:2"
+    );
+    let error = call(
+        &env.xlsx(),
+        &env.ctx(),
+        json!({"name": "x", "sheets": [{"name": "S", "rows": [["ok", "ก\u{0E49}\u{0E49}"]]}]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.model_text(),
+        "invalid_args: doubled_thai_mark U+0E49 cell:S!B1"
+    );
+    // A rule of the content checks is named too, and an argument error stays bare.
+    let error = call(
+        &env.docx(),
+        &env.ctx(),
+        doc_args("d", vec![para(vec![json!(format!("{TYPED}\u{0E47}"))])]),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.model_text(), "invalid_args: thai_mark_order");
+    let error = call(&env.docx(), &env.ctx(), json!({"name": 5}))
+        .await
+        .unwrap_err();
+    assert_eq!(error.model_text(), "invalid_args");
+}
+
+#[sqlx::test]
+async fn xlsx_sheet_names_get_the_same_reorder(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let receipt = call(
+        &env.xlsx(),
+        &env.ctx(),
+        json!({"name": "x", "sheets": [{"name": TYPED, "rows": [["x"]]}]}),
+    )
+    .await
+    .unwrap();
+    let xml = parts(&env.bytes(&file_id(&receipt)).await)
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect::<String>();
+    assert!(xml.contains(LOGICAL) && !xml.contains(TYPED), "{xml}");
+}
+
+#[sqlx::test]
+async fn docx_and_xlsx_refuse_a_sara_am_split_from_its_consonant_as_stray(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let error = call(
+        &env.docx(),
+        &env.ctx(),
+        doc_args(
+            "d",
+            vec![para(vec![json!("ราคา น"), json!("\u{0E33}\u{0E49} ดี")])],
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.model_text(),
+        "invalid_args: stray_thai_mark U+0E33 block:1"
+    );
+    let error = call(
+        &env.xlsx(),
+        &env.ctx(),
+        json!({"name": "x", "sheets": [{"name": "S", "rows": [["น", "\u{0E33}\u{0E49}"]]}]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.model_text(),
+        "invalid_args: stray_thai_mark U+0E33 cell:S!B1"
+    );
+    assert_eq!(env.output_versions().await, 0);
+}

@@ -1101,6 +1101,47 @@ async fn successful_sibling_audited_when_another_fails(
     assert_eq!(rows[1].get::<String, _>("state"), "failed");
 }
 
+#[sqlx::test]
+async fn a_refusal_with_a_detail_shows_the_model_its_name_and_place_and_other_details_stay_hidden(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
+    let mut h = Harness::new(
+        pool,
+        vec![
+            turn(
+                "",
+                vec![call("a", "probe", json!({})), call("b", "other", json!({}))],
+            ),
+            turn("ok", vec![]),
+        ],
+    )
+    .await;
+    h.add(Probe::new("probe", SideEffect::Read).action(|_, _| {
+        async {
+            Err(ToolError::Refused(
+                "doubled_thai_mark U+0E48 block:3".into(),
+            ))
+        }
+        .boxed()
+    }));
+    h.add(Probe::new("other", SideEffect::Read).action(|_, _| {
+        async { Err(ToolError::InvalidArgs("detail the model never sees".into())) }.boxed()
+    }));
+    h.run().await.unwrap();
+    let results = tool_results(&h.fake);
+    assert_eq!(
+        results[0].2,
+        "invalid_args: doubled_thai_mark U+0E48 block:3"
+    );
+    assert_eq!(results[1].2, "invalid_args");
+    assert!(results[0].3 && results[1].3);
+    // The stored code is the bare one.
+    let rows = h.rows().await;
+    assert_eq!(rows[0].get::<String, _>("state"), "failed");
+}
+
 async fn revoke(ctx: &ToolCtx, pause: bool, grant: bool) {
     if grant {
         let other = SpaceId::new();

@@ -1,6 +1,8 @@
 //! `normalize_th`, `match_key`, the offset map and the PyThaiNLP port.
 
-use katwork_thai::{NORMALIZE_VERSION, match_key, normalize_pass, normalize_th, pythainlp_compat};
+use katwork_thai::{
+    NORMALIZE_VERSION, fix_sara_am_order, match_key, normalize_pass, normalize_th, pythainlp_compat,
+};
 use unicode_normalization::UnicodeNormalization;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -671,4 +673,126 @@ fn normalize_th_agrees_with_pythainlp_on_unspaced_thai() {
             .collect::<Vec<_>>()
             .join("\n")
     );
+}
+
+// ---- fix_sara_am_order: a tone mark typed after SARA AM goes in front of it ----
+
+#[test]
+fn a_tone_mark_after_sara_am_on_a_consonant_moves_in_front_of_it() {
+    for tone in ['\u{0E48}', '\u{0E49}', '\u{0E4A}', '\u{0E4B}'] {
+        let typed = format!("\u{0E01}\u{0E33}{tone}");
+        let want = format!("\u{0E01}{tone}\u{0E33}");
+        assert_eq!(fix_sara_am_order(&typed), want, "{tone:?}");
+    }
+    // Text around it stays, and every occurrence moves.
+    assert_eq!(
+        fix_sara_am_order("ราคา ก\u{0E33}\u{0E48} 12.5 ค\u{0E33}\u{0E49}x"),
+        "ราคา ก\u{0E48}\u{0E33} 12.5 ค\u{0E49}\u{0E33}x"
+    );
+    // Two different tone marks after SARA AM keep their order.
+    assert_eq!(
+        fix_sara_am_order("\u{0E01}\u{0E33}\u{0E48}\u{0E49}"),
+        "\u{0E01}\u{0E48}\u{0E49}\u{0E33}"
+    );
+}
+
+#[test]
+fn text_already_in_logical_order_is_returned_as_it_came() {
+    for text in [
+        "น้ำ",
+        "ก\u{0E48}\u{0E33}",
+        "น้ำประปา 12.5",
+        "",
+        "ก\u{0E33}",
+        "abc",
+    ] {
+        assert!(
+            matches!(fix_sara_am_order(text), std::borrow::Cow::Borrowed(t) if t == text),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn a_tone_mark_after_sara_am_with_no_consonant_before_stays_where_it_is() {
+    for text in [
+        "\u{0E33}\u{0E48}",
+        " \u{0E33}\u{0E48} ",
+        "a\u{0E33}\u{0E48}",
+        "\u{0E48}\u{0E33}\u{0E48}",
+        "1\u{0E33}\u{0E49}",
+    ] {
+        assert_eq!(fix_sara_am_order(text), text, "{text:?}");
+    }
+}
+
+#[test]
+fn the_sara_am_reorder_loses_nothing_and_agrees_with_the_match_key() {
+    let typed = "ก\u{0E33}\u{0E48}";
+    let fixed = fix_sara_am_order(typed);
+    assert_eq!(match_key(typed).text, match_key(&fixed).text);
+    // A mark after the tone mark: the key moves the tone past it, the reorder must not
+    // disagree with that.
+    for tail in ['\u{0E47}', '\u{0E38}', '\u{0E4C}', '\u{0E4D}', '\u{0E31}'] {
+        let text = format!("ก\u{0E33}\u{0E48}{tail}");
+        let fixed = fix_sara_am_order(&text);
+        assert_eq!(match_key(&text).text, match_key(&fixed).text, "{text:?}");
+    }
+    let alphabet = [
+        'ก', 'ค', 'ฤ', 'ฦ', 'เ', 'แ', '\u{0E33}', '\u{0E48}', '\u{0E49}', '\u{0E4A}', '\u{0E4B}',
+        '\u{0E47}', '\u{0E4C}', '\u{0E4D}', '\u{0E4E}', '\u{0E31}', '\u{0E32}', '\u{0E34}',
+        '\u{0E38}', '\u{0E3A}', '๑', '\u{200B}', ' ', 'a', '1',
+    ];
+    let mut rng = Rng(0x240);
+    for _ in 0..20_000 {
+        let text = rng.string(&alphabet, 14);
+        let once = fix_sara_am_order(&text).into_owned();
+        let mut before: Vec<char> = text.chars().collect();
+        let mut after: Vec<char> = once.chars().collect();
+        before.sort_unstable();
+        after.sort_unstable();
+        assert_eq!(before, after, "a permutation: {text:?}");
+        assert_eq!(fix_sara_am_order(&once), once, "idempotent: {text:?}");
+        // Only the four tone marks ever move: without them the text is as typed.
+        let bare = |t: &str| -> String {
+            t.chars()
+                .filter(|c| !('\u{0E48}'..='\u{0E4B}').contains(c))
+                .collect()
+        };
+        assert_eq!(bare(&text), bare(&once), "only tone marks move: {text:?}");
+        assert_eq!(
+            match_key(&text).text,
+            match_key(&once).text,
+            "the match key agrees: {text:?}"
+        );
+    }
+}
+
+#[test]
+fn only_the_four_tone_marks_move_in_front_of_sara_am() {
+    for mark in [
+        '\u{0E47}', '\u{0E4C}', '\u{0E4D}', '\u{0E4E}', '\u{0E31}', '\u{0E34}', '\u{0E38}',
+    ] {
+        let text = format!("ก\u{0E33}{mark}");
+        assert_eq!(fix_sara_am_order(&text), text, "{mark:?}");
+    }
+    for tone in ['\u{0E48}', '\u{0E4B}'] {
+        assert_eq!(
+            fix_sara_am_order(&format!("ก\u{0E33}{tone}")),
+            format!("ก{tone}\u{0E33}")
+        );
+    }
+}
+
+#[test]
+fn a_tone_still_moves_when_a_thanthakhat_follows_it() {
+    // `ก ำ tone ์`: the key agrees with the move, so it is made. A tone range widened to
+    // U+0E4C would move the thanthakhat too and the key guard would then refuse the move.
+    for tone in ['\u{0E48}', '\u{0E49}', '\u{0E4A}', '\u{0E4B}'] {
+        assert_eq!(
+            fix_sara_am_order(&format!("ก\u{0E33}{tone}\u{0E4C}")),
+            format!("ก{tone}\u{0E33}\u{0E4C}"),
+            "{tone:?}"
+        );
+    }
 }

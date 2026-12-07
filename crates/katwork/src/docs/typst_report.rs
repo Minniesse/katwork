@@ -135,49 +135,48 @@ pub fn strip_word_joiners(content: &mut DocContent) {
 /// block Typst writes with `/ActualText` then cannot be read back, which failed as `Internal`.
 /// Run by the tool after `check_doc`.
 pub fn check_pdf_content(content: &DocContent) -> Result<(), String> {
-    let texts = content.title.iter().map(String::as_str).chain(
-        content.blocks.iter().flat_map(block_runs).flat_map(|run| {
-            run.iter().map(|inline| match inline {
-                Inline::Text(text) => text.as_str(),
-                Inline::Claim(c) => c.claim.text.as_str(),
-            })
-        }),
-    );
-    for text in texts {
-        // A soft hyphen is in the fonts but Typst may draw it as a hyphen at a line break,
-        // which would put a hyphen inside a cited figure.
-        if let Some(c) = text
-            .chars()
-            .find(|&c| c == '\u{00AD}' || !typst_world::covers(c))
-        {
-            return Err(format!("unsupported_character U+{:04X}", c as u32));
+    // Every run with its place: the title is `block:0`, a block is `block:<n>` from 1.
+    let mut runs: Vec<(usize, Vec<(&str, bool)>)> = Vec::new();
+    if let Some(title) = &content.title {
+        runs.push((0, vec![(title.as_str(), false)]));
+    }
+    for (n, block) in content.blocks.iter().enumerate() {
+        for run in block_runs(block) {
+            let parts = run.iter().map(|inline| match inline {
+                Inline::Text(text) => (text.as_str(), false),
+                Inline::Claim(c) => (c.claim.text.as_str(), !c.claim.cite.is_empty()),
+            });
+            runs.push((n + 1, parts.collect()));
+        }
+    }
+    for (at, run) in &runs {
+        for (text, _) in run {
+            // A soft hyphen is in the fonts but Typst may draw it as a hyphen at a line break,
+            // which would put a hyphen inside a cited figure.
+            if let Some(c) = text
+                .chars()
+                .find(|&c| c == '\u{00AD}' || !typst_world::covers(c))
+            {
+                return Err(format!(
+                    "unsupported_character U+{:04X} block:{at}",
+                    c as u32
+                ));
+            }
         }
     }
     // The text layer's rule reads a line, so a mark is checked against the whole of its run (a
     // paragraph, a list item or a cell), whose inlines the reader joins. A cited claim is
     // followed by its footnote marker `[n]`, so a mark right after it stands on `]`.
-    let title = content.title.iter().map(|t| [t.as_str()]);
-    let runs = content.blocks.iter().flat_map(block_runs);
-    let check = |parts: &mut dyn Iterator<Item = (&str, bool)>| {
+    for (at, run) in &runs {
         let mut marks = StrayMarks::default();
-        for (text, cited) in parts {
+        for (text, cited) in run {
             if let Some(c) = text.chars().find_map(|c| marks.push(c)) {
-                return Err(format!("stray_thai_mark U+{:04X}", c as u32));
+                return Err(format!("stray_thai_mark U+{:04X} block:{at}", c as u32));
             }
-            if cited {
+            if *cited {
                 marks.push(']');
             }
         }
-        Ok(())
-    };
-    for t in title {
-        check(&mut t.into_iter().map(|t| (t, false)))?;
-    }
-    for run in runs {
-        check(&mut run.iter().map(|inline| match inline {
-            Inline::Text(text) => (text.as_str(), false),
-            Inline::Claim(c) => (c.claim.text.as_str(), !c.claim.cite.is_empty()),
-        }))?;
     }
     Ok(())
 }

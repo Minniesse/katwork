@@ -687,3 +687,93 @@ async fn verification_cancelled_during_its_insert_leaves_pool_clean(
     };
     pass::verify_version(&e, version).await.unwrap();
 }
+
+// ---- A claim reordered by the writers still matches its citation (#240 Done line) ----
+
+/// The source is typed `น` SARA AM tone mark (the order a typist or phone produces), and so is
+/// the claim; the writer stores the claim with the tone mark first. The pass must still read
+/// the claim back from the file and pass it against the unchanged source.
+async fn reordered_claim_passes(write: &str, pool: sqlx::PgPool) {
+    let typed = "ค่าน\u{0E33}\u{0E49} 12.5 บาท";
+    let logical = "ค่าน\u{0E49}\u{0E33} 12.5 บาท";
+    let dir = crate::files::TestDir::new();
+    let f = crate::support::Fixture::new(&pool).await;
+    f.live_lease(&pool).await;
+    let tenant = crate::files::tenant(&pool, &f).await;
+    let limits = katwork::docs::DocLimits {
+        call_timeout: std::time::Duration::from_secs(1_800),
+        ..katwork::docs::DocLimits::default()
+    };
+    let core = crate::files::core(&pool, &dir, limits);
+    let env = Env {
+        pool,
+        f,
+        tenant,
+        dir,
+        core,
+        cancel: tokio_util::sync::CancellationToken::new(),
+    };
+    let (src, cite) = env.cited(typed).await;
+    let ctx = katwork::agent::ToolCtx {
+        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(1_800),
+        ..env.ctx()
+    };
+    let claim = claim(typed, "number", &[cite]);
+    let (tool, args): (Box<dyn Tool>, Value) = match write {
+        "docx" => (
+            Box::new(katwork::docs::tools::WriteDocx::new(env.deps())),
+            json!({"name": "o", "content": {"blocks": [{"type": "paragraph", "text": [claim]}]}}),
+        ),
+        "xlsx" => (
+            Box::new(katwork::docs::tools::WriteXlsx::new(env.deps())),
+            json!({"name": "o", "sheets": [{"name": "S", "rows": [[claim]]}]}),
+        ),
+        _ => (
+            Box::new(katwork::docs::tools::WritePdfReport::new(env.deps())),
+            json!({"name": "o", "content": {"blocks": [{"type": "paragraph", "text": [claim]}]}}),
+        ),
+    };
+    let katwork::agent::ToolOutput::Text(receipt) = tool.call(&ctx, args).await.unwrap() else {
+        panic!("writers never ask");
+    };
+    let receipt: Value = serde_json::from_str(&receipt).unwrap();
+    let file: Uuid = receipt["file_id"].as_str().unwrap().parse().unwrap();
+    let version: Uuid = sqlx::query_scalar(
+        "SELECT id FROM artifact_versions WHERE artifact_id = $1 ORDER BY version DESC LIMIT 1",
+    )
+    .bind(file)
+    .fetch_one(&env.pool)
+    .await
+    .unwrap();
+    let ex = fake_over_real(&[&src]);
+    pass::verify_version(&env.env(&ex), ArtifactVersionId(version))
+        .await
+        .unwrap();
+    let report = env.report_json(ArtifactVersionId(version)).await;
+    let c = Env::by_text(&report, logical);
+    assert_eq!(c["status"], "passed", "{write}: {c}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_reordered_claim_in_a_docx_matches_its_citation(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    reordered_claim_passes("docx", crate::pool::patient(opts, conn).await).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_reordered_claim_in_an_xlsx_matches_its_citation(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    reordered_claim_passes("xlsx", crate::pool::patient(opts, conn).await).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_reordered_claim_in_a_pdf_report_matches_its_citation(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    reordered_claim_passes("pdf", crate::pool::patient(opts, conn).await).await;
+}

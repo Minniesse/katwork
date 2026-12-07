@@ -19,7 +19,7 @@ pub struct PageText {
 }
 
 /// Thai above and below marks: MAI HAN-AKAT, SARA I to PHINTHU, MAITAIKHU to YAMAKKAN.
-fn is_thai_mark(c: char) -> bool {
+pub(crate) fn is_thai_mark(c: char) -> bool {
     matches!(c, '\u{0E31}' | '\u{0E34}'..='\u{0E3A}' | '\u{0E47}'..='\u{0E4E}')
 }
 
