@@ -788,13 +788,17 @@ thread_local! {
 /// vertical table rule, the column groups it was drawn in (`crossed`), those the old widths would
 /// lay out differently (`differs`) and, per crossed group, the width each column needs to hold
 /// its widest crossing line (`need`, indexed by column, 0 where nothing crossed) and, per group,
-/// the width each column needs to keep a line that only just fit (`keep`, indexed the same way).
+/// the width each column needs to keep a line that only just fit (`keep`, indexed the same way)
+/// and the width each column needs to keep the line of every cell of one line that did not cross
+/// (`fit`, the same): a cell of one line may hold a word no narrower column can hold, while the
+/// lines of a cell of several are wrapped text, which a narrower column wraps again.
 #[derive(Default)]
 struct Scan {
     crossed: Vec<usize>,
     differs: Vec<usize>,
     need: BTreeMap<usize, Vec<f64>>,
     keep: BTreeMap<usize, Vec<f64>>,
+    fit: BTreeMap<usize, Vec<f64>>,
     crossings: bool,
 }
 
@@ -805,10 +809,11 @@ impl Scan {
     ///
     /// A crossed group with figures and room is in `differs`: it gets the old widths. A crossed
     /// group with none (`differs` is false for it: it is `auto` in both layouts, or has no room
-    /// to widen) gets `need` and `keep`, per column the larger of the two: on the retry a
-    /// neighbour whose line only just fit (its ink is in the inset) must keep its width, or the
-    /// widened column takes its room. If those together are wider than the page it gets `need`
-    /// alone, and if that is too wide, nothing.
+    /// to widen) gets the first of these that is no wider than the page, per column the largest
+    /// of the widths named: `need`, `fit` and `keep` (a neighbour whose one line fit keeps
+    /// its width, or the widened column squeezes it across its rule on the second draw);
+    /// `need` and `keep` (a neighbour whose line only just fit, its ink in the inset, keeps its
+    /// width); `need` alone. If `need` is too wide, nothing.
     fn fallback(&self, refused: &DocError) -> (Vec<usize>, BTreeMap<usize, Vec<f64>>) {
         match refused {
             DocError::TooComplex("overflow") if !self.crossed.is_empty() => {
@@ -824,12 +829,18 @@ impl Scan {
                     .filter(|group| !self.differs.contains(group))
                     .filter_map(|group| {
                         let need = self.need.get(group)?;
-                        let keep = self.keep.get(group).map_or(&[][..], Vec::as_slice);
-                        let at = |widths: &[f64], j: usize| widths.get(j).copied().unwrap_or(0.0);
-                        let merged: Vec<f64> = (0..need.len().max(keep.len()))
-                            .map(|j| at(need, j).max(at(keep, j)))
-                            .collect();
-                        [merged, need.clone()]
+                        let of = |widths: &BTreeMap<usize, Vec<f64>>| {
+                            widths.get(group).map_or(Vec::new(), Clone::clone)
+                        };
+                        let widest = |a: &[f64], b: &[f64]| -> Vec<f64> {
+                            let at = |w: &[f64], j: usize| w.get(j).copied().unwrap_or(0.0);
+                            (0..a.len().max(b.len()))
+                                .map(|j| at(a, j).max(at(b, j)))
+                                .collect()
+                        };
+                        let kept = widest(need, &of(&self.keep));
+                        let all = widest(&kept, &of(&self.fit));
+                        [all, kept, need.clone()]
                             .into_iter()
                             .find(|widths| widths.iter().sum::<f64>() <= TEXT_WIDTH_PT)
                             .map(|widths| (*group, widths))
@@ -1091,6 +1102,28 @@ fn measure(
     ink: (f64, f64),
     group: usize,
 ) {
+    if let Some((column, width)) = column_width(rules, line, ink, group) {
+        record(need, group, column, width);
+    }
+}
+
+/// Sets `widths[column]` of `group` to at least `width`.
+fn record(widths: &mut BTreeMap<usize, Vec<f64>>, group: usize, column: usize, width: f64) {
+    let widths = widths.entry(group).or_default();
+    if widths.len() <= column {
+        widths.resize(column + 1, 0.0);
+    }
+    widths[column] = widths[column].max(width);
+}
+
+/// The column of `line` among the rules of `group` and the width it needs to hold the line's ink
+/// (see `measure`).
+fn column_width(
+    rules: &[(f64, f64, f64, f64, Option<usize>)],
+    line: &Line,
+    ink: (f64, f64),
+    group: usize,
+) -> Option<(usize, f64)> {
     let mut xs: Vec<f64> = Vec::new();
     for rule in rules.iter().filter(|rule| rule.4 == Some(group)) {
         if xs.last().is_none_or(|last| rule.0 - last > 0.01) {
@@ -1114,14 +1147,8 @@ fn measure(
         },
         |cell| cell.1,
     );
-    let Some(column) = xs.iter().position(|x| (x - left).abs() <= 0.01) else {
-        return;
-    };
-    let widths = need.entry(group).or_default();
-    if widths.len() <= column {
-        widths.resize(column + 1, 0.0);
-    }
-    widths[column] = widths[column].max(ink.1 - left + CELL_INSET_PT + 0.5);
+    let column = xs.iter().position(|x| (x - left).abs() <= 0.01)?;
+    Some((column, ink.1 - left + CELL_INSET_PT + 0.5))
 }
 
 /// Finds the lines of text whose ink crosses a vertical table rule on their page, or leaves the
@@ -1139,6 +1166,9 @@ fn scan(document: &PagedDocument) -> Scan {
     let mut seen = Scan::default();
     let mut current = None;
     let mut cells = HashMap::new();
+    // Per cell: its lines (over all pages) and, from its last line that did not cross, the group,
+    // column and width that line needs. A cell of one line is a word or a phrase that fit.
+    let mut lone: HashMap<usize, (usize, Option<(usize, usize, f64)>)> = HashMap::new();
     for page in document.pages() {
         let mut walk = Walk {
             rules: Vec::new(),
@@ -1170,7 +1200,15 @@ fn scan(document: &PagedDocument) -> Scan {
                 let (own, far) = borders(&walk.rules, left, line.group, line.baseline);
                 (leaves(ink, own, far), far)
             });
-            if hit || outside || ink.1 > right {
+            let crossed = hit || outside || ink.1 > right;
+            if let (Some(group), Some((cell, _))) = (line.group, line.cell) {
+                let entry = lone.entry(cell).or_default();
+                entry.0 += 1;
+                entry.1 = column_width(&walk.rules, &line, ink, group)
+                    .filter(|_| !crossed)
+                    .map(|(column, width)| (group, column, width));
+            }
+            if crossed {
                 seen.crossings = true;
                 if let Some(group) = line.group {
                     if !seen.crossed.contains(&group) {
@@ -1185,6 +1223,11 @@ fn scan(document: &PagedDocument) -> Scan {
                 // fits naturally ends its ink at or before it.
                 measure(&mut seen.keep, &walk.rules, &line, ink, group);
             }
+        }
+    }
+    for (_, (_, lone)) in lone.into_iter().filter(|(_, (lines, _))| *lines == 1) {
+        if let Some((group, column, width)) = lone {
+            record(&mut seen.fit, group, column, width);
         }
     }
     seen
@@ -1829,8 +1872,7 @@ mod tests {
         let seen = first_scan(&c);
         assert_eq!(seen.crossed, [0]);
         assert!(seen.differs.is_empty());
-        let (_, need) = seen.fallback(&DocError::TooComplex("overflow"));
-        let sum: f64 = need[&0].iter().sum();
+        let sum: f64 = seen.need[&0].iter().sum();
         let empty_column = 2.0 * CELL_INSET_PT;
         assert!(
             sum + W_NATURAL + empty_column + PROSE_NARROWEST <= TEXT_WIDTH_PT,
