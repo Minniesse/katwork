@@ -2477,7 +2477,10 @@ fn a_table_that_overflows_leaves_the_widths_of_the_other_tables_alone() {
     ]));
     let rendered = render_pdf_report(&c, &[], &DocLimits::default())
         .unwrap_or_else(|e| panic!("the report is refused: {e:?}"));
-    let lines = lines_of(&pdf_text(&rendered.bytes));
+    let lines: Vec<String> = lines_of(&pdf_text(&rendered.bytes))
+        .iter()
+        .map(|l| l.replace(['\u{200B}', '\u{2060}'], ""))
+        .collect();
     assert!(
         lines.iter().any(|l| l.contains("2019\u{2013}2023")),
         "the range of the healthy table is broken across lines: {lines:?}"

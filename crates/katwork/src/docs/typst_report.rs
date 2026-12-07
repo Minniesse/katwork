@@ -531,7 +531,7 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
     let mut blocks = Vec::with_capacity(content.blocks.len());
     let mut order = Vec::new();
     let mut next = 0usize;
-    for block in &content.blocks {
+    for (index, block) in content.blocks.iter().enumerate() {
         match block {
             ContentBlock::Heading { level, text } => {
                 blocks.push(json!({"type": "heading", "level": level, "text": inlines_value(text, HEADING_FIT, false)}));
@@ -600,6 +600,7 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
                     }
                     blocks.push(json!({
                         "type": "table",
+                        "block": index,
                         "size": size,
                         "head": !header.is_empty(),
                         "rows": shown,
@@ -623,7 +624,7 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
 fn data(
     content: &DocContent,
     sources: &[CitationRow],
-    fixed_only: bool,
+    fixed: &[usize],
 ) -> Result<(Vec<u8>, Vec<usize>), DocError> {
     let by_id: HashMap<CitationId, &CitationRow> =
         sources.iter().map(|row| (row.id, row)).collect();
@@ -640,7 +641,7 @@ fn data(
     let (blocks, order) = lay_out(content);
     let title = content.title.as_deref().map(|t| soften(t, HEADING_FIT));
     let bytes = serde_json::to_vec(
-        &json!({"title": title, "blocks": blocks, "sources": listed, "fixed_only": fixed_only}),
+        &json!({"title": title, "blocks": blocks, "sources": listed, "fixed": fixed}),
     )
     .map_err(|_| DocError::Internal)?;
     Ok((bytes, order))
@@ -649,7 +650,7 @@ fn data(
 /// `data`'s JSON, for tests that build a World of their own.
 #[doc(hidden)]
 pub fn report_data(content: &DocContent, sources: &[CitationRow]) -> Result<Vec<u8>, DocError> {
-    data(content, sources, false).map(|(bytes, _)| bytes)
+    data(content, sources, &[]).map(|(bytes, _)| bytes)
 }
 
 /// Refuses a table cell that holds a run of figures, or a piece the template cannot break (a
@@ -718,17 +719,17 @@ fn lines_overlap(blocks: &[Block]) -> bool {
 }
 
 /// One compile and export of `content`, read back and checked for text off the page or lines on
-/// top of each other. `fixed_only` makes the template give every figure column only its widest
-/// piece. Returns the PDF, what the reader found in it and the order the claims are drawn in.
+/// top of each other. `fixed` lists the blocks whose tables the template gives every figure
+/// column only its widest piece. Returns the PDF, what the reader found in it and the order the claims are drawn in.
 fn draw(
     content: &DocContent,
     sources: &[CitationRow],
     limits: &DocLimits,
-    fixed_only: bool,
+    fixed: &[usize],
 ) -> Result<(Vec<u8>, super::Extracted, Vec<usize>), DocError> {
     #[cfg(test)]
     DRAWS.with(|draws| draws.set(draws.get() + 1));
-    let (data, order) = data(content, sources, fixed_only)?;
+    let (data, order) = data(content, sources, fixed)?;
     let world = ReportWorld::new(data);
     let _evict = EvictOnDrop;
     let compiled = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -776,6 +777,63 @@ fn draw(
     Ok((bytes, extracted, order))
 }
 
+/// The indexes of the tables the fallback can lay out differently: one with a figure, or one
+/// with a Thai letter and a second column to share the page with (the template reserves width
+/// for those and for nothing else, and a lone column of Thai has the same width either way).
+fn retry_tables(content: &DocContent) -> Vec<usize> {
+    let thai = |c: char| ('\u{0E00}'..='\u{0E7F}').contains(&c);
+    let has_thai = |cell: &Vec<Inline>| {
+        cell.iter().any(|inline| match inline {
+            Inline::Text(text) => text.chars().any(thai),
+            Inline::Claim(c) => c.claim.text.chars().any(thai),
+        })
+    };
+    content
+        .blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(index, block)| match block {
+            ContentBlock::Table { header, rows } => {
+                let cells = || std::iter::once(header).chain(rows).flatten();
+                let wide = std::iter::once(header).chain(rows).any(|row| row.len() > 1);
+                (cells().any(|cell| cell_figures(cell, BODY_FIT) != json!([]))
+                    || (wide && cells().any(has_thai)))
+                .then_some(index)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The tables to draw again after `refused` (`overflow` or `pages`) with the width of the widest
+/// piece of each figure, none when no table could be drawn any other way. A table with no figure
+/// and no Thai has the same widths either way. With one table that might have caused an `overflow` it is that
+/// one; with several, each is drawn alone, as its layout does not depend on the others, and those
+/// that overflow alone are returned. A `pages` refusal cannot be traced to a table: all of them.
+fn fallback_tables(
+    content: &DocContent,
+    sources: &[CitationRow],
+    limits: &DocLimits,
+    refused: &DocError,
+) -> Vec<usize> {
+    let candidates = retry_tables(content);
+    if candidates.len() < 2 || *refused == DocError::TooComplex("pages") {
+        return candidates;
+    }
+    candidates
+        .into_iter()
+        .filter(|&index| {
+            let mut alone = content.clone();
+            alone.title = None;
+            alone.blocks = vec![content.blocks[index].clone()];
+            matches!(
+                draw(&alone, sources, limits, &[]),
+                Err(DocError::TooComplex("overflow"))
+            )
+        })
+        .collect()
+}
+
 /// Renders `content` as an A4 PDF/A-2b report, with each citation a footnote after its claim.
 /// In order: refuses more than `MAX_FOOTNOTES` citation references and an estimate far past
 /// `limits.max_output_pages`; compiles (the World's font hook is the deadline's backstop);
@@ -800,14 +858,17 @@ pub fn render_pdf_report(
         return Err(DocError::TooComplex("pages"));
     }
     check_cell_figures(content)?;
-    // A table gets the width of its whole figures when it has room. If that layout overflows, the
-    // table is drawn once more with the width of the widest piece of each figure, as before.
-    let has_table = content
-        .blocks
-        .iter()
-        .any(|block| matches!(block, ContentBlock::Table { .. }));
-    let (bytes, extracted, order) = match draw(content, sources, limits, false) {
-        Err(DocError::TooComplex("overflow")) if has_table => draw(content, sources, limits, true)?,
+    // A table gets the width of its whole figures when it has room. If that layout is refused, the
+    // tables that caused it are drawn once more with the width of the widest piece of each figure,
+    // as before, and the rest of the report keeps its widths.
+    let (bytes, extracted, order) = match draw(content, sources, limits, &[]) {
+        Err(error @ DocError::TooComplex("overflow" | "pages")) => {
+            let tables = fallback_tables(content, sources, limits, &error);
+            if tables.is_empty() {
+                return Err(error);
+            }
+            draw(content, sources, limits, &tables)?
+        }
         drawn => drawn?,
     };
     let pages = PdfPages::new(&extracted, true)?;

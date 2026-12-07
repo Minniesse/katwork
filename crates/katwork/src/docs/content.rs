@@ -886,9 +886,11 @@ const FIGURE_UNIT_LETTERS: usize = 3;
 /// The units and currency codes that stay with the figure before them across a space (`12 kg`,
 /// `5 %`, `1,000 THB`), written as here: any other word after a figure (`12 and 13`) is prose and
 /// may start the next line.
-pub(crate) const FIGURE_UNITS: [&str; 22] = [
-    "%", "\u{2030}", "\u{00B0}", "kg", "g", "mg", "km", "m", "cm", "mm", "l", "ml", "h", "min",
-    "s", "ms", "USD", "THB", "EUR", "JPY", "GBP", "CNY",
+pub(crate) const FIGURE_UNITS: [&str; 49] = [
+    "%", "\u{2030}", "\u{00B0}", "kg", "g", "mg", "km", "m", "cm", "mm", "l", "ml", "L", "mL", "t",
+    "h", "min", "s", "ms", "kW", "kWh", "MW", "GW", "GB", "MB", "TB", "MHz", "M", "bn", "K", "B",
+    "pp", "bps", "USD", "THB", "EUR", "JPY", "GBP", "CNY", "SGD", "HKD", "AUD", "CHF", "MYR",
+    "KRW", "INR", "VND", "IDR", "PHP",
 ];
 /// The characters `unit_len` looks at: the longest unit and the one after it.
 pub(crate) const UNIT_WINDOW: usize = 4;
