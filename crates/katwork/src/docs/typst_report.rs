@@ -10,8 +10,9 @@ use std::collections::{BTreeMap, HashMap};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use typst::foundations::{Datetime, Dict, Label};
-use typst::introspection::{MetadataElem, Tag};
+use typst::introspection::{Location, MetadataElem, Tag};
 use typst::layout::{Frame, FrameItem, Transform};
+use typst::model::TableCell;
 use typst::utils::PicoStr;
 use typst::visualize::Geometry;
 use typst_layout::PagedDocument;
@@ -782,8 +783,45 @@ fn crosses(ink: (f64, f64), rule: f64, half: f64) -> bool {
     ink.0 <= rule + half && rule - half <= ink.1
 }
 
+/// Whether the ink of a line, from `ink.0` to `ink.1`, is not strictly inside the two strokes of
+/// the cell that drew it: it touches or passes the left border `left`, or the right border
+/// `right` when there is one. Each border is `(x, half stroke width)`. Touching counts, as in
+/// `crosses`.
+fn leaves(ink: (f64, f64), left: (f64, f64), right: Option<(f64, f64)>) -> bool {
+    ink.0 <= left.0 + left.1 || right.is_some_and(|right| right.0 - right.1 <= ink.1)
+}
+
+/// The borders of the cell whose left edge is at `left`, for a line of `group` on `baseline`: the
+/// left one is the rule within 0.01 pt of `left` (half width 0 when there is none), the right one
+/// the nearest rule right of it. `rules` is sorted by x; only a rule whose span covers the
+/// baseline counts.
+fn borders(
+    rules: &[(f64, f64, f64, f64, Option<usize>)],
+    left: f64,
+    group: Option<usize>,
+    baseline: f64,
+) -> ((f64, f64), Option<(f64, f64)>) {
+    let covers = |rule: &&(f64, f64, f64, f64, Option<usize>)| {
+        rule.4 == group && rule.1 <= baseline && baseline <= rule.2
+    };
+    let first = rules.partition_point(|rule| rule.0 < left - 0.01);
+    let own = rules[first..]
+        .iter()
+        .take_while(|rule| rule.0 <= left + 0.01)
+        .find(covers)
+        .map_or((left, 0.0), |rule| (rule.0, rule.3));
+    let after = rules.partition_point(|rule| rule.0 <= left + 0.01);
+    let right = rules[after..]
+        .iter()
+        .find(covers)
+        .map(|rule| (rule.0, rule.3));
+    (own, right)
+}
+
 /// One text run of a page: where its advance starts and ends, the ink of its glyphs (`None` for
-/// a run of spaces, which draws nothing), its baseline, its font size and its column group.
+/// a run of spaces, which draws nothing), its baseline, its font size, its column group and the
+/// table cell that drew it: the cell's number and the page x of its left edge (`None` outside a
+/// table cell).
 struct Run {
     x0: f64,
     x1: f64,
@@ -791,19 +829,22 @@ struct Run {
     baseline: f64,
     size: f64,
     group: Option<usize>,
+    cell: Option<(usize, f64)>,
 }
 
-/// Runs whose advances meet, joined: how Typst draws one line of text that changed font, script
-/// or weight, or took a footnote mark.
+/// Runs of one cell whose advances meet, joined: how Typst draws one line of text that changed
+/// font, script or weight, or took a footnote mark. Runs of different cells never join.
 struct Line {
     x0: f64,
     ink: Option<(f64, f64)>,
     baseline: f64,
     group: Option<usize>,
+    cell: Option<(usize, f64)>,
 }
 
-/// Joins the runs whose advances abut (`<= 0.01` pt apart) and whose baselines are at most one
-/// font size apart (a footnote mark sits on a raised baseline). The ink of a line is the union
+/// Joins the runs of one cell whose advances abut (`<= 0.01` pt apart) and whose baselines are at
+/// most one font size apart (a footnote mark sits on a raised baseline). A run of the next cell
+/// that starts where this one's spaces end is another line. The ink of a line is the union
 /// of its runs' ink; a run of spaces joins and adds none, so trailing spaces never count.
 fn lines(runs: &mut [Run]) -> Vec<Line> {
     runs.sort_by(|a, b| a.x0.total_cmp(&b.x0));
@@ -818,6 +859,7 @@ fn lines(runs: &mut [Run]) -> Vec<Line> {
                 let (_, end, baseline, size) = out[i];
                 (run.x0 - end).abs() <= 0.01
                     && (run.baseline - baseline).abs() <= run.size.max(size)
+                    && out[i].0.cell.map(|c| c.0) == run.cell.map(|c| c.0)
             })
         });
         let at = match near {
@@ -840,6 +882,7 @@ fn lines(runs: &mut [Run]) -> Vec<Line> {
                         ink: run.ink,
                         baseline: run.baseline,
                         group: run.group,
+                        cell: run.cell,
                     },
                     run.x1,
                     run.baseline,
@@ -855,12 +898,21 @@ fn lines(runs: &mut [Run]) -> Vec<Line> {
 
 /// The vertical rules `(x, y0, y1, half stroke width, group)` and text runs of one page, in the
 /// page's own coordinates, with the group of the last `kw-table` marker before each.
+///
+/// A run is tied to its table cell by the cell's own tags: the grid layouter puts a `TableCell`
+/// start tag first in the cell's frame and its end tag last, so the items between them are the
+/// cell's. A cell split across pages has both tags, empty, on its first page, and each page's
+/// piece of it is a group whose `parent` is the cell. `cells` numbers the cells seen, over all
+/// pages.
 struct Walk {
     rules: Vec<(f64, f64, f64, f64, Option<usize>)>,
     runs: Vec<Run>,
     current: Option<usize>,
     differs: Vec<usize>,
     label: Label,
+    cells: HashMap<Location, usize>,
+    cell: Option<(usize, f64)>,
+    cell_at: Option<Location>,
 }
 
 impl Walk {
@@ -871,7 +923,18 @@ impl Walk {
                     let inner = ts
                         .pre_concat(Transform::translate(pos.x, pos.y))
                         .pre_concat(group.transform);
+                    // A group that is a piece of a cell sits at the cell's left edge. Any other
+                    // group (a footnote entry, a placed item) keeps the cell it is in.
+                    let saved = self.cell;
+                    if let Some(id) = group
+                        .parent
+                        .as_ref()
+                        .and_then(|parent| self.cells.get(&parent.location))
+                    {
+                        self.cell = Some((*id, pos.transform(ts).x.to_pt()));
+                    }
                     self.frame(&group.frame, inner);
+                    self.cell = saved;
                 }
                 FrameItem::Shape(shape, _) => {
                     if let Geometry::Line(line) = &shape.geometry
@@ -908,7 +971,23 @@ impl Walk {
                         baseline: at.y.to_pt(),
                         size: text.size.to_pt(),
                         group: self.current,
+                        cell: self.cell,
                     });
+                }
+                FrameItem::Tag(Tag::Start(content, _))
+                    if content.to_packed::<TableCell>().is_some() =>
+                {
+                    if let Some(location) = content.location() {
+                        let next = self.cells.len();
+                        let id = *self.cells.entry(location).or_insert(next);
+                        self.cell = Some((id, pos.transform(ts).x.to_pt()));
+                        self.cell_at = Some(location);
+                    }
+                }
+                // Match the location: the footnote marks inside a cell have tags of their own.
+                FrameItem::Tag(Tag::End(location, ..)) if self.cell_at == Some(*location) => {
+                    self.cell = None;
+                    self.cell_at = None;
                 }
                 FrameItem::Tag(Tag::Start(content, _)) if content.label() == Some(self.label) => {
                     let meta = content
@@ -932,8 +1011,8 @@ impl Walk {
 }
 
 /// Records in `need` the width the column of a crossing line must have to hold its ink: from the
-/// nearest rule of `group` at or left of the line's start (the column's left border, which is a
-/// rule, so the first column is index 0) to the end of its ink, plus the right inset and half a
+/// left border of the line's cell, or the nearest rule of `group` at or left of the line's start
+/// when it has none (the column's left border is a rule, so the first column is index 0) to the end of its ink, plus the right inset and half a
 /// point. The column's index is that rule's place among the group's distinct rules on the page.
 fn measure(
     need: &mut BTreeMap<usize, Vec<f64>>,
@@ -948,16 +1027,23 @@ fn measure(
             xs.push(rule.0);
         }
     }
-    let left = rules
-        .iter()
-        .filter(|rule| {
-            rule.4 == Some(group)
-                && rule.0 <= line.x0
-                && rule.1 <= line.baseline
-                && line.baseline <= rule.2
-        })
-        .map(|rule| rule.0)
-        .fold(f64::NAN, f64::max);
+    // The cell's own left edge, when the line has one: an earlier run of the cell may have pushed
+    // the line's start past a rule that is not the cell's.
+    let left = line.cell.map_or_else(
+        || {
+            rules
+                .iter()
+                .filter(|rule| {
+                    rule.4 == Some(group)
+                        && rule.0 <= line.x0
+                        && rule.1 <= line.baseline
+                        && line.baseline <= rule.2
+                })
+                .map(|rule| rule.0)
+                .fold(f64::NAN, f64::max)
+        },
+        |cell| cell.1,
+    );
     let Some(column) = xs.iter().position(|x| (x - left).abs() <= 0.01) else {
         return;
     };
@@ -968,7 +1054,9 @@ fn measure(
     widths[column] = widths[column].max(ink.1 - left + CELL_INSET_PT + 0.5);
 }
 
-/// Finds the lines of text whose ink crosses a vertical table rule on their page, or ends past
+/// Finds the lines of text whose ink crosses a vertical table rule on their page, or leaves the
+/// strokes of the cell that drew it (against the borders of that cell: a figure pushed right by
+/// leading spaces has its advance in its cell and its ink in the next), or ends past
 /// the right margin: a Thai word the line breaker cannot break, or a figure wider than its
 /// column, is drawn over the next cell. Ink, not advance: the box of the glyphs Typst draws, so
 /// the spaces after a figure and the side bearing of a letter at the cell's edge do not count,
@@ -980,6 +1068,7 @@ fn measure(
 fn scan(document: &PagedDocument) -> Scan {
     let mut seen = Scan::default();
     let mut current = None;
+    let mut cells = HashMap::new();
     for page in document.pages() {
         let mut walk = Walk {
             rules: Vec::new(),
@@ -987,9 +1076,13 @@ fn scan(document: &PagedDocument) -> Scan {
             current,
             differs: std::mem::take(&mut seen.differs),
             label: Label::new(PicoStr::intern("kw-table")).expect("a label"),
+            cells: std::mem::take(&mut cells),
+            cell: None,
+            cell_at: None,
         };
         walk.frame(&page.frame, Transform::identity());
         current = walk.current;
+        cells = std::mem::take(&mut walk.cells);
         seen.differs = std::mem::take(&mut walk.differs);
         let right = page.frame.width().to_pt() - f64::from(PAGE_MARGIN_PT) + 2.0;
         walk.rules.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -1003,7 +1096,11 @@ fn scan(document: &PagedDocument) -> Scan {
                 .any(|&(x, y0, y1, half, _)| {
                     crosses(ink, x, half) && y0 <= line.baseline && line.baseline <= y1
                 });
-            if hit || ink.1 > right {
+            let outside = line.cell.is_some_and(|(_, left)| {
+                let (own, far) = borders(&walk.rules, left, line.group, line.baseline);
+                leaves(ink, own, far)
+            });
+            if hit || outside || ink.1 > right {
                 seen.crossings = true;
                 if let Some(group) = line.group {
                     if !seen.crossed.contains(&group) {
@@ -1356,6 +1453,7 @@ mod tests {
             baseline,
             size,
             group: None,
+            cell: None,
         }
     }
 
@@ -1399,6 +1497,78 @@ mod tests {
             run(150.0, 190.0, Some((151.0, 189.0)), 214.85, 11.0),
         ];
         assert_eq!(lines(&mut rows).len(), 2);
+        // Two runs whose advances abut in two cells are two lines; in one cell, one.
+        let abut = |cells: [(usize, f64); 2]| {
+            let mut runs = [
+                Run {
+                    cell: Some(cells[0]),
+                    ..run(100.0, 120.0, Some((101.0, 119.0)), 200.0, 11.0)
+                },
+                Run {
+                    cell: Some(cells[1]),
+                    ..run(120.0, 150.0, Some((121.0, 149.0)), 200.0, 11.0)
+                },
+            ];
+            lines(&mut runs).len()
+        };
+        assert_eq!(abut([(0, 90.0), (1, 140.0)]), 2);
+        assert_eq!(abut([(0, 90.0), (0, 90.0)]), 1);
+    }
+
+    #[test]
+    fn ink_outside_its_cell_leaves_it() {
+        // Codex's `1`: the advance starts in the cell, the ink is past the cell's right rule.
+        assert!(leaves((82.997, 86.836), (70.866, 0.5), Some((80.916, 0.5))));
+        // `42`, in the first column (its left border is the table's left rule).
+        assert!(!leaves(
+            (72.562, 81.562),
+            (70.866, 0.5),
+            Some((83.941, 0.5))
+        ));
+        // `Control`, in the next cell.
+        assert!(!leaves((86.222, 120.0), (83.941, 0.5), Some((140.0, 0.5))));
+        // Ink that touches the left stroke leaves, as ink that touches the right one does.
+        assert!(leaves((71.366, 80.0), (70.866, 0.5), Some((83.941, 0.5))));
+        assert!(leaves((72.0, 83.441), (70.866, 0.5), Some((83.941, 0.5))));
+        // No right border: only the left one counts.
+        assert!(!leaves((90.0, 400.0), (70.866, 0.5), None));
+    }
+
+    #[test]
+    fn every_run_of_a_row_split_across_pages_belongs_to_a_cell() {
+        // One row whose first cell runs over a page: its second page is a piece of the cell.
+        let c = table_of(json!([[[PROSE9.repeat(120)], ["x"]]]));
+        let world = ReportWorld::new(report_data(&c, &[]).unwrap());
+        let document = typst::compile::<PagedDocument>(&world).output.unwrap();
+        assert!(document.pages().len() >= 2);
+        let mut cells = HashMap::new();
+        let mut current = None;
+        for (index, page) in document.pages().iter().enumerate() {
+            let mut walk = Walk {
+                rules: Vec::new(),
+                runs: Vec::new(),
+                current,
+                differs: Vec::new(),
+                label: Label::new(PicoStr::intern("kw-table")).expect("a label"),
+                cells: std::mem::take(&mut cells),
+                cell: None,
+                cell_at: None,
+            };
+            walk.frame(&page.frame, Transform::identity());
+            current = walk.current;
+            cells = std::mem::take(&mut walk.cells);
+            assert!(!walk.runs.is_empty(), "page {}", index + 1);
+            for run in &walk.runs {
+                let (_, left) = run
+                    .cell
+                    .unwrap_or_else(|| panic!("a run of page {} has no cell", index + 1));
+                assert!(
+                    walk.rules.iter().any(|rule| (rule.0 - left).abs() <= 0.01),
+                    "page {}: no rule at {left}",
+                    index + 1
+                );
+            }
+        }
     }
 
     const CHAIN: &str = "100,000\u{2192}\u{2013}200,000\u{2192}\u{2013}300,000\u{2192}\u{2013}400,000\u{2192}\u{2013}500,000";

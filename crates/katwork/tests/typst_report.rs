@@ -2848,17 +2848,6 @@ const MONTHLY: &str =
     "Monthly operating expenses for the regional office including facilities and payroll";
 const THAI_LINE: &str = "รายงานผลการดำเนินงานประจำเดือนสำหรับหน่วยงานในพื้นที่และสรุปค่าใช้จ่าย";
 
-/// A figure pushed right by five no-break spaces, in the first cell of a crowded row: the spaces
-/// and the `1` are one run, whose advance starts inside the cell and whose ink starts past its
-/// right rule. The second row puts text under the second cell, so the first row is the only one
-/// that can overlap anything.
-fn nbsp() -> DocContent {
-    content(json!([{"type": "table", "header": [], "rows": [
-        [["\u{a0}".repeat(5), "1"], [""], [CHAIN], [CHAIN], [MONTHLY], [THAI_LINE]],
-        [[""], ["Statement of operating expenses or service costs"], [""], [""], [""], [""]],
-    ]}]))
-}
-
 /// A figure with three trailing spaces beside a label: the advance of the spaces ends 0.01 pt
 /// from the label's, so the two runs abut though the rule between the cells runs through the
 /// spaces.
@@ -2899,7 +2888,13 @@ fn a_figure_with_trailing_spaces_beside_a_label_is_drawn() {
         .unwrap_or_else(|e| panic!("the table is refused: {e:?}"));
     let lines = without_joiners(&pdf_text(&rendered.bytes));
     assert!(lines.iter().any(|l| l.contains("42")), "{lines:?}");
-    assert!(lines.iter().any(|l| l.contains("Control")), "{lines:?}");
+    // The label's column is 28 pt wide, so the word wraps (`Contr` / `ol`) in the drawn table.
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.replace('\n', "").contains("Control")),
+        "{lines:?}"
+    );
 }
 
 #[test]
