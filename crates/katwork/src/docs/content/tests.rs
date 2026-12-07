@@ -1200,14 +1200,37 @@ fn a_slash_or_a_semicolon_between_figures_breaks_after_it_and_a_unit_stays_with_
 }
 
 #[test]
-fn a_date_or_a_date_range_is_one_figure_and_never_broken() {
+fn a_date_is_one_figure_and_never_broken() {
     // The scanner reads each as one date. Parts of a date are no figures of their own.
-    for run in [
-        "1/1/2024",
-        "1/1/2024\u{2013}31/12/2024",
-        "2024-01-01\u{2013}2024-12-31",
-    ] {
+    for run in ["1/1/2024", "2024-01-01", "1/2/2569", "31/12/2569"] {
         assert_eq!(pieces(run), [run], "{run}");
+    }
+}
+
+#[test]
+fn a_date_range_breaks_after_its_dash_and_each_date_stays_whole() {
+    // A range was one unbreakable figure, so a narrow cell could not hold it and the report was
+    // refused. The dash ends the first piece, as a line breaks after a dash; the slash rule for
+    // units (`mg/kg`) does not glue the dates, and a hyphen inside a date is no break.
+    for (run, expected) in [
+        (
+            "1/1/2024\u{2013}31/12/2024",
+            vec!["1/1/2024\u{2013}", "31/12/2024"],
+        ),
+        (
+            "1/2/2569\u{2013}31/12/2569",
+            vec!["1/2/2569\u{2013}", "31/12/2569"],
+        ),
+        (
+            "2024-01-01\u{2013}2024-12-31",
+            vec!["2024-01-01\u{2013}", "2024-12-31"],
+        ),
+        (
+            "1Jan2024\u{2013}31Dec2024",
+            vec!["1Jan2024\u{2013}", "31Dec2024"],
+        ),
+    ] {
+        assert_eq!(pieces(run), expected, "{run}");
     }
 }
 
@@ -1246,10 +1269,7 @@ fn a_figure_inside_a_span_with_many_letters_stays_whole_and_only_the_letters_bre
         assert!(found.iter().any(|p| p == whole), "{run}: {found:?}");
     }
     // A date is one figure, letters and all.
-    assert_eq!(
-        pieces("1Jan2024\u{2013}31Dec2024"),
-        ["1Jan2024\u{2013}31Dec2024"]
-    );
+    assert_eq!(pieces("1Jan2024"), ["1Jan2024"]);
 }
 
 #[test]

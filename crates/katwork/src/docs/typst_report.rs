@@ -1810,4 +1810,55 @@ mod tests {
         assert_eq!(refused.map(|_| ()), Err(DocError::TooComplex("overflow")));
         assert_eq!(DRAWS.with(|draws| draws.get()), 2);
     }
+
+    /// Pairs of a consonant and a tone mark in the crossing cell of the #251 fixture.
+    const A_PAIRS: usize = 44;
+
+    #[test]
+    fn a_neighbour_that_fit_the_first_draw_keeps_its_width_when_a_column_is_widened() {
+        // The first column crosses its rule and is measured; the second (NAME) fits its column
+        // with room to spare on the first draw, so it is neither measured nor kept, and the
+        // widened column squeezes it across its rule on the second. A layout that gives both
+        // columns their widths exists (the sums below), so the report must render.
+        const W_NATURAL: f64 = 93.14; // NAME's ink (88.64 pt), both insets and half a point
+        const PROSE_NARROWEST: f64 = 36.04; // `foxtrot`, the widest word of PROSE9: ink 32.04 + 4
+        let c = table_of(json!([
+            [["\u{0e01}\u{0e48}".repeat(A_PAIRS)], [NAME], [""], [""]],
+            [[""], [""], [""], [PROSE9]],
+        ]));
+        let seen = first_scan(&c);
+        assert_eq!(seen.crossed, [0]);
+        assert!(seen.differs.is_empty());
+        let (_, need) = seen.fallback(&DocError::TooComplex("overflow"));
+        let sum: f64 = need[&0].iter().sum();
+        let empty_column = 2.0 * CELL_INSET_PT;
+        assert!(
+            sum + W_NATURAL + empty_column + PROSE_NARROWEST <= TEXT_WIDTH_PT,
+            "no layout fits: {sum}"
+        );
+        DRAWS.with(|draws| draws.set(0));
+        let rendered = render_pdf_report(&c, &[], &DocLimits::default());
+        assert_eq!(rendered.map(|_| ()), Ok(()));
+        assert_eq!(DRAWS.with(|draws| draws.get()), 2);
+    }
+
+    #[test]
+    fn the_retry_sends_the_measured_widths_alone_when_the_kept_widths_beside_them_do_not_fit() {
+        // `need` for a crossed column and `keep` for the neighbour that only just fit, as the
+        // renderer measured them; the page is `TEXT_WIDTH_PT` wide.
+        let scan = |keep: f64| Scan {
+            crossed: vec![0],
+            need: BTreeMap::from([(0, vec![300.0, 0.0])]),
+            keep: BTreeMap::from([(0, vec![0.0, keep])]),
+            ..Scan::default()
+        };
+        let overflow = DocError::TooComplex("overflow");
+        // 300 + 100 fits: the neighbour keeps its width.
+        let (_, sent) = scan(100.0).fallback(&overflow);
+        assert_eq!(sent[&0], [300.0, 100.0]);
+        // 300 + 200 does not: the measured widths go alone.
+        assert!(300.0 + 200.0 > TEXT_WIDTH_PT);
+        let (_, sent) = scan(200.0).fallback(&overflow);
+        assert_eq!(sent[&0], [300.0, 0.0]);
+    }
 }

@@ -3296,6 +3296,29 @@ fn a_table_of_amounts_with_currency_codes_renders_in_narrow_cells() {
 }
 
 #[test]
+fn a_row_of_date_ranges_renders_in_narrow_cells_with_each_date_whole() {
+    // Main refuses these in 6 and 8 columns: the range had no break point a narrow cell could
+    // use. It may now wrap at the dash, and each date stays on one line.
+    let dates = ["1/2/2569", "31/12/2569"];
+    let range = format!("{}\u{2013}{}", dates[0], dates[1]);
+    for width in [4, 6, 8, 10] {
+        let cells: Vec<Value> = (0..width).map(|_| json!([range])).collect();
+        let c = content(json!([{"type": "table", "header": [], "rows": [cells]}]));
+        let rendered = render_pdf_report(&c, &[], &DocLimits::default())
+            .unwrap_or_else(|e| panic!("{width} columns: {e:?}"));
+        let lines = lines_of(&pdf_text(&rendered.bytes));
+        for date in dates {
+            let whole: usize = lines
+                .iter()
+                .flat_map(|l| l.split('\n'))
+                .map(|l| key(l).matches(&key(date)).count())
+                .sum();
+            assert_eq!(whole, width, "{width}: {date}: {lines:?}");
+        }
+    }
+}
+
+#[test]
 fn a_footnote_name_of_a_leading_vowel_and_consonant_repeated_renders() {
     let id = CitationId::new();
     let thai_claim = claim("ค่าน้ำ 12.5 บาท", "number", &[id]);
