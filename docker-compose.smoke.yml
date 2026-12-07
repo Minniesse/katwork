@@ -7,6 +7,9 @@ services:
         CARGO_FEATURES: smoke-fixtures
     environment: &smoke-environment
       KATWORK_SMOKE_HOLD_SECS: "20"
+      # The restart smoke sets this for its own stack only: the first model call is held until the
+      # server is killed, and a restarted server (which finds the marker) is not held. Empty is off.
+      KATWORK_SMOKE_HOLD_ONCE: ${KATWORK_SMOKE_HOLD_ONCE:-}
       # The wedged-pool case sets these for its own stack only; empty is off.
       KATWORK_SMOKE_DOC_CALL_TIMEOUT_MS: ${KATWORK_SMOKE_DOC_CALL_TIMEOUT_MS:-}
       KATWORK_SMOKE_WEDGE_ONCE: ${KATWORK_SMOKE_WEDGE_ONCE:-}
