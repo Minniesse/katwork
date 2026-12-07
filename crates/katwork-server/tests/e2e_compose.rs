@@ -426,7 +426,8 @@ impl Stack {
     /// value `1`, simulate a loaded host so a change can be shown red before its fix (#249):
     /// `KATWORK_TEST_STALL_BEFORE_KILL` delays the kill past the old 20 s hold, and
     /// `KATWORK_TEST_KILL_LANDS_LATE` makes the kill land after the caller's next step would run.
-    async fn kill_katwork(&self) {
+    /// Returns the delayed kill's process under that switch; the caller checks it succeeded.
+    async fn kill_katwork(&self) -> Option<std::process::Child> {
         const STALL: Duration = Duration::from_secs(25);
         let plant = |name: &str| std::env::var(name).is_ok_and(|value| value == "1");
         let id = self.run(&["ps", "-q", "katwork"]).trim().to_owned();
@@ -450,9 +451,7 @@ impl Stack {
         // `docker inspect` takes the container's lock, which the daemon holds until that view is
         // saved, so once it reports false the list agrees.
         poll(|| docker(&["inspect", "--format", "{{.State.Running}}", &id]) == "false").await;
-        if let Some(kill) = late {
-            assert!(kill.wait_with_output().unwrap().status.success());
-        }
+        late
     }
     /// The server holds the first model call of its first run until it is killed, however long
     /// the harness takes (the fixed 20 s hold let a slow harness see the job answer first, #249).
@@ -948,7 +947,7 @@ async fn restart_smoke_posts_one_reply() {
     let thread = stack.thread().await;
     let job = stack.post(&thread).await;
     poll(|| stack.sql(&format!("SELECT count(*) FROM tasks t JOIN runs r ON r.task_id=t.id WHERE t.job_id='{job}' AND t.state='leased' AND r.state='running'")) == "1").await;
-    stack.kill_katwork().await;
+    let late_kill = stack.kill_katwork().await;
     stack.run(&["up", "-d", "--no-build", "katwork"]);
     stack.connect().await;
     stack.effective_smoke();
@@ -971,6 +970,9 @@ async fn restart_smoke_posts_one_reply() {
         stack.sql(&format!("SELECT status FROM jobs WHERE id='{job}'")),
         "answered"
     );
+    if let Some(kill) = late_kill {
+        assert!(kill.wait_with_output().unwrap().status.success());
+    }
 }
 
 #[tokio::test]
