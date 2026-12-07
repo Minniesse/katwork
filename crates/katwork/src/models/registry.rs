@@ -68,6 +68,22 @@ impl Registry {
                 .and_then(|value| value.parse::<u64>().ok())
                 .map(|seconds| FakeProvider::demo_held(std::time::Duration::from_secs(seconds)))
                 .unwrap_or(provider);
+            // A one-shot hold wins over the fixed one; the model guard's first-chunk limit must
+            // outlast it.
+            let timeouts = ModelTimeouts::HOSTED;
+            #[cfg(feature = "smoke-fixtures")]
+            let (provider, timeouts) = match std::env::var_os("KATWORK_SMOKE_HOLD_ONCE")
+                .filter(|marker| !marker.is_empty())
+            {
+                Some(marker) => (
+                    FakeProvider::demo_held_once(
+                        std::path::Path::new(&marker),
+                        std::time::Duration::from_secs(110),
+                    ),
+                    ModelTimeouts::LOCAL,
+                ),
+                None => (provider, timeouts),
+            };
             let provider: Arc<dyn ModelProvider> = Arc::new(provider);
             for (tier, max_output_tokens, _, _) in MODELS {
                 entries.push((
@@ -79,7 +95,7 @@ impl Registry {
                         max_output_tokens,
                         temperature: None,
                         price: None,
-                        timeouts: ModelTimeouts::HOSTED,
+                        timeouts,
                     },
                     provider.clone(),
                 ));

@@ -22,6 +22,10 @@ pub struct FakeProvider {
     demo: bool,
     #[cfg(feature = "smoke-fixtures")]
     hold: std::time::Duration,
+    /// Holds only the call that creates this marker file: a restarted server finds it and is not
+    /// held (the smoke `KATWORK_SMOKE_HOLD_ONCE`).
+    #[cfg(feature = "smoke-fixtures")]
+    hold_once: Option<std::path::PathBuf>,
 }
 struct State {
     turns: VecDeque<FakeTurn>,
@@ -37,6 +41,8 @@ impl FakeProvider {
             demo: false,
             #[cfg(feature = "smoke-fixtures")]
             hold: std::time::Duration::ZERO,
+            #[cfg(feature = "smoke-fixtures")]
+            hold_once: None,
         }
     }
     pub fn demo() -> Self {
@@ -49,6 +55,16 @@ impl FakeProvider {
     pub fn demo_held(hold: std::time::Duration) -> Self {
         Self {
             hold,
+            ..Self::demo()
+        }
+    }
+    /// Holds the first call, in the process that creates `marker`, for `hold` (a bound well past
+    /// any harness, so the run is stopped only by the server being killed).
+    #[cfg(feature = "smoke-fixtures")]
+    pub fn demo_held_once(marker: &std::path::Path, hold: std::time::Duration) -> Self {
+        Self {
+            hold,
+            hold_once: Some(marker.to_owned()),
             ..Self::demo()
         }
     }
@@ -114,7 +130,19 @@ impl ModelProvider for FakeProvider {
                 let chunks = stream::iter(chunks.into_iter().map(Ok));
                 #[cfg(feature = "smoke-fixtures")]
                 if self.demo && !self.hold.is_zero() {
-                    let hold = self.hold;
+                    let hold = match &self.hold_once {
+                        // create_new succeeds once: later calls and restarts are not held.
+                        Some(marker)
+                            if std::fs::OpenOptions::new()
+                                .write(true)
+                                .create_new(true)
+                                .open(marker)
+                                .is_err() =>
+                        {
+                            std::time::Duration::ZERO
+                        }
+                        _ => self.hold,
+                    };
                     return Ok(async_stream::stream! {
                         tracing::debug!(target: "katwork::smoke", "smoke_fixture_started");
                         tracing::trace!(target: "rig::smoke", "smoke_dependency_probe");
