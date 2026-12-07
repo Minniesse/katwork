@@ -307,6 +307,12 @@ fn drop_joined_zero_widths(text: &str) -> String {
     out
 }
 
+/// Characters `join_figure_units` examined for a unit: a test bounds the work of one call.
+#[cfg(test)]
+thread_local! {
+    static UNIT_SCAN_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// `text` with the space between a figure and a short unit after it (`%`, `\u{2030}`, `\u{00B0}` or one to
 /// three Latin letters: `12 kg`) made a no-break space, so the unit is never left alone at the
 /// start of the next line.
@@ -315,7 +321,14 @@ fn join_figure_units(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for (i, &c) in chars.iter().enumerate() {
         let unit = &chars[(i + 1).min(chars.len())..];
-        let letters = unit.iter().take_while(|c| c.is_ascii_alphabetic()).count();
+        let letters = unit
+            .iter()
+            .take_while(|c| {
+                #[cfg(test)]
+                UNIT_SCAN_STEPS.with(|steps| steps.set(steps.get() + 1));
+                c.is_ascii_alphabetic()
+            })
+            .count();
         let short_word =
             (1..=3).contains(&letters) && !unit.get(letters).is_some_and(|c| c.is_alphabetic());
         let symbol = unit
