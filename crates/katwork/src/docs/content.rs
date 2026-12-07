@@ -699,6 +699,22 @@ pub fn doubled_mark_in_sheets(sheets: &[SheetSpec]) -> Result<(), String> {
     Ok(())
 }
 
+/// The Thai mark checks of the DOCX writer, in the order the PDF writer runs them: a mark with
+/// no consonant base in a run, then an inline that starts with a mark or SARA AM, then a doubled
+/// mark. Run after `check_doc`.
+pub fn thai_mark_checks_in_doc(content: &DocContent) -> Result<(), String> {
+    stray_start_in_doc(content)?;
+    stray_mark_in_doc(content)?;
+    doubled_mark_in_doc(content)
+}
+
+/// `thai_mark_checks_in_doc` for a workbook. Run after `check_sheets`.
+pub fn thai_mark_checks_in_sheets(sheets: &[SheetSpec]) -> Result<(), String> {
+    stray_start_in_sheets(sheets)?;
+    stray_mark_in_sheets(sheets)?;
+    doubled_mark_in_sheets(sheets)
+}
+
 /// The A1 name of a 0-based row and column (`(1, 1)` is `B2`).
 pub fn a1(row: usize, col: usize) -> String {
     let mut letters = Vec::new();
