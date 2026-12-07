@@ -199,27 +199,37 @@ fn soften(text: &str, fit: usize) -> String {
     soften_runs(text, fit, false)
 }
 
-/// `text` with a zero-width space before a Thai consonant at least `fit` characters after the
-/// last break in a run of Thai script, never after a leading vowel (which belongs to the consonant
-/// after it) and never before a mark. The line breaker finds the breaks of real Thai words; a
-/// long file name with none (`ก่ก่ก่…`) would otherwise run off the page and be refused. A break
+/// `text` with a zero-width space before a Thai syllable (a consonant or a leading vowel) or a
+/// number, at least `fit` characters after the last break in a run of Thai script. Never after a
+/// leading vowel (which belongs to the consonant after it), never before a mark, and never inside
+/// a number shorter than `fit`. The line breaker finds the breaks of real Thai words; a long file
+/// name with none (`ก่ก่ก่…`) would otherwise run off the page and be refused. A break
 /// opportunity is taken only when the line is full, so words it can break are unchanged.
 fn thai_breaks(text: &str, fit: usize) -> String {
     let thai = |c: char| ('\u{0E00}'..='\u{0E7F}').contains(&c);
+    let digit = |c: char| ('\u{0E50}'..='\u{0E59}').contains(&c);
     let mut out = String::with_capacity(text.len());
-    let mut since = 0usize;
+    // Characters since the last break, and Thai digits in a row up to the current character.
+    let (mut since, mut run) = (0usize, 0usize);
     let mut before: Option<char> = None;
     for c in text.chars() {
         if !thai(c) {
             since = 0;
+            run = 0;
         } else {
-            let consonant = ('\u{0E01}'..='\u{0E2E}').contains(&c);
+            // A syllable starts at a consonant or a leading vowel; a number starts at its first
+            // digit and breaks inside only when it is itself as long as a line.
+            let starts = ('\u{0E01}'..='\u{0E2E}').contains(&c)
+                || ('\u{0E40}'..='\u{0E44}').contains(&c)
+                || (digit(c) && (run == 0 || run >= fit));
             let leading = before.is_some_and(|b| ('\u{0E40}'..='\u{0E44}').contains(&b));
-            if consonant && since >= fit && before.is_some_and(thai) && !leading {
+            if starts && since >= fit && before.is_some_and(thai) && !leading {
                 out.push('\u{200B}');
                 since = 0;
+                run = 0;
             }
             since += 1;
+            run = if digit(c) { run + 1 } else { 0 };
         }
         before = Some(c);
         out.push(c);
@@ -709,23 +719,70 @@ fn after_compile(pages: usize, limits: &DocLimits) -> Result<(), DocError> {
 /// `scan` and the template, which gives a figure's column its width. Boxes
 /// that merely touch do not count.
 fn lines_overlap(blocks: &[Block]) -> bool {
+    use std::cmp::{Ordering, Reverse};
+    use std::collections::{BTreeMap, BinaryHeap};
+    /// An `f32` in the total order, to key a map and a heap.
+    #[derive(Clone, Copy, PartialEq)]
+    struct Key(f32);
+    impl Eq for Key {}
+    impl PartialOrd for Key {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+    impl Ord for Key {
+        fn cmp(&self, other: &Self) -> Ordering {
+            self.0.total_cmp(&other.0)
+        }
+    }
+    #[cfg(test)]
+    OVERLAP_COMPARISONS.set(0);
     let mut lines: Vec<&super::LineBox> = blocks.iter().flat_map(|b| &b.lines).collect();
     lines.sort_by(|a, b| a.page.cmp(&b.page).then(a.rect[0].total_cmp(&b.rect[0])));
-    // The boxes to the left that still reach the current one, on the current page.
-    let mut active: Vec<&super::LineBox> = Vec::new();
-    for line in lines {
-        active.retain(|a| a.page == line.page && a.rect[2] > line.rect[0] + 1.0);
-        let overlaps = |a: &&super::LineBox| {
+    // The boxes to the left that still reach the current one, on the current page: by the
+    // bottom edge, so the ones at the current height are found without a look at the rest, and
+    // by the right edge, so the ones that no longer reach it leave in order.
+    let mut by_bottom: BTreeMap<(Key, usize), &super::LineBox> = BTreeMap::new();
+    let mut by_right: BinaryHeap<Reverse<(Key, Key, usize)>> = BinaryHeap::new();
+    let (mut page, mut tallest) = (None, 0.0f32);
+    for (id, line) in lines.into_iter().enumerate() {
+        if page != Some(line.page) {
+            (page, tallest) = (Some(line.page), 0.0);
+            by_bottom.clear();
+            by_right.clear();
+        }
+        while let Some(&Reverse((right, bottom, old))) = by_right.peek() {
+            if right.0 > line.rect[0] + 1.0 {
+                break;
+            }
+            by_right.pop();
+            by_bottom.remove(&(bottom, old));
+        }
+        // A box that shares more than half the smaller height starts above this one's top and
+        // no further below its bottom than the tallest box is high.
+        let from = (Key(line.rect[1] - tallest), 0);
+        let to = (Key(line.rect[3]), usize::MAX);
+        let overlaps = by_bottom.range(from..=to).any(|(_, a)| {
+            #[cfg(test)]
+            OVERLAP_COMPARISONS.set(OVERLAP_COMPARISONS.get() + 1);
             let shared = a.rect[3].min(line.rect[3]) - a.rect[1].max(line.rect[1]);
             let smaller = (a.rect[3] - a.rect[1]).min(line.rect[3] - line.rect[1]);
             shared > smaller / 2.0
-        };
-        if active.iter().any(overlaps) {
+        });
+        if overlaps {
             return true;
         }
-        active.push(line);
+        tallest = tallest.max(line.rect[3] - line.rect[1]);
+        by_bottom.insert((Key(line.rect[1]), id), line);
+        by_right.push(Reverse((Key(line.rect[2]), Key(line.rect[1]), id)));
     }
     false
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Pairs of boxes the last `lines_overlap` compared (a test bounds the work of many lines).
+    static OVERLAP_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// What the compiled document shows of its tables: whether the ink of a line of text crosses a
@@ -1391,6 +1448,92 @@ mod tests {
             (1, [72.0, 700.0, 130.0, 708.0]),
             (2, [80.0, 700.0, 130.0, 708.0]),
         ]));
+    }
+
+    #[test]
+    fn many_lines_stacked_in_one_column_cost_the_overlap_check_a_bounded_number_of_pairs() {
+        // 3,000 lines of one paragraph share an x interval: each is compared with the few
+        // boxes at its own height, not with every line above it.
+        let rects: Vec<(u32, [f32; 4])> = (0..3_000)
+            .map(|i| {
+                let y = 800.0 - 12.0 * i as f32;
+                (1, [72.0, y, 500.0, y + 10.0])
+            })
+            .collect();
+        assert!(!lines_overlap(&[block_of(&rects)]));
+        let pairs = OVERLAP_COMPARISONS.get();
+        assert!(pairs <= 10 * 3_000, "{pairs} pairs for 3,000 lines");
+    }
+
+    #[test]
+    fn a_figure_with_a_thai_unit_word_is_reserved_its_width() {
+        // The renderer's retry would hide a missing reservation, so check the template's input:
+        // the figure, which the cell's column is made as wide as; the Thai unit word may break.
+        for figure in ["1,000บาท", "๑,๒๓๔บาท", "12,345,678บาท"] {
+            let found = cell_figures(&[Inline::Text(figure.to_owned())], 40);
+            let pieces: Vec<String> = found
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| {
+                    f[0].to_string()
+                        .replace(['"', ',', '[', ']', '\u{2060}'], "")
+                })
+                .collect();
+            assert_eq!(pieces.len(), 1, "{figure}: {found}");
+            let digits = figure.trim_end_matches(char::is_alphabetic);
+            assert_eq!(pieces[0], digits.replace(',', ""), "{figure}: {found}");
+        }
+    }
+
+    #[test]
+    fn a_box_that_starts_lower_and_reaches_into_a_later_one_overlaps() {
+        // The earlier box (by left edge) sits lower: the lookup must reach down by the tallest
+        // box, or the box at bottom 100 is skipped for the one whose bottom is 102.
+        assert!(lines_overlap(&[block_of(&[
+            (1, [0.0, 100.0, 50.0, 110.0]),
+            (1, [10.0, 102.0, 60.0, 112.0]),
+        ])]));
+        // Boxes of different heights: a tall one reaches the short one beside it.
+        assert!(lines_overlap(&[block_of(&[
+            (1, [0.0, 100.0, 50.0, 140.0]),
+            (1, [10.0, 130.0, 60.0, 138.0]),
+        ])]));
+        assert!(!lines_overlap(&[block_of(&[
+            (1, [0.0, 100.0, 50.0, 140.0]),
+            (1, [10.0, 141.0, 60.0, 150.0]),
+        ])]));
+    }
+
+    #[test]
+    fn stacked_upward_or_side_by_side_the_overlap_check_still_compares_a_bounded_number_of_pairs() {
+        // Lines stacked upward: the boxes below the current one are out of its range.
+        let up: Vec<(u32, [f32; 4])> = (0..3_000)
+            .map(|i| {
+                let y = 12.0 * i as f32;
+                (1, [72.0, y, 500.0, y + 10.0])
+            })
+            .collect();
+        assert!(!lines_overlap(&[block_of(&up)]));
+        let pairs = OVERLAP_COMPARISONS.get();
+        assert!(
+            pairs <= 10 * 3_000,
+            "{pairs} pairs for 3,000 lines stacked upward"
+        );
+        // A row of cells, one box after the other at one height: a box that no longer reaches
+        // the next leaves the set.
+        let row: Vec<(u32, [f32; 4])> = (0..3_000)
+            .map(|i| {
+                let x = 20.0 * i as f32;
+                (1, [x, 100.0, x + 10.0, 110.0])
+            })
+            .collect();
+        assert!(!lines_overlap(&[block_of(&row)]));
+        let pairs = OVERLAP_COMPARISONS.get();
+        assert!(
+            pairs <= 10 * 3_000,
+            "{pairs} pairs for 3,000 boxes in a row"
+        );
     }
 
     #[test]

@@ -1284,3 +1284,70 @@ fn an_ordinary_word_after_a_no_break_space_is_no_unit_of_the_figure_before_it() 
         assert_eq!(pieces(&run)[0], "123456789012", "{run}");
     }
 }
+
+#[test]
+fn a_unit_over_a_unit_after_a_figure_is_never_broken_inside() {
+    // `12.5mg/kg`: the letters after the slash are a listed unit of the figure, not a word that
+    // breaks at every character.
+    for run in ["12.5mg/kg", "60km/h", "3m/s", "5.5kWh/m"] {
+        assert_eq!(pieces(run), [run], "{run}");
+    }
+    // A longer word after a slash is still prose.
+    assert!(
+        pieces("12/abcdefgh").len() > 2,
+        "{:?}",
+        pieces("12/abcdefgh")
+    );
+}
+
+#[test]
+fn a_tilde_between_two_figures_is_a_range_and_never_leads_the_second() {
+    // `5~10` is "5 to 10": a break goes after the tilde, never before it, which would show
+    // `~10`, "about 10".
+    assert_eq!(pieces("5~10"), ["5~", "10"]);
+    assert_eq!(pieces("5%~10%"), ["5%~", "10%"]);
+    // A tilde after a space still leads its figure (`about 10`).
+    assert_eq!(pieces("5 ~10").last().map(String::as_str), Some("~10"));
+}
+
+#[test]
+fn a_list_of_amounts_with_currency_codes_is_not_one_piece_and_a_slash_takes_only_a_real_denominator()
+ {
+    // The code of the next amount (`USD200`) is no denominator of the one before it; nor is a
+    // letter that starts a figure or a word (`B2`, `M2`, `h2`).
+    for (run, expected) in [
+        ("USD100/USD200/USD300", vec!["USD100/", "USD200/", "USD300"]),
+        (
+            "1,000USD/2,000USD/3,000USD",
+            vec!["1,000USD/", "2,000USD/", "3,000USD"],
+        ),
+        ("A1/B2/C3", vec!["A1/", "B2/", "C3"]),
+        ("10/M2", vec!["10/", "M2"]),
+        ("x5/h2", vec!["x5/", "h2"]),
+    ] {
+        assert_eq!(pieces(run), expected, "{run}");
+    }
+    // A denominator that ends the token or meets a separator still joins.
+    for run in ["12.5mg/kg", "60km/h", "5,000/kg", "5mg/kg;6mg/kg"] {
+        assert!(
+            pieces(run).iter().all(|p| !p.ends_with('k') && p != "g"),
+            "{run}: {:?}",
+            pieces(run)
+        );
+    }
+}
+
+#[test]
+fn a_spaced_compound_unit_is_whole_too() {
+    // `12.5 mg/kg` reaches the breaker as `12.5<NBSP>mg/kg`.
+    assert_eq!(pieces("12.5\u{A0}mg/kg"), ["12.5\u{A0}mg/kg"]);
+}
+
+#[test]
+fn a_tilde_after_a_currency_unit_is_a_range_too() {
+    assert_eq!(
+        pieces("100\u{20AC}~200\u{20AC}~300\u{20AC}"),
+        ["100\u{20AC}~", "200\u{20AC}~", "300\u{20AC}"]
+    );
+    assert_eq!(pieces("5\u{0E3F}~10\u{0E3F}"), ["5\u{0E3F}~", "10\u{0E3F}"]);
+}

@@ -170,14 +170,51 @@ fn pdf_readable(block: &Block, own_render: bool, page_ok: bool) -> bool {
             && block.cell.as_ref().is_none_or(|cell| !cell.hidden))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Times a PDF block was normalised to a match key (a test bounds the work of many claims).
+    static BLOCK_KEYS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Bytes of text normalised to match keys.
+    static KEY_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The blocks of one extraction, indexed by where a claim may be.
 #[derive(Default)]
 struct Placed<'a> {
     /// A DOCX main-part paragraph's pieces joined, and whether every piece is visible.
     paragraphs: HashMap<u32, (String, bool)>,
     cells: HashMap<(&'a str, u32, u32), (String, bool)>,
-    /// Each PDF page's readable blocks, in order: (ordinal, the block's pieces joined).
-    pages: HashMap<u32, Vec<(u32, String)>>,
+    /// Each PDF page's readable blocks, in order.
+    pages: HashMap<u32, Vec<PageBlock>>,
+}
+
+/// A readable PDF block: its ordinal, its pieces joined, and, once a claim needs it, its match
+/// key, so a block is normalised once however many claims look at it.
+struct PageBlock {
+    ordinal: u32,
+    text: String,
+    key: std::cell::OnceCell<String>,
+}
+
+impl PageBlock {
+    fn new(ordinal: u32, text: String) -> Self {
+        Self {
+            ordinal,
+            text,
+            key: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// The match key of the block, made on first use.
+    fn key(&self) -> &str {
+        self.key.get_or_init(|| {
+            #[cfg(test)]
+            BLOCK_KEYS.with(|n| n.set(n.get() + 1));
+            #[cfg(test)]
+            KEY_BYTES.with(|n| n.set(n.get() + self.text.len()));
+            match_key(&self.text).text
+        })
+    }
 }
 
 impl<'a> Placed<'a> {
@@ -221,10 +258,10 @@ impl<'a> Placed<'a> {
                     // A block's pieces are contiguous ranges of its text: joined, they are it.
                     let blocks = placed.pages.entry(*page).or_default();
                     match blocks.last_mut() {
-                        Some((ordinal, text)) if *ordinal == block.ordinal => {
-                            text.push_str(&block.text);
+                        Some(last) if last.ordinal == block.ordinal => {
+                            last.text.push_str(&block.text);
                         }
-                        _ => blocks.push((block.ordinal, block.text.clone())),
+                        _ => blocks.push(PageBlock::new(block.ordinal, block.text.clone())),
                     }
                 }
                 _ => {}
@@ -242,24 +279,22 @@ impl<'a> Placed<'a> {
         let next = page
             .checked_add(1)
             .and_then(|n| self.pages.get(&n))
-            .and_then(|b| b.first())
-            .map(|(_, text)| text);
+            .and_then(|b| b.first());
         // A claim that breaks across the page starts in a block of this page and ends in the
-        // next page's first block, whatever blocks (footnotes) follow it on this page.
-        blocks.iter().any(|(_, block)| {
-            let own = match_key(block).text;
+        // next page's first block, whatever blocks (footnotes) follow it on this page. A match
+        // key has no spaces, so the keys of the two blocks side by side are the key of both.
+        blocks.iter().any(|block| {
+            let own = block.key();
             if own.contains(want) {
                 return true;
             }
             let Some(next) = next else {
                 return false;
             };
-            let joined = match_key(&format!("{block} {next}")).text;
-            let own_len = own.chars().count();
-            joined.match_indices(want).any(|(at, _)| {
-                let start = joined[..at].chars().count();
-                start < own_len && start + want.chars().count() > own_len
-            })
+            let next = next.key();
+            want.char_indices()
+                .skip(1)
+                .any(|(split, _)| own.ends_with(&want[..split]) && next.starts_with(&want[split..]))
         })
     }
 
@@ -539,6 +574,44 @@ mod tests {
         let apart = extraction(blocks(4), &[(1, TextLayer::Ok)]);
         let pages = PdfPages::new(&apart, false).unwrap();
         assert!(!pages.holds(1, "รายได้ 1,250 ล้านบาท"));
+    }
+
+    #[test]
+    fn placing_many_claims_normalises_each_block_a_bounded_number_of_times() {
+        // 300 blocks on page 1, a first block on page 2, and 300 claims found nowhere: each
+        // claim looks at every block, but a block is normalised once, not once per claim.
+        let mut blocks: Vec<Block> = (0..300)
+            .map(|i| pdf(i + 1, 0, 1, &format!("block {i} alpha bravo"), None, None))
+            .collect();
+        blocks.push(pdf(301, 0, 2, "next page", None, None));
+        let extracted = extraction(blocks, &[(1, TextLayer::Ok), (2, TextLayer::Ok)]);
+        let pages = PdfPages::new(&extracted, false).unwrap();
+        BLOCK_KEYS.with(|n| n.set(0));
+        for claim in 0..300 {
+            assert!(!pages.holds(1, &format!("missing claim {claim}")));
+        }
+        let keys = BLOCK_KEYS.with(|n| n.get());
+        assert!(keys <= 3 * 300, "{keys} normalisations for 300 blocks");
+    }
+
+    #[test]
+    fn a_long_first_block_on_the_next_page_is_normalised_once_not_once_per_block() {
+        let mut blocks: Vec<Block> = (0..300)
+            .map(|i| pdf(i + 1, 0, 1, &format!("block {i} alpha bravo"), None, None))
+            .collect();
+        let long = "x".repeat(100_000);
+        blocks.push(pdf(301, 0, 2, &long, None, None));
+        let extracted = extraction(blocks, &[(1, TextLayer::Ok), (2, TextLayer::Ok)]);
+        let pages = PdfPages::new(&extracted, false).unwrap();
+        KEY_BYTES.with(|n| n.set(0));
+        for claim in 0..50 {
+            assert!(!pages.holds(1, &format!("missing claim {claim}")));
+        }
+        let bytes = KEY_BYTES.with(|n| n.get());
+        assert!(
+            bytes <= 3 * (100_000 + 300 * 30),
+            "{bytes} bytes normalised"
+        );
     }
 
     #[test]
