@@ -21,6 +21,7 @@ use crate::{
         DocError, DocLimits, Rendered,
         content::{
             self, DocContent, SheetSpec, WrittenContent, check_doc, check_sheets, claim_specs,
+            doubled_mark_in_doc, doubled_mark_in_sheets,
         },
     },
     error::KatError,
@@ -306,6 +307,7 @@ impl Tool for WriteDocx {
             .map_err(|_| ToolError::InvalidArgs("write_docx".into()))?;
         let mut content = args.content;
         check_doc(&mut content).map_err(|e| ToolError::InvalidArgs(e.0.into()))?;
+        doubled_mark_in_doc(&content).map_err(ToolError::InvalidArgs)?;
         let name = output_name(&args.name, "docx")?;
         let render = self.render.clone();
         write(
@@ -375,6 +377,7 @@ impl Tool for WriteXlsx {
             .map_err(|_| ToolError::InvalidArgs("write_xlsx".into()))?;
         let mut sheets = args.sheets;
         check_sheets(&mut sheets).map_err(|e| ToolError::InvalidArgs(e.0.into()))?;
+        doubled_mark_in_sheets(&sheets).map_err(ToolError::InvalidArgs)?;
         let name = output_name(&args.name, "xlsx")?;
         let render = self.render.clone();
         write(
@@ -449,6 +452,7 @@ impl Tool for WritePdfReport {
         crate::docs::typst_report::strip_word_joiners(&mut content);
         check_doc(&mut content).map_err(|e| ToolError::InvalidArgs(e.0.into()))?;
         crate::docs::typst_report::check_pdf_content(&content).map_err(ToolError::InvalidArgs)?;
+        doubled_mark_in_doc(&content).map_err(ToolError::InvalidArgs)?;
         let name = output_name(&args.name, "pdf")?;
         let render = self.render.clone();
         write(

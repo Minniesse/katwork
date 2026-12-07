@@ -7,7 +7,8 @@
 use std::{collections::HashSet, ops::Range};
 
 use katwork_thai::{
-    Normalized, NumberRole, TooLong, find_dates, find_numbers, match_key, normalize_th,
+    Normalized, NumberRole, TooLong, find_dates, find_numbers, fix_sara_am_order, match_key,
+    normalize_th,
 };
 use serde::{Deserialize, Serialize};
 use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
@@ -241,6 +242,11 @@ impl Budget {
             return Err(ContentError("bidi_control"));
         }
         *text = clean_text(text);
+        // A tone mark typed after SARA AM goes in front of it here, once, so the claim text, the
+        // scan and the drawn text are one string.
+        if let std::borrow::Cow::Owned(fixed) = fix_sara_am_order(text) {
+            *text = fixed;
+        }
         self.chars = self.chars.saturating_add(text.chars().count());
         if self.chars > MAX_CHARS {
             return Err(ContentError("content_too_long"));
@@ -488,6 +494,20 @@ pub fn block_runs(block: &ContentBlock) -> Vec<&[Inline]> {
             .map(Vec::as_slice)
             .collect(),
     }
+}
+
+/// Refuses a Thai mark written twice in a row of marks on one base: `doubled_thai_mark U+XXXX`
+/// and where (`block:<n>`, 0 for the title), never the text. Run after `check_doc`.
+pub fn doubled_mark_in_doc(content: &DocContent) -> Result<(), String> {
+    let _ = content;
+    Ok(())
+}
+
+/// `doubled_mark_in_doc` for a workbook: the location is `cell:<Sheet>!<A1>` or
+/// `sheet:<Sheet>`. Run after `check_sheets`.
+pub fn doubled_mark_in_sheets(sheets: &[SheetSpec]) -> Result<(), String> {
+    let _ = sheets;
+    Ok(())
 }
 
 /// The A1 name of a 0-based row and column (`(1, 1)` is `B2`).

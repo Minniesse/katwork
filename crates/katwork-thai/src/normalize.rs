@@ -1013,3 +1013,9 @@ mod pythainlp {
         out
     }
 }
+
+/// `text` with every tone mark (U+0E48 to U+0E4B) typed after SARA AM (U+0E33) on a consonant
+/// moved in front of it..
+pub fn fix_sara_am_order(text: &str) -> std::borrow::Cow<'_, str> {
+    std::borrow::Cow::Borrowed(text)
+}

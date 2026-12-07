@@ -32,6 +32,7 @@ pub use dates::{Ctx, DateValue, Era, PeriodCmp, PeriodKind, compare_periods, fin
 pub use digits::fold_digit;
 pub use found::{Flags, Found, MAX_SCAN_CODE_POINTS, TooLong};
 pub use normalize::{
-    NORMALIZE_VERSION, Normalized, match_key, normalize_pass, normalize_th, pythainlp_compat,
+    NORMALIZE_VERSION, Normalized, fix_sara_am_order, match_key, normalize_pass, normalize_th,
+    pythainlp_compat,
 };
 pub use numbers::{Form, Number, NumberRole, Scale, Unit, find_numbers, parse_number_words};
