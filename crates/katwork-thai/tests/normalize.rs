@@ -731,12 +731,20 @@ fn the_sara_am_reorder_loses_nothing_and_agrees_with_the_match_key() {
     let typed = "ก\u{0E33}\u{0E48}";
     let fixed = fix_sara_am_order(typed);
     assert_eq!(match_key(typed).text, match_key(&fixed).text);
+    // A mark after the tone mark: the key moves the tone past it, the reorder must not
+    // disagree with that.
+    for tail in ['\u{0E47}', '\u{0E38}', '\u{0E4C}', '\u{0E4D}', '\u{0E31}'] {
+        let text = format!("ก\u{0E33}\u{0E48}{tail}");
+        let fixed = fix_sara_am_order(&text);
+        assert_eq!(match_key(&text).text, match_key(&fixed).text, "{text:?}");
+    }
     let alphabet = [
-        'ก', 'ค', '\u{0E33}', '\u{0E48}', '\u{0E49}', '\u{0E4A}', '\u{0E32}', ' ', 'a', '1',
-        '\u{0E34}',
+        'ก', 'ค', 'ฤ', 'ฦ', 'เ', 'แ', '\u{0E33}', '\u{0E48}', '\u{0E49}', '\u{0E4A}', '\u{0E4B}',
+        '\u{0E47}', '\u{0E4C}', '\u{0E4D}', '\u{0E4E}', '\u{0E31}', '\u{0E32}', '\u{0E34}',
+        '\u{0E38}', '\u{0E3A}', '๑', '\u{200B}', ' ', 'a', '1',
     ];
     let mut rng = Rng(0x240);
-    for _ in 0..2000 {
+    for _ in 0..20_000 {
         let text = rng.string(&alphabet, 14);
         let once = fix_sara_am_order(&text).into_owned();
         let mut before: Vec<char> = text.chars().collect();
@@ -745,5 +753,26 @@ fn the_sara_am_reorder_loses_nothing_and_agrees_with_the_match_key() {
         after.sort_unstable();
         assert_eq!(before, after, "a permutation: {text:?}");
         assert_eq!(fix_sara_am_order(&once), once, "idempotent: {text:?}");
+        assert_eq!(
+            match_key(&text).text,
+            match_key(&once).text,
+            "the match key agrees: {text:?}"
+        );
+    }
+}
+
+#[test]
+fn only_the_four_tone_marks_move_in_front_of_sara_am() {
+    for mark in [
+        '\u{0E47}', '\u{0E4C}', '\u{0E4D}', '\u{0E4E}', '\u{0E31}', '\u{0E34}', '\u{0E38}',
+    ] {
+        let text = format!("ก\u{0E33}{mark}");
+        assert_eq!(fix_sara_am_order(&text), text, "{mark:?}");
+    }
+    for tone in ['\u{0E48}', '\u{0E4B}'] {
+        assert_eq!(
+            fix_sara_am_order(&format!("ก\u{0E33}{tone}")),
+            format!("ก{tone}\u{0E33}")
+        );
     }
 }

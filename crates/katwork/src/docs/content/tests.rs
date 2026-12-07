@@ -1421,3 +1421,100 @@ fn a_doubled_thai_mark_in_a_workbook_is_refused_with_its_cell_or_sheet() {
     );
     assert_eq!(refused("S", json!([["น้ำ", "ก\u{0E49}"]])), Ok(()));
 }
+
+#[test]
+fn a_text_or_claim_inline_that_starts_with_a_thai_mark_is_refused_as_stray() {
+    let refused = |title: Option<&str>, blocks: serde_json::Value| {
+        let mut content = doc_of(title, blocks);
+        check_doc(&mut content).unwrap();
+        stray_start_in_doc(&content)
+    };
+    let want = |mark: &str, at: &str| Err(format!("stray_thai_mark {mark} {at}"));
+    let para = |inlines: serde_json::Value| json!({"type": "paragraph", "text": inlines});
+    let cited =
+        |text: &str| json!({"claim": {"text": text, "kind": "fact", "cite": [CitationId::new()]}});
+    assert_eq!(
+        refused(Some("\u{0E48}ก"), json!([])),
+        want("U+0E48", "block:0")
+    );
+    // A tone on a base in the previous inline is still refused: no inline is reordered or
+    // joined across.
+    assert_eq!(
+        refused(None, json!([para(json!(["ก", "\u{0E48}"]))])),
+        want("U+0E48", "block:1")
+    );
+    assert_eq!(
+        refused(None, json!([para(json!(["ก\u{0E33}", "\u{0E48}x"]))])),
+        want("U+0E48", "block:1")
+    );
+    assert_eq!(
+        refused(
+            None,
+            json!([
+                para(json!(["ok"])),
+                para(json!(["ok", cited("\u{0E48}12.5")]))
+            ])
+        ),
+        want("U+0E48", "block:2")
+    );
+    assert_eq!(
+        refused(
+            None,
+            json!([{"type": "table", "header": [], "rows": [[["x"], ["\u{0E34}"]]]}])
+        ),
+        want("U+0E34", "block:1")
+    );
+    for ok in ["ก\u{0E48}", "น้ำ", "x", ""] {
+        assert_eq!(refused(None, json!([para(json!([ok]))])), Ok(()), "{ok:?}");
+    }
+}
+
+#[test]
+fn a_cell_that_starts_with_a_thai_mark_is_refused_as_stray_with_its_cell() {
+    let mut sheets: Vec<SheetSpec> = serde_json::from_value(json!([{"name": "S", "rows": [
+        ["x", "\u{0E49}ก"]]}]))
+    .unwrap();
+    check_sheets(&mut sheets).unwrap();
+    assert_eq!(
+        stray_start_in_sheets(&sheets),
+        Err("stray_thai_mark U+0E49 cell:S!B1".to_owned())
+    );
+}
+
+#[test]
+fn the_same_tone_on_both_sides_of_sara_am_is_doubled() {
+    let mut content = doc_of(
+        None,
+        json!([{"type": "paragraph", "text": ["ก\u{0E48}\u{0E33}\u{0E48}"]}]),
+    );
+    check_doc(&mut content).unwrap();
+    assert_eq!(
+        doubled_mark_in_doc(&content),
+        Err("doubled_thai_mark U+0E48 block:1".to_owned())
+    );
+}
+
+#[test]
+fn a_tone_after_sara_am_that_the_key_would_place_elsewhere_is_refused() {
+    // `กำ่` then a mark: the match key moves the tone past the mark, the writer's reorder
+    // cannot, so the text is refused rather than written in an order the key disagrees with.
+    for tail in ["\u{0E47}", "\u{0E38}"] {
+        let mut content = doc_of(
+            None,
+            json!([{"type": "paragraph", "text": [format!("{TYPED}{tail}")]}]),
+        );
+        assert_eq!(
+            check_doc(&mut content),
+            Err(ContentError("thai_mark_order")),
+            "{tail:?}"
+        );
+    }
+}
+
+#[test]
+fn check_sheets_puts_a_tone_mark_in_front_of_sara_am_in_a_sheet_name() {
+    let mut sheets: Vec<SheetSpec> =
+        serde_json::from_value(json!([{"name": TYPED, "rows": [["x"]]}])).unwrap();
+    check_sheets(&mut sheets).unwrap();
+    assert_eq!(sheets[0].name, LOGICAL);
+}

@@ -1620,22 +1620,90 @@ async fn a_thai_tone_mark_after_sara_am_on_a_consonant_still_renders(
     let pool = crate::pool::patient(opts, conn).await;
     let env = Env::with_limits(pool, patient_limits()).await;
     let (_, source) = env.cited("12.5").await;
-    // Consonant, SARA AM, tone mark; consonant, tone mark, SARA AM; and a tone mark on a base
-    // in the previous inline.
+    // Consonant, SARA AM, tone mark; consonant, tone mark, SARA AM.
     let args = doc_args(
         "a",
         vec![
             para(vec![json!("ก\u{0E33}\u{0E48} ก\u{0E48}\u{0E33} น้ำ")]),
-            para(vec![
-                json!("ก"),
-                json!("\u{0E48}"),
-                claim("12.5", "number", &[source]),
-            ]),
+            para(vec![claim("12.5", "number", &[source])]),
         ],
     );
     let ok = call(&pdf_tool(&env), &patient_ctx(&env), args).await;
     assert!(ok.is_ok(), "{ok:?}");
     assert_eq!(env.output_versions().await, 1);
+}
+
+// A tone mark on a base in the previous inline is refused: no inline is reordered or joined
+// across, whether the mark follows plain text, SARA AM or a cited claim.
+#[sqlx::test]
+async fn an_inline_that_starts_with_a_thai_mark_is_refused_as_stray_in_a_pdf_report(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
+    let env = Env::with_limits(pool, patient_limits()).await;
+    let (_, source) = env.cited("12.5").await;
+    for inlines in [
+        vec![
+            json!("ก"),
+            json!("\u{0E48}"),
+            claim("12.5", "number", &[source]),
+        ],
+        vec![
+            json!("ก\u{0E33}"),
+            json!("\u{0E48} ดี"),
+            claim("12.5", "number", &[source]),
+        ],
+        vec![json!("ราค"), claim("\u{0E48}12.5", "number", &[source])],
+    ] {
+        let error = call(
+            &pdf_tool(&env),
+            &patient_ctx(&env),
+            doc_args("a", vec![para(inlines)]),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code(), "invalid_args");
+        assert_eq!(
+            error.model_text(),
+            "invalid_args: stray_thai_mark U+0E48 block:1"
+        );
+    }
+    assert_eq!(env.output_versions().await, 0);
+}
+
+#[sqlx::test]
+async fn the_agent_is_told_the_mark_and_place_of_a_pdf_refusal(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
+    let env = Env::with_limits(pool, patient_limits()).await;
+    let (_, source) = env.cited("12.5").await;
+    let cases = [
+        (
+            "ก\u{0E48}\u{0E48}",
+            "invalid_args: doubled_thai_mark U+0E48 block:2",
+        ),
+        (
+            "ก\u{0E48}\u{0E33}\u{0E48}",
+            "invalid_args: doubled_thai_mark U+0E48 block:2",
+        ),
+        ("\u{0E33}\u{0E48}", "invalid_args: stray_thai_mark U+0E48"),
+    ];
+    for (text, want) in cases {
+        let args = doc_args(
+            "a",
+            vec![
+                para(vec![json!("ok")]),
+                para(vec![json!(text), claim("12.5", "number", &[source])]),
+            ],
+        );
+        let error = call(&pdf_tool(&env), &patient_ctx(&env), args)
+            .await
+            .unwrap_err();
+        assert_eq!(error.model_text(), want, "{text:?}");
+    }
 }
 
 // ---- Stray Thai marks, refused by name wherever they stand ----
