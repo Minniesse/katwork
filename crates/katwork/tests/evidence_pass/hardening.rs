@@ -10,7 +10,10 @@ use katwork::{
     ids::*,
 };
 use serde_json::json;
-use sqlx::{Connection, PgPool};
+use sqlx::{
+    Connection, PgPool,
+    postgres::{PgConnectOptions, PgPoolOptions},
+};
 use uuid::Uuid;
 
 use crate::{
@@ -36,6 +39,18 @@ async fn other_space(env: &Env) -> Uuid {
     .fetch_one(&env.pool)
     .await
     .unwrap()
+}
+
+/// The test's pool, waiting up to ten minutes for a connection. Every `sqlx::test` pool of this
+/// binary draws on one parent pool of 20 connections, and under load the default 30 s acquire
+/// timeout turned a slow runner into `database_unavailable` (#244). The wait only bounds a hang.
+async fn patient(opts: PgPoolOptions, conn: PgConnectOptions) -> Env {
+    let pool = opts
+        .acquire_timeout(std::time::Duration::from_secs(600))
+        .connect_with(conn)
+        .await
+        .unwrap();
+    Env::new(pool).await
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -611,8 +626,11 @@ async fn claim_text_is_charged_against_the_byte_bound(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn claim_text_over_the_bound_is_refused_before_any_claim_row_is_read(pool: PgPool) {
-    let env = Env::new(pool).await;
+async fn claim_text_over_the_bound_is_refused_before_any_claim_row_is_read(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let env = patient(opts, conn).await;
     let (src, cite) = env.cited(THAI).await;
     let text = THAI.repeat(20);
     let version = env
@@ -626,6 +644,10 @@ async fn claim_text_over_the_bound_is_refused_before_any_claim_row_is_read(pool:
     // Reading the claim rows needs `claim_refs` (their ref counts). Held exclusively, it stalls
     // any load that gets that far; the early text check refuses without touching it.
     let (mut holder, _pid) = lock_table(&env, "claim_refs").await;
+    // The probe has a connection of its own, so a busy pool cannot delay or fail it.
+    let mut observer = sqlx::PgConnection::connect_with(&env.pool.connect_options())
+        .await
+        .unwrap();
     let work = pass::verify_version(&tight, version);
     tokio::pin!(work);
     let outcome = {
@@ -633,15 +655,20 @@ async fn claim_text_over_the_bound_is_refused_before_any_claim_row_is_read(pool:
             biased;
             done = &mut work => done,
             () = async {
-                // A condition, not a clock: some other backend is queued on a lock.
+                // A condition, not a clock: a backend queued on `claim_refs` in this test's own
+                // database. `pg_locks` lists the whole cluster, where sibling tests queue on their
+                // own locks (#244); only this database's wait counts.
                 loop {
-                    let waiting: i64 = sqlx::query_scalar(
-                        "SELECT count(*) FROM pg_locks WHERE NOT granted AND pid <> pg_backend_pid()",
+                    let waiting: bool = sqlx::query_scalar(
+                        "SELECT EXISTS (SELECT 1 FROM pg_locks
+                          WHERE NOT granted AND locktype = 'relation'
+                            AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                            AND relation = 'claim_refs'::regclass)",
                     )
-                    .fetch_one(&env.pool)
+                    .fetch_one(&mut observer)
                     .await
                     .unwrap();
-                    if waiting > 0 {
+                    if waiting {
                         return;
                     }
                     tokio::task::yield_now().await;
@@ -649,6 +676,9 @@ async fn claim_text_over_the_bound_is_refused_before_any_claim_row_is_read(pool:
             } => panic!("the load queued on a lock: the claim text was not refused first"),
         }
     };
-    assert_eq!(outcome.unwrap_err().code(), "verification_unavailable");
+    let error = outcome.unwrap_err();
+    assert_eq!(error.code(), "verification_unavailable", "{error:?}");
     sqlx::query("ROLLBACK").execute(&mut holder).await.unwrap();
+    observer.close().await.unwrap();
+    env.pool.close().await;
 }
