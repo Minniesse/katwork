@@ -2216,3 +2216,15 @@ async fn a_word_joiner_in_report_content_is_stripped_not_refused(pool: PgPool) {
     );
     assert!(stored.iter().any(|s| s.2 == "12.5"), "{stored:?}");
 }
+
+#[test]
+fn a_figure_with_unit_letters_in_it_that_cannot_be_broken_is_refused_by_name_before_the_render() {
+    // Runs of 3,999 digits, none over the cap, joined by `x`: one figure to the scanner, kept whole
+    // by the template and 19,999 characters wide, so it is refused as `overflow`, not `Internal`.
+    let run = ["7".repeat(3_999), "x".to_owned()].concat().repeat(4) + &"7".repeat(3_999);
+    let c = content(json!([{"type": "table", "header": [], "rows": [[[run], ["a"]]]}]));
+    assert_eq!(
+        render_pdf_report(&c, &[], &DocLimits::default()).err(),
+        Some(DocError::TooComplex("overflow"))
+    );
+}
