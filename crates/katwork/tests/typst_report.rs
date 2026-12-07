@@ -2577,3 +2577,256 @@ fn a_lone_column_of_thai_that_breaks_once_is_drawn() {
     render_pdf_report(&c, &[], &DocLimits::default())
         .unwrap_or_else(|e| panic!("the table is refused: {e:?}"));
 }
+
+// ---- Round B: a crossing is measured by ink, per line, and retried per column group ----
+
+const NAME: &str = "ประภัสสรศิริวัฒนกุล";
+const LONG: &str = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa";
+
+/// One table of one row of six cells: a long Thai name in the first, an empty second, then
+/// four cells of prose and Thai that make the table too wide for `auto` columns.
+fn six(name: &str, last: &str) -> DocContent {
+    content(json!([{"type": "table", "header": [], "rows": [
+        [[name], [""],
+         ["Monthly operating expenses for the regional office including facilities and payroll"],
+         ["Total expenditure after adjustments"],
+         ["รายงานผลการดำเนินงานประจำเดือนสำหรับหน่วยงานในพื้นที่และสรุปค่าใช้จ่าย"],
+         [last]],
+    ]}]))
+}
+
+/// The name whose advance reaches a rule that its ink clears.
+fn n6w() -> DocContent {
+    six(NAME, "Warranty claims.")
+}
+
+/// A name that cannot break and does not fit its cell, so it crosses the rule.
+fn n6() -> DocContent {
+    six(NAME, "Annual income before tax and pension contributions")
+}
+
+/// A name ending in U+2215, whose advance stops short of the rule and whose ink does not.
+fn n6s() -> DocContent {
+    six(&format!("{NAME}\u{2215}"), "Annual income")
+}
+
+/// A figure followed by two spaces, in a column that is only as wide as the figure.
+fn amt2() -> DocContent {
+    content(
+        json!([{"type": "table", "header": [["Amount"], ["Note"]], "rows": [
+            [["1,234,567.89  "], [LONG]],
+            [["7"], [LONG]],
+        ]}]),
+    )
+}
+
+/// A 16-column table, drawn as two groups of eight: the first group overflows alone.
+fn g16() -> DocContent {
+    let mut first = vec![json!(["2019\u{2013}2023"])];
+    first.extend((0..7).map(|_| json!(["Monthly operating expenses for the regional office"])));
+    first.push(json!([CHAIN]));
+    first.push(json!(["\u{0e01}\u{0e48}".repeat(24)]));
+    first.extend((0..6).map(|_| json!([""])));
+    let mut second = vec![json!(["Monthly"])];
+    second.extend((0..9).map(|_| json!([""])));
+    second.push(json!([PROSE6]));
+    second.push(json!([PROSE6]));
+    second.extend((0..4).map(|_| json!([""])));
+    content(json!([{"type": "table", "header": [], "rows": [first, second]}]))
+}
+
+/// What the first draw of a table shows around one text run, in page points: Typst's own ink
+/// box of the line the run starts (runs whose advances meet to its right are joined), the first
+/// vertical rule to its right on its baseline, and where the first run holding "Monthly" starts.
+/// Expected values come from here, never from the renderer's scan.
+#[derive(Debug)]
+struct Ink {
+    adv1: f64,
+    ink1: f64,
+    rule: f64,
+    half: f64,
+    next_x0: f64,
+}
+
+struct Seen {
+    rules: Vec<(f64, f64, f64, f64)>,
+    runs: Vec<(String, f64, f64, f64, f64, f64)>,
+}
+
+fn walk_frame(seen: &mut Seen, frame: &typst::layout::Frame, ts: typst::layout::Transform) {
+    use typst::{
+        layout::{FrameItem, Transform},
+        visualize::Geometry,
+    };
+    for (pos, item) in frame.items() {
+        match item {
+            FrameItem::Group(group) => {
+                let inner = ts
+                    .pre_concat(Transform::translate(pos.x, pos.y))
+                    .pre_concat(group.transform);
+                walk_frame(seen, &group.frame, inner);
+            }
+            FrameItem::Shape(shape, _) => {
+                if let Geometry::Line(line) = &shape.geometry
+                    && line.x.to_pt() == 0.0
+                {
+                    let at = pos.transform(ts);
+                    let (y0, y1) = (at.y.to_pt(), at.y.to_pt() + line.y.to_pt() * ts.sy.get());
+                    let half = shape
+                        .stroke
+                        .as_ref()
+                        .map_or(0.0, |s| s.thickness.to_pt() / 2.0);
+                    seen.rules
+                        .push((at.x.to_pt(), y0.min(y1), y0.max(y1), half));
+                }
+            }
+            FrameItem::Text(text) => {
+                let at = pos.transform(ts);
+                let (x0, sx) = (at.x.to_pt(), ts.sx.get());
+                let bbox = text.bbox();
+                seen.runs.push((
+                    text.text.to_string(),
+                    x0,
+                    x0 + text.width().to_pt() * sx,
+                    x0 + bbox.min.x.to_pt() * sx,
+                    x0 + bbox.max.x.to_pt() * sx,
+                    at.y.to_pt(),
+                ));
+            }
+            _ => {}
+        }
+    }
+}
+
+fn first_draw_ink(c: &DocContent, needle: &str) -> Ink {
+    let world = ReportWorld::new(report_data(c, &[]).unwrap());
+    let document = typst::compile::<typst_layout::PagedDocument>(&world)
+        .output
+        .unwrap();
+    let mut seen = Seen {
+        rules: Vec::new(),
+        runs: Vec::new(),
+    };
+    walk_frame(
+        &mut seen,
+        &document.pages()[0].frame,
+        typst::layout::Transform::identity(),
+    );
+    let at = seen
+        .runs
+        .iter()
+        .position(|r| r.0.replace('\u{200b}', "").contains(needle))
+        .unwrap_or_else(|| panic!("no run holds {needle:?}"));
+    let (mut adv1, mut ink1, baseline) = (seen.runs[at].2, seen.runs[at].4, seen.runs[at].5);
+    for run in &seen.runs[at + 1..] {
+        if (run.1 - adv1).abs() <= 0.01 && (run.5 - baseline).abs() < 0.5 {
+            (adv1, ink1) = (run.2, ink1.max(run.4));
+        }
+    }
+    let start = seen.runs[at].1;
+    let (rule, _, _, half) = seen
+        .rules
+        .iter()
+        .filter(|r| r.0 > start && r.1 <= baseline && baseline <= r.2)
+        .copied()
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .expect("a rule right of the run");
+    let next_x0 = seen
+        .runs
+        .iter()
+        .find(|r| r.0.replace('\u{200b}', "").contains("Monthly"))
+        .map_or(f64::NAN, |r| r.1);
+    Ink {
+        adv1,
+        ink1,
+        rule,
+        half,
+        next_x0,
+    }
+}
+
+fn without_joiners(extracted: &Extracted) -> Vec<String> {
+    lines_of(extracted)
+        .iter()
+        .map(|l| l.replace(['\u{200B}', '\u{2060}'], ""))
+        .collect()
+}
+
+#[test]
+fn a_figure_followed_by_spaces_that_fills_its_column_is_drawn() {
+    let ink = first_draw_ink(&amt2(), "1,234,567.89");
+    assert!(
+        ink.adv1 >= ink.rule && ink.rule - ink.half - ink.ink1 >= 1.0,
+        "{ink:?}"
+    );
+    let rendered = render_pdf_report(&amt2(), &[], &DocLimits::default())
+        .unwrap_or_else(|e| panic!("the table is refused: {e:?}"));
+    let lines = without_joiners(&pdf_text(&rendered.bytes));
+    assert!(
+        lines.iter().any(|l| l.contains("1,234,567.89")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_name_whose_ink_clears_the_rule_is_drawn() {
+    let ink = first_draw_ink(&n6w(), "ประ");
+    assert!(
+        ink.adv1 >= ink.rule && ink.rule - ink.half - ink.ink1 >= 0.2,
+        "{ink:?}"
+    );
+    render_pdf_report(&n6w(), &[], &DocLimits::default())
+        .unwrap_or_else(|e| panic!("the table is refused: {e:?}"));
+}
+
+#[test]
+fn a_slash_whose_ink_crosses_the_rule_is_refused_or_drawn_inside() {
+    let ink = first_draw_ink(&n6s(), "\u{2215}");
+    assert!(
+        ink.adv1 < ink.rule && ink.ink1 - (ink.rule + ink.half) >= 1.0,
+        "{ink:?}"
+    );
+    match render_pdf_report(&n6s(), &[], &DocLimits::default()) {
+        Err(e) => assert_eq!(e, DocError::TooComplex("overflow")),
+        Ok(r) => {
+            // The "Monthly" cell moved right by at least the ink past the stroke. Its later lines
+            // start alone, so the smallest start of a line without the name is its column.
+            let col2 = boxed_lines(&pdf_text(&r.bytes))
+                .iter()
+                .filter(|(t, _)| !t.contains("ประ"))
+                .map(|(_, rect)| f64::from(rect[0]))
+                .fold(f64::MAX, f64::min);
+            assert!(
+                col2 - ink.next_x0 >= ink.ink1 - ink.rule + ink.half,
+                "the column starts at {col2}, it began at {}: {ink:?}",
+                ink.next_x0
+            );
+        }
+    }
+}
+
+#[test]
+fn a_thai_name_table_with_no_figure_is_drawn() {
+    let ink = first_draw_ink(&n6(), "ประ");
+    assert!(ink.ink1 >= ink.rule - ink.half, "{ink:?}");
+    let rendered = render_pdf_report(&n6(), &[], &DocLimits::default())
+        .unwrap_or_else(|e| panic!("the table is refused: {e:?}"));
+    let lines = lines_of(&pdf_text(&rendered.bytes));
+    assert!(
+        lines.iter().any(|l| l.contains("ประ") && l.contains("ฒนก")),
+        "the name is broken: {lines:?}"
+    );
+}
+
+#[test]
+fn a_retry_of_one_column_group_leaves_the_other_group_alone() {
+    let rendered = render_pdf_report(&g16(), &[], &DocLimits::default())
+        .unwrap_or_else(|e| panic!("the table is refused: {e:?}"));
+    let text = pdf_text(&rendered.bytes);
+    assert_eq!(text.pages.len(), 1);
+    assert!(
+        without_joiners(&text)
+            .iter()
+            .any(|l| l.contains("2019\u{2013}2023"))
+    );
+}
