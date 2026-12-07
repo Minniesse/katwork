@@ -900,31 +900,71 @@ fn leads_figure(c: char) -> bool {
     ) || is_currency(c)
 }
 
-/// The figures of `chars` as the template keeps them whole: the scanner's figures (a date is one,
-/// its parts are not), each with the stretch of up to `FIGURE_UNIT_LETTERS` letters that touches
-/// it, merged where they overlap or touch, as code-point ranges. A span with more than
-/// `FIGURE_SPAN_LETTERS` letters in it is a word, not a figure.
+/// The figures of `chars` as the template keeps them whole, as code-point ranges, merged where
+/// they overlap or touch: each span of the scanner (a date is one) with the stretch of up to
+/// `FIGURE_UNIT_LETTERS` letters that touches it, and a short unit after a no-break space
+/// (`12\u{A0}kg`, `12\u{A0}%`). A span with more than `FIGURE_SPAN_LETTERS` letters in it that is no
+/// date is a word that holds numbers (`Total1,234.50`, `123456789012kilograms`, a hash): each run
+/// of non-letters with a numeral in it stays whole, with no letters joined to it, and only the
+/// letters may break.
 fn figure_atoms(found: &[(u32, u32, ClaimKind)], chars: &[char]) -> Vec<(usize, usize)> {
     let letters = |range: &[char]| range.iter().filter(|c| c.is_alphabetic()).count();
-    let mut atoms: Vec<(usize, usize)> = found
-        .iter()
-        .map(|&(start, stop, _)| (start as usize, stop as usize))
-        .filter(|&(start, stop)| letters(&chars[start..stop]) <= FIGURE_SPAN_LETTERS)
-        .map(|(mut start, mut stop)| {
+    // Each core with whether the letters touching it may join it.
+    let mut cores: Vec<(usize, usize, bool)> = Vec::with_capacity(found.len());
+    for &(start, stop, kind) in found {
+        let (start, stop) = (start as usize, stop as usize);
+        if kind == ClaimKind::Date || letters(&chars[start..stop]) <= FIGURE_SPAN_LETTERS {
+            cores.push((start, stop, true));
+            continue;
+        }
+        let mut at = start;
+        while at < stop {
+            if chars[at].is_alphabetic() {
+                at += 1;
+                continue;
+            }
+            let end = chars[at..stop]
+                .iter()
+                .position(|c| c.is_alphabetic())
+                .map_or(stop, |n| at + n);
+            if chars[at..end].iter().any(|c| c.is_numeric()) {
+                cores.push((at, end, false));
+            }
+            at = end;
+        }
+    }
+    let mut atoms: Vec<(usize, usize)> = cores
+        .into_iter()
+        .map(|(mut start, mut stop, unit)| {
             let before = chars[..start]
                 .iter()
                 .rev()
                 .take_while(|c| c.is_alphabetic())
                 .count();
-            if before <= FIGURE_UNIT_LETTERS {
+            if unit && before <= FIGURE_UNIT_LETTERS {
                 start -= before;
             }
             let after = chars[stop..]
                 .iter()
                 .take_while(|c| c.is_alphabetic())
                 .count();
-            if after <= FIGURE_UNIT_LETTERS {
+            if unit && after <= FIGURE_UNIT_LETTERS {
                 stop += after;
+            }
+            // `12\u{A0}kg`: the no-break space and a short unit that is no word.
+            if chars.get(stop) == Some(&'\u{A0}') {
+                let unit = &chars[stop + 1..];
+                let letters = unit.iter().take_while(|c| c.is_ascii_alphabetic()).count();
+                if (1..=FIGURE_UNIT_LETTERS).contains(&letters)
+                    && !unit.get(letters).is_some_and(|c| c.is_alphabetic())
+                {
+                    stop += 1 + letters;
+                } else if unit
+                    .first()
+                    .is_some_and(|c| matches!(c, '%' | '\u{2030}' | '\u{00B0}'))
+                {
+                    stop += 2;
+                }
             }
             (start, stop)
         })

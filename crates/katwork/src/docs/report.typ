@@ -56,9 +56,11 @@
       let fixed = range(n).map(j => calc.max(0pt, ..b.figures.map(r => figure_width(r.at(j)))))
       let whole = range(n).map(j => calc.max(0pt, ..b.figures.map(r => whole_width(r.at(j)))))
       let fits = natural.sum() + n * 4pt <= size.width
-      // Whole tokens where the columns without a figure keep three ems each, else the pieces.
-      let loose = whole.filter(w => w == 0pt).len()
-      let roomy = whole.sum() + (whole.len() - loose) * 4pt + loose * 3em.to-absolute() <= size.width
+      // The widest word a column cannot break (a Thai word counts whole, which only over-estimates).
+      let word(c) = plain(c).replace("\u{200b}", " ").split(" ").map(w => measure(w).width)
+      let widest = range(n).map(j => calc.max(0pt, ..b.rows.map(r => calc.max(0pt, ..word(r.at(j))))))
+      // Whole tokens only where every column still keeps its widest word, else the pieces.
+      let roomy = range(n).map(j => calc.max(whole.at(j), widest.at(j)) + 4pt).sum() <= size.width
       let given = if roomy { whole } else { fixed }
       let columns = range(n).map(j => if fits or fixed.at(j) == 0pt { auto } else { given.at(j) + 4pt })
       table(columns: columns, inset: 2pt,

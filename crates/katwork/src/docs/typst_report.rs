@@ -284,21 +284,47 @@ fn figure_runs(text: &str) -> Vec<String> {
 }
 
 /// `text` without the zero-width spaces and joiners (U+200B to U+200D) between two figure
-/// characters: a place Typst may break a figure at, and one the scanner reads the figure through.
+/// characters, however many in a row: a place Typst may break a figure at, and one the scanner
+/// reads the figure through.
 fn drop_joined_zero_widths(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
-    let figure = |at: Option<&char>| at.copied().is_some_and(is_figure_char);
-    chars
-        .iter()
-        .enumerate()
-        .filter(|&(i, c)| {
-            !(matches!(c, '\u{200B}'..='\u{200D}')
-                && i > 0
-                && figure(chars.get(i - 1))
-                && figure(chars.get(i + 1)))
-        })
-        .map(|(_, c)| *c)
-        .collect()
+    let zero = |c: &char| matches!(c, '\u{200B}'..='\u{200D}');
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if !zero(&chars[i]) {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        let end = i + chars[i..].iter().take_while(|c| zero(c)).count();
+        let figure = |at: Option<&char>| at.copied().is_some_and(is_figure_char);
+        if !(i > 0 && figure(chars.get(i - 1)) && figure(chars.get(end))) {
+            out.extend(&chars[i..end]);
+        }
+        i = end;
+    }
+    out
+}
+
+/// `text` with the space between a figure and a short unit after it (`%`, `\u{2030}`, `\u{00B0}` or one to
+/// three Latin letters: `12 kg`) made a no-break space, so the unit is never left alone at the
+/// start of the next line.
+fn join_figure_units(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    for (i, &c) in chars.iter().enumerate() {
+        let unit = &chars[(i + 1).min(chars.len())..];
+        let letters = unit.iter().take_while(|c| c.is_ascii_alphabetic()).count();
+        let short_word =
+            (1..=3).contains(&letters) && !unit.get(letters).is_some_and(|c| c.is_alphabetic());
+        let symbol = unit
+            .first()
+            .is_some_and(|c| matches!(c, '%' | '\u{2030}' | '\u{00B0}'));
+        let joins = c == ' ' && i > 0 && chars[i - 1].is_numeric() && (short_word || symbol);
+        out.push(if joins { '\u{A0}' } else { c });
+    }
+    out
 }
 
 /// `soften`, but with `keep_figures` a figure is never given a break, however long: a table
@@ -312,7 +338,7 @@ fn soften_runs(text: &str, fit: usize, keep_figures: bool) -> String {
     // the figure through it (`1<ZWSP>234`): in a cell it is dropped, which `match_key` ignores.
     let joined;
     let text = if keep_figures {
-        joined = drop_joined_zero_widths(text);
+        joined = join_figure_units(&drop_joined_zero_widths(text));
         joined.as_str()
     } else {
         text
@@ -761,7 +787,9 @@ pub fn render_pdf_report(
         let found = (page..=last)
             .find(|&p| pages.holds(p, &format!("{}{marks}", spec.text)))
             .or_else(|| (page..=last).find(|&p| pages.holds(p, &spec.text)))
-            .ok_or(DocError::Internal)?;
+            // The drawn text differs from the claim (Thai marks the font stacks into others): the
+            // Kat's own text, so a named refusal.
+            .ok_or(DocError::Malformed("claim_unreadable"))?;
         page = found;
         claims[index] = Some(PlacedClaim {
             ordinal,
