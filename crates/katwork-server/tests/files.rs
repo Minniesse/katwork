@@ -320,8 +320,8 @@ async fn wait_for(mut ready: impl FnMut() -> bool) {
 }
 
 /// How long a wait for an event the code under test must produce may take. It only ends a hang:
-/// a stalled CI host took an upload past 10 s to its rename (#256). A defect shows as the upload
-/// ending without the event, which [`reached_rename`] reports at once, not as this bound.
+/// a stalled CI host took an upload past 10 s to its rename (#256). A client that leaves early
+/// fails at once ([`reached_rename`]); a stalled request or commit waits here, up to this bound.
 const HANG: Duration = Duration::from_secs(600);
 
 /// Waits for the store to pass its rename, and fails at once, with what the client got, if the
@@ -1248,6 +1248,7 @@ async fn upload_commits_when_its_client_leaves_after_the_rename(
     assert!(client.await.unwrap_err().is_cancelled());
     gate.release.notify_one();
     // The commit runs in a task of its own; once it has ended, its rows are in or never will be.
+    // `finish_commits` closes the tracker: an upload started after it is not tracked.
     assert!(
         env.core.finish_commits(HANG).await,
         "the commit never ended after its client left"
@@ -1255,7 +1256,7 @@ async fn upload_commits_when_its_client_leaves_after_the_rename(
     assert_eq!(
         env.rows().await,
         1,
-        "the upload's rows were not committed after its client left"
+        "no row after the commit ended: it did not commit, or `commits` does not track it"
     );
     assert_eq!(env.blob_files(), vec![env.blob_path(&sha256(bytes))]);
     wait_for(|| {
@@ -1297,10 +1298,10 @@ async fn shutdown_waits_for_an_upload_commit_whose_client_left(
         !env.core.finish_commits(Duration::from_millis(100)).await,
         "the shutdown passed a commit that was still running"
     );
-    let mut finishing = Box::pin(env.core.finish_commits(Duration::from_secs(30)));
+    let mut finishing = Box::pin(env.core.finish_commits(HANG));
     assert!(futures::poll!(finishing.as_mut()).is_pending());
     gate.release.notify_one();
-    assert!(finishing.await, "the commit outlived the grace");
+    assert!(finishing.await, "the commit never ended");
     assert_eq!(env.rows().await, 1);
     assert_eq!(env.blob_files(), vec![env.blob_path(&sha256(bytes))]);
     env.assert_slots_free();
