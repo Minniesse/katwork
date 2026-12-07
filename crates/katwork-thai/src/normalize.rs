@@ -1018,7 +1018,9 @@ mod pythainlp {
 /// of it, where a Thai consonant stands right before the SARA AM: `ก ำ ่` becomes `ก ่ ำ`, the
 /// logical order (consonant, tone, SARA AM). NFC does not do this, since SARA AM has combining
 /// class 0. It moves code points and drops none. A SARA AM with no consonant before it is left
-/// alone, so a stray mark stays stray. Returns `text` itself when nothing moves.
+/// alone, so a stray mark stays stray. Returns `text` itself when nothing moves, and also when
+/// the move would change `match_key` (a mark after the tone mark, which the key orders its own
+/// way): the writers refuse such text, so the order they write never disagrees with the key.
 pub fn fix_sara_am_order(text: &str) -> std::borrow::Cow<'_, str> {
     let is_tone = |c: char| ('\u{0E48}'..='\u{0E4B}').contains(&c);
     let is_consonant = |c: char| ('\u{0E01}'..='\u{0E2E}').contains(&c);
@@ -1047,7 +1049,7 @@ pub fn fix_sara_am_order(text: &str) -> std::borrow::Cow<'_, str> {
         }
         i += 1;
     }
-    if moved {
+    if moved && match_key(&out).text == match_key(text).text {
         std::borrow::Cow::Owned(out)
     } else {
         std::borrow::Cow::Borrowed(text)

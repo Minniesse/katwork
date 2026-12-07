@@ -306,9 +306,9 @@ impl Tool for WriteDocx {
         let args: DocxArgs = serde_json::from_value(args)
             .map_err(|_| ToolError::InvalidArgs("write_docx".into()))?;
         let mut content = args.content;
-        check_doc(&mut content).map_err(|e| ToolError::InvalidArgs(e.0.into()))?;
-        stray_start_in_doc(&content).map_err(ToolError::InvalidArgs)?;
-        doubled_mark_in_doc(&content).map_err(ToolError::InvalidArgs)?;
+        check_doc(&mut content).map_err(|e| ToolError::Refused(e.0.into()))?;
+        stray_start_in_doc(&content).map_err(ToolError::Refused)?;
+        doubled_mark_in_doc(&content).map_err(ToolError::Refused)?;
         let name = output_name(&args.name, "docx")?;
         let render = self.render.clone();
         write(
@@ -377,9 +377,9 @@ impl Tool for WriteXlsx {
         let args: XlsxArgs = serde_json::from_value(args)
             .map_err(|_| ToolError::InvalidArgs("write_xlsx".into()))?;
         let mut sheets = args.sheets;
-        check_sheets(&mut sheets).map_err(|e| ToolError::InvalidArgs(e.0.into()))?;
-        stray_start_in_sheets(&sheets).map_err(ToolError::InvalidArgs)?;
-        doubled_mark_in_sheets(&sheets).map_err(ToolError::InvalidArgs)?;
+        check_sheets(&mut sheets).map_err(|e| ToolError::Refused(e.0.into()))?;
+        stray_start_in_sheets(&sheets).map_err(ToolError::Refused)?;
+        doubled_mark_in_sheets(&sheets).map_err(ToolError::Refused)?;
         let name = output_name(&args.name, "xlsx")?;
         let render = self.render.clone();
         write(
@@ -452,10 +452,10 @@ impl Tool for WritePdfReport {
             .map_err(|_| ToolError::InvalidArgs("write_pdf_report".into()))?;
         let mut content = args.content;
         crate::docs::typst_report::strip_word_joiners(&mut content);
-        check_doc(&mut content).map_err(|e| ToolError::InvalidArgs(e.0.into()))?;
-        crate::docs::typst_report::check_pdf_content(&content).map_err(ToolError::InvalidArgs)?;
-        stray_start_in_doc(&content).map_err(ToolError::InvalidArgs)?;
-        doubled_mark_in_doc(&content).map_err(ToolError::InvalidArgs)?;
+        check_doc(&mut content).map_err(|e| ToolError::Refused(e.0.into()))?;
+        crate::docs::typst_report::check_pdf_content(&content).map_err(ToolError::Refused)?;
+        stray_start_in_doc(&content).map_err(ToolError::Refused)?;
+        doubled_mark_in_doc(&content).map_err(ToolError::Refused)?;
         let name = output_name(&args.name, "pdf")?;
         let render = self.render.clone();
         write(

@@ -95,7 +95,10 @@ pub const TOOL_CODES: &[&str] = &[
 impl ToolError {
     /// What the model reads of this error: its code, and for `Refused` the detail after it.
     pub fn model_text(&self) -> String {
-        self.code().to_owned()
+        match self {
+            Self::Refused(detail) => format!("invalid_args: {detail}"),
+            _ => self.code().to_owned(),
+        }
     }
 
     pub fn code(&self) -> &'static str {

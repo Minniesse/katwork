@@ -905,7 +905,7 @@ impl Runner<'_, '_> {
                         break;
                     }
                     Err(error) => {
-                        let text = self.text(error.code());
+                        let text = self.text(&error.model_text());
                         self.end(id, ToolCallState::Failed, Some(&text)).await?;
                         self.result_events(id, &text, Some(error.code())).await?;
                         self.pair(call, text, true);
