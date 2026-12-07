@@ -3039,8 +3039,11 @@ fn a_table_of_amounts_with_currency_codes_renders_in_narrow_cells() {
         let lines = lines_of(&pdf_text(&rendered.bytes));
         for amount in ["USD100", "USD200", "USD300"] {
             assert!(
-                lines.iter().any(|l| l.contains(amount)),
-                "{width}: {lines:?}"
+                lines
+                    .iter()
+                    .flat_map(|l| l.split('\n'))
+                    .any(|l| key(l).contains(&key(amount))),
+                "{width}: {amount}: {lines:?}"
             );
         }
     }
