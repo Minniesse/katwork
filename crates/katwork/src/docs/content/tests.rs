@@ -1518,3 +1518,50 @@ fn check_sheets_puts_a_tone_mark_in_front_of_sara_am_in_a_sheet_name() {
     check_sheets(&mut sheets).unwrap();
     assert_eq!(sheets[0].name, LOGICAL);
 }
+
+#[test]
+fn a_text_with_a_thanthakhat_after_the_tone_after_sara_am_is_written_in_logical_order() {
+    let mut content = doc_of(
+        None,
+        json!([{"type": "paragraph", "text": [format!("{TYPED}\u{0E4C}")]}]),
+    );
+    check_doc(&mut content).unwrap();
+    assert_eq!(
+        serde_json::to_string(&content)
+            .unwrap()
+            .matches(&format!("{LOGICAL}\u{0E4C}"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn an_inline_that_starts_with_sara_am_is_refused_as_stray() {
+    let mut content = doc_of(
+        None,
+        json!([
+            {"type": "paragraph", "text": ["ราคา น", "\u{0E33}\u{0E49} ดี"]},
+            {"type": "paragraph", "text": ["ok"]},
+        ]),
+    );
+    check_doc(&mut content).unwrap();
+    assert_eq!(
+        stray_start_in_doc(&content),
+        Err("stray_thai_mark U+0E33 block:1".to_owned())
+    );
+    let cited = json!({"claim": {"text": "\u{0E33}", "kind": "fact", "cite": [CitationId::new()]}});
+    let mut content = doc_of(None, json!([{"type": "paragraph", "text": ["ok", cited]}]));
+    check_doc(&mut content).unwrap();
+    assert_eq!(
+        stray_start_in_doc(&content),
+        Err("stray_thai_mark U+0E33 block:1".to_owned())
+    );
+    let mut sheets: Vec<SheetSpec> =
+        serde_json::from_value(json!([{"name": "S", "rows": [["x", "\u{0E33}\u{0E49}"]]}]))
+            .unwrap();
+    check_sheets(&mut sheets).unwrap();
+    assert_eq!(
+        stray_start_in_sheets(&sheets),
+        Err("stray_thai_mark U+0E33 cell:S!B1".to_owned())
+    );
+}

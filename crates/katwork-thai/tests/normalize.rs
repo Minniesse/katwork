@@ -783,3 +783,16 @@ fn only_the_four_tone_marks_move_in_front_of_sara_am() {
         );
     }
 }
+
+#[test]
+fn a_tone_still_moves_when_a_thanthakhat_follows_it() {
+    // `ก ำ tone ์`: the key agrees with the move, so it is made. A tone range widened to
+    // U+0E4C would move the thanthakhat too and the key guard would then refuse the move.
+    for tone in ['\u{0E48}', '\u{0E49}', '\u{0E4A}', '\u{0E4B}'] {
+        assert_eq!(
+            fix_sara_am_order(&format!("ก\u{0E33}{tone}\u{0E4C}")),
+            format!("ก{tone}\u{0E33}\u{0E4C}"),
+            "{tone:?}"
+        );
+    }
+}

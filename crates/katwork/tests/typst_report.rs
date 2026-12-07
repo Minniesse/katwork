@@ -658,14 +658,22 @@ fn the_pdf_extractor_is_version_two() {
 #[test]
 fn characters_without_a_glyph_are_refused_with_a_code() {
     for c in ['٤', '４', '①', '𝟎', '中', '😀', '₿', '\u{2011}', '\u{00AD}'] {
-        let want = format!("unsupported_character U+{:04X}", c as u32);
+        let code = format!("unsupported_character U+{:04X}", c as u32);
         let text = format!("a{c}b");
         let id = CitationId::new();
-        for c in [
-            content(json!([para(vec![json!(text)])])),
-            content(json!([para(vec![claim(&text, "fact", &[id])])])),
-            titled(&text, json!([])),
+        for (c, at) in [
+            (content(json!([para(vec![json!(text)])])), "block:1"),
+            (
+                content(json!([para(vec![claim(&text, "fact", &[id])])])),
+                "block:1",
+            ),
+            (
+                content(json!([para(vec![json!("ok")]), para(vec![json!(text)])])),
+                "block:2",
+            ),
+            (titled(&text, json!([])), "block:0"),
         ] {
+            let want = format!("{code} {at}");
             assert_eq!(check_pdf_content(&c), Err(want.clone()));
             assert!(!want.contains(c_of(&text)));
         }
@@ -1689,7 +1697,12 @@ async fn the_agent_is_told_the_mark_and_place_of_a_pdf_refusal(
             "ก\u{0E48}\u{0E33}\u{0E48}",
             "invalid_args: doubled_thai_mark U+0E48 block:2",
         ),
-        ("\u{0E33}\u{0E48}", "invalid_args: stray_thai_mark U+0E48"),
+        (
+            "\u{0E33}\u{0E48}",
+            "invalid_args: stray_thai_mark U+0E48 block:2",
+        ),
+        ("x\u{0E48}", "invalid_args: stray_thai_mark U+0E48 block:2"),
+        ("😀", "invalid_args: unsupported_character U+1F600 block:2"),
     ];
     for (text, want) in cases {
         let args = doc_args(
@@ -1719,9 +1732,13 @@ fn stray(blocks: Value, title: Option<&str>) -> Result<(), String> {
 #[test]
 fn a_stray_thai_mark_is_refused_in_the_title_and_in_every_kind_of_block() {
     let bad = "\u{0E33}\u{0E48}";
-    let want = Err("stray_thai_mark U+0E48".to_owned());
+    let want = Err("stray_thai_mark U+0E48 block:1".to_owned());
     // No claim anywhere: a report with no claims is refused too.
-    assert_eq!(stray(json!([]), Some(bad)), want, "title");
+    assert_eq!(
+        stray(json!([]), Some(bad)),
+        Err("stray_thai_mark U+0E48 block:0".to_owned()),
+        "title"
+    );
     assert_eq!(
         stray(
             json!([{"type": "heading", "level": 1, "text": [bad]}]),
@@ -1772,7 +1789,7 @@ fn a_thai_mark_right_after_a_cited_claim_is_refused_but_after_an_uncited_one_on_
     ])]));
     assert_eq!(
         check_pdf_content(&after_cited),
-        Err("stray_thai_mark U+0E48".to_owned())
+        Err("stray_thai_mark U+0E48 block:1".to_owned())
     );
     // With no citation nothing is drawn between them.
     let uncited = content(json!([para(vec![
@@ -3181,5 +3198,31 @@ async fn a_doubled_thai_mark_is_refused_by_name_and_block_in_a_pdf_report(
         assert!(shown.contains(at), "{at}: {shown}");
         assert!(!shown.contains("ก"), "{shown}");
     }
+    assert_eq!(env.output_versions().await, 0);
+}
+
+#[sqlx::test]
+async fn a_sara_am_split_from_its_consonant_is_refused_as_stray_in_a_pdf_report(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
+    let env = Env::with_limits(pool, patient_limits()).await;
+    let (_, source) = env.cited("12.5").await;
+    let args = doc_args(
+        "a",
+        vec![para(vec![
+            json!("ราคา น"),
+            json!("\u{0E33}\u{0E49} ดี"),
+            claim("12.5", "number", &[source]),
+        ])],
+    );
+    let error = call(&pdf_tool(&env), &patient_ctx(&env), args)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.model_text(),
+        "invalid_args: stray_thai_mark U+0E33 block:1"
+    );
     assert_eq!(env.output_versions().await, 0);
 }

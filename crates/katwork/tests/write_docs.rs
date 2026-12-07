@@ -3204,3 +3204,34 @@ async fn xlsx_sheet_names_get_the_same_reorder(pool: PgPool) {
         .collect::<String>();
     assert!(xml.contains(LOGICAL) && !xml.contains(TYPED), "{xml}");
 }
+
+#[sqlx::test]
+async fn docx_and_xlsx_refuse_a_sara_am_split_from_its_consonant_as_stray(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let error = call(
+        &env.docx(),
+        &env.ctx(),
+        doc_args(
+            "d",
+            vec![para(vec![json!("ราคา น"), json!("\u{0E33}\u{0E49} ดี")])],
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.model_text(),
+        "invalid_args: stray_thai_mark U+0E33 block:1"
+    );
+    let error = call(
+        &env.xlsx(),
+        &env.ctx(),
+        json!({"name": "x", "sheets": [{"name": "S", "rows": [["น", "\u{0E33}\u{0E49}"]]}]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.model_text(),
+        "invalid_args: stray_thai_mark U+0E33 cell:S!B1"
+    );
+    assert_eq!(env.output_versions().await, 0);
+}
