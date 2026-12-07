@@ -2989,13 +2989,6 @@ fn a_slash_whose_ink_reaches_the_rule_past_its_advance_is_redrawn() {
 
 // ---- Follow-ups of issue 245 ----
 
-fn cell_row(width: usize, first: &str) -> DocContent {
-    let cells: Vec<Value> = (0..width)
-        .map(|i| json!([if i == 0 { first } else { "x" }]))
-        .collect();
-    content(json!([{"type": "table", "header": [], "rows": [cells]}]))
-}
-
 #[test]
 fn a_thai_unit_word_after_a_figure_in_a_table_cell_renders() {
     // The shape of the first refusal: a cited or plain figure beside wordy cells. The figure
