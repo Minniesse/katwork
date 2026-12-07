@@ -399,6 +399,26 @@ impl Stack {
         assert_eq!(replies[0]["synthetic"], true);
         assert!(replies[0]["body"].as_str().unwrap().contains("สวัสดี"));
     }
+    /// Kills the server process. `docker kill` also stops the restart policy from bringing the
+    /// container back, so the caller restarts it with `up -d`. Two switches simulate a loaded
+    /// host so a change can be shown red before its fix (#249): `KATWORK_TEST_STALL_BEFORE_KILL`
+    /// delays the kill, and `KATWORK_TEST_KILL_LANDS_LATE` makes the kill command return before
+    /// the container has stopped.
+    fn kill_katwork(&self) {
+        const STALL: Duration = Duration::from_secs(25);
+        if std::env::var_os("KATWORK_TEST_STALL_BEFORE_KILL").is_some() {
+            std::thread::sleep(STALL);
+        }
+        if std::env::var_os("KATWORK_TEST_KILL_LANDS_LATE").is_some() {
+            let id = self.run(&["ps", "-q", "katwork"]);
+            Command::new("sh")
+                .args(["-c", &format!("sleep 0.3; docker kill {}", id.trim())])
+                .spawn()
+                .unwrap();
+            return;
+        }
+        self.run(&["kill", "katwork"]);
+    }
     fn effective_smoke(&self) {
         let id = self.run(&["ps", "-q", "katwork"]);
         let inspect: Value = serde_json::from_str(&checked(
@@ -873,7 +893,7 @@ async fn restart_smoke_posts_one_reply() {
     let thread = stack.thread().await;
     let job = stack.post(&thread).await;
     poll(|| stack.sql(&format!("SELECT count(*) FROM tasks t JOIN runs r ON r.task_id=t.id WHERE t.job_id='{job}' AND t.state='leased' AND r.state='running'")) == "1").await;
-    stack.run(&["kill", "katwork"]);
+    stack.kill_katwork();
     stack.run(&["up", "-d", "--no-build", "katwork"]);
     stack.connect().await;
     stack.effective_smoke();
