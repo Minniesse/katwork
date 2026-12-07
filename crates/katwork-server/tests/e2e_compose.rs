@@ -13,7 +13,14 @@ use uuid::Uuid;
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
 fn output(command: &mut Command) -> Output {
-    command.output().expect("start command")
+    let result = command.output().expect("start command");
+    // `timeout` exits 124 when it had to stop its command.
+    assert_ne!(
+        result.status.code(),
+        Some(124),
+        "command hung and was stopped: {command:?}"
+    );
+    result
 }
 fn checked(command: &mut Command) -> String {
     let result = output(command);
@@ -26,25 +33,22 @@ fn checked(command: &mut Command) -> String {
 }
 /// One `docker` command, bounded by `timeout`: a daemon that never answers fails the test with
 /// the command that hung instead of waiting out the caller's own deadline.
-fn docker(args: &[&str]) -> String {
+fn docker_status(args: &[&str]) -> (bool, String) {
     let result = output(
         Command::new("timeout")
             .args(["30", "docker"])
             .args(args)
             .stdin(Stdio::null()),
     );
-    let command = format!("docker {}", args.join(" "));
-    assert_ne!(
-        result.status.code(),
-        Some(124),
-        "{command} did not finish in 30 s"
-    );
-    assert!(
+    (
         result.status.success(),
-        "{command} failed: {}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    String::from_utf8(result.stdout).unwrap().trim().to_owned()
+        String::from_utf8_lossy(&result.stdout).trim().to_owned(),
+    )
+}
+fn docker(args: &[&str]) -> String {
+    let (ok, out) = docker_status(args);
+    assert!(ok, "docker {} failed", args.join(" "));
+    out
 }
 /// The harness client: no proxy, and a total deadline (body included) for ordinary requests.
 fn http_client() -> reqwest::ClientBuilder {
@@ -200,9 +204,20 @@ impl Stack {
         }
     }
     fn compose(&self) -> Command {
-        let mut cmd = Command::new("docker");
+        self.compose_within(30)
+    }
+    /// `docker compose`, stopped by `timeout` after `seconds`; `up` and `down` get longer.
+    fn compose_within(&self, seconds: u32) -> Command {
+        let mut cmd = Command::new("timeout");
         cmd.current_dir(ROOT)
-            .args(["compose", "--project-name", &self.project, "--env-file"])
+            .args([
+                &seconds.to_string(),
+                "docker",
+                "compose",
+                "--project-name",
+                &self.project,
+                "--env-file",
+            ])
             .arg(self.dir.join(".env"))
             .env("COMPOSE_FILE", &self.files)
             .env("KATWORK_IMAGE", &self.image)
@@ -219,13 +234,19 @@ impl Stack {
             "KATWORK_SECRET",
             "POSTGRES_PASSWORD",
             "COMPOSE_PROFILES",
+            "KATWORK_SMOKE_HOLD_ONCE",
         ] {
             cmd.env_remove(name);
         }
         cmd
     }
     fn run(&self, args: &[&str]) -> String {
-        checked(self.compose().args(args))
+        let seconds = match args.first() {
+            Some(&("up" | "down" | "stop")) => 300,
+            _ if args.contains(&"seed-demo") => 120,
+            _ => 30,
+        };
+        checked(self.compose_within(seconds).args(args))
     }
     fn sql(&self, sql: &str) -> String {
         self.run(&[
@@ -427,7 +448,7 @@ impl Stack {
     /// `KATWORK_TEST_STALL_BEFORE_KILL` delays the kill past the old 20 s hold, and
     /// `KATWORK_TEST_KILL_LANDS_LATE` makes the kill land after the caller's next step would run.
     /// Returns the delayed kill's process under that switch; the caller checks it succeeded.
-    async fn kill_katwork(&self) -> Option<std::process::Child> {
+    async fn kill_katwork(&self) -> (String, Option<std::process::Child>) {
         const STALL: Duration = Duration::from_secs(25);
         let plant = |name: &str| std::env::var(name).is_ok_and(|value| value == "1");
         let id = self.run(&["ps", "-q", "katwork"]).trim().to_owned();
@@ -450,16 +471,35 @@ impl Stack {
         // running, so `up -d` started nothing and nothing restarts a killed container).
         // `docker inspect` takes the container's lock, which the daemon holds until that view is
         // saved, so once it reports false the list agrees.
-        poll(|| docker(&["inspect", "--format", "{{.State.Running}}", &id]) == "false").await;
-        late
+        let mut late = late;
+        poll(|| {
+            if let Some(status) = late
+                .as_mut()
+                .and_then(|delayed| delayed.try_wait().unwrap())
+            {
+                assert!(status.success(), "the delayed docker kill failed");
+            }
+            docker(&["inspect", "--format", "{{.State.Running}}", &id]) == "false"
+        })
+        .await;
+        (id, late)
     }
-    /// The server holds the first model call of its first run until it is killed, however long
-    /// the harness takes (the fixed 20 s hold let a slow harness see the job answer first, #249).
+    /// The server holds the first model call of its first run for 110 s unless it is killed
+    /// first (the fixed 20 s hold let a slow harness see the job answer first, #249). A harness
+    /// slower than 110 s sees the job answer before the kill, and the recovery-count assertion
+    /// fails: the test goes red, it cannot pass falsely.
     fn hold_first_run_until_killed(&self) {
         let settings = self.dir.join(".env");
         let mut env = fs::read_to_string(&settings).unwrap();
         env.push_str("\nKATWORK_SMOKE_HOLD_ONCE=/tmp/katwork-held-once\n");
         fs::write(settings, env).unwrap();
+    }
+    /// Once the server has created its hold marker, the model call is held: a kill now always
+    /// lands on the held call, so a recovery run follows it.
+    fn held_marker_exists(&self) -> bool {
+        let id = self.run(&["ps", "-q", "katwork"]);
+        // The image has no shell, so `docker cp` reads the marker.
+        docker_status(&["cp", &format!("{}:/tmp/katwork-held-once", id.trim()), "-"]).0
     }
     fn effective_smoke(&self) {
         let env = self.server_env();
@@ -480,24 +520,28 @@ impl Stack {
     }
     fn server_env(&self) -> Vec<String> {
         let id = self.run(&["ps", "-q", "katwork"]);
-        let inspect: Value = serde_json::from_str(&checked(
-            Command::new("docker").args(["inspect", id.trim()]),
-        ))
-        .unwrap();
+        let inspect: Value = serde_json::from_str(&docker(&["inspect", id.trim()])).unwrap();
         let env = inspect[0]["Config"]["Env"].as_array().unwrap();
         env.iter().map(|v| v.as_str().unwrap().to_owned()).collect()
     }
 }
+/// For cleanup: a command that hung must not panic inside a drop that is already unwinding.
+fn quiet(command: &mut Command) -> Output {
+    command.output().expect("start command")
+}
 impl Drop for Stack {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            let logs = output(self.compose().args(["logs", "--no-color", "--tail", "40"]));
+            let logs = quiet(self.compose().args(["logs", "--no-color", "--tail", "40"]));
             eprintln!(
                 "Compose diagnostics: {}",
                 String::from_utf8_lossy(&logs.stdout)
             );
         }
-        let _ = output(self.compose().args(["down", "-v", "--remove-orphans"]));
+        let _ = quiet(
+            self.compose_within(300)
+                .args(["down", "-v", "--remove-orphans"]),
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
@@ -505,7 +549,7 @@ impl Drop for Stack {
             for folder in ["backups", "backups-demo"] {
                 let path = self.dir.join(folder);
                 if fs::metadata(&path).is_ok_and(|m| m.uid() != owner.uid()) {
-                    let _ = output(
+                    let _ = quiet(
                         Command::new("sudo")
                             .args(["-n", "chown", &format!("{}:{}", owner.uid(), owner.gid())])
                             .arg(path),
@@ -946,9 +990,15 @@ async fn restart_smoke_posts_one_reply() {
     stack.seed_login().await;
     let thread = stack.thread().await;
     let job = stack.post(&thread).await;
-    poll(|| stack.sql(&format!("SELECT count(*) FROM tasks t JOIN runs r ON r.task_id=t.id WHERE t.job_id='{job}' AND t.state='leased' AND r.state='running'")) == "1").await;
-    let late_kill = stack.kill_katwork().await;
-    stack.run(&["up", "-d", "--no-build", "katwork"]);
+    poll(|| stack.sql(&format!("SELECT count(*) FROM tasks t JOIN runs r ON r.task_id=t.id WHERE t.job_id='{job}' AND t.state='leased' AND r.state='running'")) == "1" && stack.held_marker_exists()).await;
+    let (stopped, late_kill) = stack.kill_katwork().await;
+    // No recreate: a new container would lose the marker, and the recovery run would be held.
+    stack.run(&["up", "-d", "--no-build", "--no-recreate", "katwork"]);
+    assert_eq!(
+        stack.run(&["ps", "-q", "katwork"]).trim(),
+        stopped,
+        "the restart recreated the container"
+    );
     stack.connect().await;
     stack.effective_smoke();
     stack.answered(&thread, &job).await;
@@ -1281,9 +1331,13 @@ async fn backup_failure_blocks_migrate() {
             .arg(stack.dir.join("backups")),
     );
     assert!(
-        !output(stack.compose().args(["up", "-d", "--no-build", "katwork"]))
-            .status
-            .success()
+        !output(
+            stack
+                .compose_within(300)
+                .args(["up", "-d", "--no-build", "katwork"])
+        )
+        .status
+        .success()
     );
     let logs = stack.run(&["logs", "--no-color", "backup"]);
     assert!(logs.contains("Cannot write backup folder /backups"));
@@ -1305,9 +1359,13 @@ async fn backup_failure_blocks_migrate() {
     let original = stack.files.clone();
     stack.files.push_str(&format!(":{}", failure.display()));
     assert!(
-        !output(stack.compose().args(["up", "-d", "--no-build", "katwork"]))
-            .status
-            .success()
+        !output(
+            stack
+                .compose_within(300)
+                .args(["up", "-d", "--no-build", "katwork"])
+        )
+        .status
+        .success()
     );
     let id = stack.run(&["ps", "-aq", "backup"]);
     assert_eq!(

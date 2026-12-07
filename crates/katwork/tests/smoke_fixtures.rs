@@ -259,3 +259,15 @@ async fn hold_once_registry_probe() {
     let longer = selected.entry.timeouts.first_chunk > Duration::from_secs(110);
     assert_eq!(longer, cfg!(feature = "smoke-fixtures"));
 }
+
+#[cfg(feature = "smoke-fixtures")]
+#[tokio::test(start_paused = true)]
+async fn held_once_fails_when_it_cannot_create_its_marker() {
+    // Only "already exists" means the hold was used; a missing folder is a broken fixture, not a
+    // restart, so the call fails instead of running unheld.
+    let provider = FakeProvider::demo_held_once(
+        &std::env::temp_dir().join(format!("katwork-no-dir-{}/held", uuid::Uuid::now_v7())),
+        Duration::from_secs(110),
+    );
+    assert!(provider.stream(request()).await.is_err());
+}
