@@ -21,7 +21,7 @@ use std::{
 };
 
 use katwork::{
-    agent::ToolRegistry,
+    agent::{ToolError, ToolRegistry},
     artifacts::MediaType,
     docs::{
         self, DocError, DocLimits, Extracted, HiddenWhy, MediaKind, Rendered, TextLayer,
@@ -1602,11 +1602,17 @@ async fn a_thai_mark_with_no_base_consonant_is_refused_by_name(
         );
         let error = call(&pdf_tool(&env), &env.ctx(), args).await.unwrap_err();
         assert_eq!(error.code(), "invalid_args", "{text:?}");
-        let shown = format!("{error:?} {error}");
-        assert!(shown.contains("stray_thai_mark U+0E"), "{text:?}: {shown}");
+        // `{:?}` escapes Thai tone marks and `Display` is the bare code, so read the field.
+        let ToolError::InvalidArgs(shown) = &error else {
+            panic!("{text:?}: {error:?}");
+        };
+        assert!(
+            shown.contains("stray_thai_mark U+0E"),
+            "{text:?}: {shown:?}"
+        );
         assert!(
             !shown.contains("12.5") && !shown.contains(text.trim()),
-            "{shown}"
+            "{text:?}: {shown:?}"
         );
     }
     assert_eq!(env.output_versions().await, 0);
