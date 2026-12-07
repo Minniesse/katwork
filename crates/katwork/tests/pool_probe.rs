@@ -22,6 +22,9 @@ fn collector() -> (Lines, pool::Emit) {
 /// How long a probe waits in these tests (the real one waits 60 s).
 const SHORT: Duration = Duration::from_secs(3);
 
+/// A wait the test never reaches unless something is stuck.
+const LONG: Duration = Duration::from_secs(60);
+
 /// A scratch database that only this test connects to.
 async fn scratch(conn: &PgConnectOptions) -> (PgConnection, String, PgConnectOptions) {
     let mut maintenance = PgConnection::connect_with(&conn.clone().database("postgres"))
@@ -114,7 +117,8 @@ async fn a_running_probe_does_not_keep_the_test_database_alive(
         .fetch_one(&mut maintenance)
         .await
         .unwrap();
-    // Stopping the probe cancels its running query.
+    // Stopping the probe ends its thread at once. The server query runs on until it ends, so the
+    // test ends it, and checks the backend is gone.
     drop(stop);
     let mut stopped = false;
     for _ in 0..100 {
@@ -124,8 +128,21 @@ async fn a_running_probe_does_not_keep_the_test_database_alive(
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    if !stopped {
-        terminate(&mut maintenance, &app).await;
+    terminate(&mut maintenance, &app).await;
+    let mut gone = false;
+    for _ in 0..100 {
+        let backends: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity WHERE application_name = $1 AND pid <> pg_backend_pid()",
+        )
+        .bind(&app)
+        .fetch_one(&mut maintenance)
+        .await
+        .unwrap();
+        if backends == 0 {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
     handle.join().unwrap();
     dropped.unwrap();
@@ -134,6 +151,7 @@ async fn a_running_probe_does_not_keep_the_test_database_alive(
         stopped,
         "the probe kept its running query after it was stopped"
     );
+    assert!(gone, "the probe's backend is still on the server");
     // The warning came before the query, so the stopped probe still said it.
     let lines = lines.lock().unwrap();
     assert_eq!(lines.len(), 1, "{lines:?}");
@@ -161,7 +179,8 @@ async fn the_probe_does_not_count_its_own_backend(
 }
 
 // `patient` hands its probe to the test's runtime: when sqlx drops that runtime at the end of the
-// test, the probe ends without a line.
+// test, the probe ends without a line. The probe's wait is long, so a slow pool setup cannot fire
+// it; a probe that does not end with the runtime keeps waiting, then fires.
 #[sqlx::test]
 async fn patient_ends_its_probe_with_the_runtime(
     opts: sqlx::postgres::PgPoolOptions,
@@ -174,7 +193,7 @@ async fn patient_ends_its_probe_with_the_runtime(
             .build()
             .unwrap();
         let probe = runtime.block_on(async {
-            let (pool, probe) = pool::patient_with(opts, conn, SHORT, emit).await;
+            let (pool, probe) = pool::patient_with(opts, conn, LONG, emit).await;
             drop(pool);
             probe
         });
@@ -183,7 +202,7 @@ async fn patient_ends_its_probe_with_the_runtime(
     })
     .join()
     .unwrap();
-    // A probe still holding its sender fires after SHORT instead.
+    // A probe still holding its sender fires after LONG instead.
     probe.join().unwrap();
     assert_eq!(*lines.lock().unwrap(), Vec::<String>::new());
 }
@@ -200,10 +219,11 @@ impl io::Write for Sink {
     }
 }
 
-// One real firing, logged the way the test log gets it: both lines, and the test's name.
+// One real firing through `patient`'s own wiring on a live runtime, logged the way the test log
+// gets it: both lines, each under the test's name.
 #[sqlx::test]
 async fn a_firing_probe_logs_its_counts_under_the_test_name(
-    _opts: sqlx::postgres::PgPoolOptions,
+    opts: sqlx::postgres::PgPoolOptions,
     conn: PgConnectOptions,
 ) {
     let out = Arc::new(Mutex::new(Vec::new()));
@@ -215,13 +235,17 @@ async fn a_firing_probe_logs_its_counts_under_the_test_name(
             pool::log_line(line)
         });
     });
-    let (_stop, handle) = pool::watch(conn, SHORT, 0.0, emit).unwrap();
-    handle.join().unwrap();
+    let (_pool, probe) = pool::patient_with(opts, conn, SHORT, emit).await;
+    probe.unwrap().join().unwrap();
     let text = String::from_utf8(out.lock().unwrap().clone()).unwrap();
-    assert!(text.contains("reading connection counts"), "{text}");
-    assert!(text.contains("connections:"), "{text}");
-    assert!(
-        text.contains("a_firing_probe_logs_its_counts_under_the_test_name"),
-        "{text}"
-    );
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    assert!(lines[0].contains("reading connection counts"), "{text}");
+    assert!(lines[1].contains("connections:"), "{text}");
+    for line in lines {
+        assert!(
+            line.contains("a_firing_probe_logs_its_counts_under_the_test_name"),
+            "{text}"
+        );
+    }
 }

@@ -141,7 +141,12 @@ fn run(
         emit(format!(
             "test running over {secs} s; reading connection counts"
         ));
-        let maintenance = conn.clone().database("postgres");
+        // The server ends a snapshot that hangs: dropping the client side of the query (on stop)
+        // leaves the backend running until the statement ends.
+        let maintenance = conn
+            .clone()
+            .database("postgres")
+            .options([("statement_timeout", SNAPSHOT_LIMIT.as_millis().to_string())]);
         let counts = tokio::select! {
             _ = &mut stop => return,
             counts = tokio::time::timeout(
