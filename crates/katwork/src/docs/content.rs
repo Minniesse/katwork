@@ -1232,7 +1232,7 @@ pub(crate) fn figure_breaks(run: &str) -> Vec<u32> {
 const RANGE_SPAN_MAX: usize = 64;
 
 /// The break after the en or em dash of each date range in `found` (`1/2/2569\u{2013}31/12/2569`),
-/// where both sides are one date each. The scanner reads a range as one date, so nothing else
+/// where the date before the dash is one date (the scanner reads the rest of the span as the second). The scanner reads a range as one date, so nothing else
 /// splits it, and a cell too narrow for the whole range was refused. The dash ends the first piece
 /// (a line breaks after a dash); the slash and hyphen of a date are no break.
 fn range_breaks(found: &[(u32, u32, ClaimKind)], chars: &[char]) -> Vec<u32> {
@@ -1250,10 +1250,7 @@ fn range_breaks(found: &[(u32, u32, ClaimKind)], chars: &[char]) -> Vec<u32> {
             continue;
         }
         for at in start + 1..stop.saturating_sub(1) {
-            if matches!(chars[at], '\u{2013}' | '\u{2014}')
-                && one_date(&chars[start..at])
-                && one_date(&chars[at + 1..stop])
-            {
+            if matches!(chars[at], '\u{2013}' | '\u{2014}') && one_date(&chars[start..at]) {
                 out.push(at as u32 + 1);
             }
         }

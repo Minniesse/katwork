@@ -71,8 +71,17 @@
       // A group crossed with no other widths to try gets, in its retry, the width its crossing
       // line needs, measured by the renderer (`need`, per column, 0 where nothing crossed).
       let need = data.need.at(str(b.group), default: none)
+      let with(w) = pick(false).enumerate().map(((j, c)) => if w.at(j, default: 0) > 0 { w.at(j) * 1pt } else { c })
+      // `wide` also keeps the neighbours whose one line fit (`Scan::wide`). It is used only if every
+      // column it leaves alone still gets its widest word and the insets: else a column is starved.
+      let wide = data.wide.at(str(b.group), default: none)
+      let roomy = if wide == none { none } else {
+        let c = with(wide)
+        let floor = c.enumerate().map(((j, w)) => if w == auto { widest.at(j) + 4pt } else { w })
+        if floor.sum() <= size.width { c } else { none }
+      }
       let columns = if need == none { pick(room and not data.fixed.contains(b.group)) }
-        else { pick(false).enumerate().map(((j, c)) => if need.at(j, default: 0) > 0 { need.at(j) * 1pt } else { c }) }
+        else if roomy != none { roomy } else { with(need) }
       // The marker tells the renderer which table the text after it belongs to, and whether the
       // old widths would lay it out differently.
       { [#metadata((group: b.group, differs: columns != pick(false))) <kw-table>]; table(columns: columns, inset: 2pt,
