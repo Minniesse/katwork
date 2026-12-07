@@ -80,7 +80,10 @@
         let floor = c.enumerate().map(((j, w)) => if w == auto { widest.at(j) + 4pt } else { w })
         // The widest word of Thai text is not known here (`widest` counts a word as one syllable).
         let thai_auto = range(n).any(j => c.at(j) == auto and b.rows.any(r => thai(plain(r.at(j)))))
-        if floor.sum() <= size.width and not thai_auto { c } else { none }
+        // Typst shares the room between two auto columns, so one of them may get less than its widest
+        // word: only one auto column with text may be left.
+        let autos = c.enumerate().filter(((j, w)) => w == auto and widest.at(j) > 0pt).len()
+        if floor.sum() <= size.width and not thai_auto and autos <= 1 { c } else { none }
       }
       let columns = if need == none { pick(room and not data.fixed.contains(b.group)) }
         else if roomy != none { roomy } else { with(need) }
