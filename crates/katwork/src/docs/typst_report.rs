@@ -731,12 +731,14 @@ fn lines_overlap(blocks: &[Block]) -> bool {
 /// What the compiled document shows of its tables: whether the ink of a line of text crosses a
 /// vertical table rule, the column groups it was drawn in (`crossed`), those the old widths would
 /// lay out differently (`differs`) and, per crossed group, the width each column needs to hold
-/// its widest crossing line (`need`, indexed by column, 0 where nothing crossed).
+/// its widest crossing line (`need`, indexed by column, 0 where nothing crossed) and, per group,
+/// the width each column needs to keep a line that only just fit (`keep`, indexed the same way).
 #[derive(Default)]
 struct Scan {
     crossed: Vec<usize>,
     differs: Vec<usize>,
     need: BTreeMap<usize, Vec<f64>>,
+    keep: BTreeMap<usize, Vec<f64>>,
     crossings: bool,
 }
 
@@ -747,7 +749,10 @@ impl Scan {
     ///
     /// A crossed group with figures and room is in `differs`: it gets the old widths. A crossed
     /// group with none (`differs` is false for it: it is `auto` in both layouts, or has no room
-    /// to widen) gets `need`, unless its columns together would be wider than the page.
+    /// to widen) gets `need` and `keep`, per column the larger of the two: on the retry a
+    /// neighbour whose line only just fit (its ink is in the inset) must keep its width, or the
+    /// widened column takes its room. If those together are wider than the page it gets `need`
+    /// alone, and if that is too wide, nothing.
     fn fallback(&self, refused: &DocError) -> (Vec<usize>, BTreeMap<usize, Vec<f64>>) {
         match refused {
             DocError::TooComplex("overflow") if !self.crossed.is_empty() => {
@@ -761,9 +766,18 @@ impl Scan {
                     .crossed
                     .iter()
                     .filter(|group| !self.differs.contains(group))
-                    .filter_map(|group| Some((*group, self.need.get(group)?)))
-                    .filter(|(_, widths)| widths.iter().sum::<f64>() <= TEXT_WIDTH_PT)
-                    .map(|(group, widths)| (group, widths.clone()))
+                    .filter_map(|group| {
+                        let need = self.need.get(group)?;
+                        let keep = self.keep.get(group).map_or(&[][..], Vec::as_slice);
+                        let at = |widths: &[f64], j: usize| widths.get(j).copied().unwrap_or(0.0);
+                        let merged: Vec<f64> = (0..need.len().max(keep.len()))
+                            .map(|j| at(need, j).max(at(keep, j)))
+                            .collect();
+                        [merged, need.clone()]
+                            .into_iter()
+                            .find(|widths| widths.iter().sum::<f64>() <= TEXT_WIDTH_PT)
+                            .map(|widths| (*group, widths))
+                    })
                     .collect();
                 (fixed, need)
             }
@@ -1096,9 +1110,9 @@ fn scan(document: &PagedDocument) -> Scan {
                 .any(|&(x, y0, y1, half, _)| {
                     crosses(ink, x, half) && y0 <= line.baseline && line.baseline <= y1
                 });
-            let outside = line.cell.is_some_and(|(_, left)| {
+            let (outside, past) = line.cell.map_or((false, None), |(_, left)| {
                 let (own, far) = borders(&walk.rules, left, line.group, line.baseline);
-                leaves(ink, own, far)
+                (leaves(ink, own, far), far)
             });
             if hit || outside || ink.1 > right {
                 seen.crossings = true;
@@ -1108,6 +1122,12 @@ fn scan(document: &PagedDocument) -> Scan {
                     }
                     measure(&mut seen.need, &walk.rules, &line, ink, group);
                 }
+            } else if let (Some(group), Some(far)) = (line.group, past)
+                && ink.1 > far.0 - CELL_INSET_PT + 0.01
+            {
+                // Typst could not fit this line inside its cell's content edge: a column that
+                // fits naturally ends its ink at or before it.
+                measure(&mut seen.keep, &walk.rules, &line, ink, group);
             }
         }
     }
