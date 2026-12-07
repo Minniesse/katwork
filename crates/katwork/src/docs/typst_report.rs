@@ -92,6 +92,37 @@ pub fn page_estimate(content: &DocContent) -> usize {
     chars / CHARS_PER_PAGE + rows / ROWS_PER_PAGE + footnotes / FOOTNOTES_PER_PAGE
 }
 
+/// Removes the word joiner (U+2060) from every text of `content`. The template adds its own where
+/// it keeps a sign with its digits, the fonts have no glyph for it, and the scanner and `match_key`
+/// read a figure through it, so a joiner a Kat (or a PDF it copied from) wrote is dropped rather
+/// than refused. Run by the tool before `check_doc`, so what is recorded is what is drawn.
+pub fn strip_word_joiners(content: &mut DocContent) {
+    fn strip(text: &mut String) {
+        if text.contains('\u{2060}') {
+            text.retain(|c| c != '\u{2060}');
+        }
+    }
+    fn inlines(inlines: &mut [Inline]) {
+        for inline in inlines {
+            match inline {
+                Inline::Text(text) => strip(text),
+                Inline::Claim(c) => strip(&mut c.claim.text),
+            }
+        }
+    }
+    content.title.iter_mut().for_each(strip);
+    for block in &mut content.blocks {
+        match block {
+            ContentBlock::Heading { text, .. } | ContentBlock::Paragraph { text } => inlines(text),
+            ContentBlock::List { items, .. } => items.iter_mut().for_each(|i| inlines(i)),
+            ContentBlock::Table { header, rows } => header
+                .iter_mut()
+                .chain(rows.iter_mut().flatten())
+                .for_each(|cell| inlines(cell)),
+        }
+    }
+}
+
 /// Refuses content the bundled fonts cannot show: the first character no font has a glyph for
 /// is the error, `unsupported_character U+XXXX`, never the text itself. A Thai mark with no
 /// consonant under it (`stray_thai_mark U+XXXX`, by the rule `check_page` applies to the text
@@ -163,6 +194,34 @@ fn soften(text: &str, fit: usize) -> String {
     soften_runs(text, fit, false)
 }
 
+/// `text` with a zero-width space before a Thai consonant at least `fit` characters after the
+/// last break in a run of Thai script, never after a leading vowel (which belongs to the consonant
+/// after it) and never before a mark. The line breaker finds the breaks of real Thai words; a
+/// long file name with none (`ก่ก่ก่…`) would otherwise run off the page and be refused. A break
+/// opportunity is taken only when the line is full, so words it can break are unchanged.
+fn thai_breaks(text: &str, fit: usize) -> String {
+    let thai = |c: char| ('\u{0E00}'..='\u{0E7F}').contains(&c);
+    let mut out = String::with_capacity(text.len());
+    let mut since = 0usize;
+    let mut before: Option<char> = None;
+    for c in text.chars() {
+        if !thai(c) {
+            since = 0;
+        } else {
+            let consonant = ('\u{0E01}'..='\u{0E2E}').contains(&c);
+            let leading = before.is_some_and(|b| ('\u{0E40}'..='\u{0E44}').contains(&b));
+            if consonant && since >= fit && before.is_some_and(thai) && !leading {
+                out.push('\u{200B}');
+                since = 0;
+            }
+            since += 1;
+        }
+        before = Some(c);
+        out.push(c);
+    }
+    out
+}
+
 /// Whether `c` may be part of a figure: the characters `uncited_claims` reads as one, and the
 /// set the template reserves a column's width for (`figure_runs`). A numeral of any script
 /// (Thai digits, superscripts, fractions), the ASCII signs and separators, a combining mark, a
@@ -224,6 +283,24 @@ fn figure_runs(text: &str) -> Vec<String> {
     runs
 }
 
+/// `text` without the zero-width spaces and joiners (U+200B to U+200D) between two figure
+/// characters: a place Typst may break a figure at, and one the scanner reads the figure through.
+fn drop_joined_zero_widths(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let figure = |at: Option<&char>| at.copied().is_some_and(is_figure_char);
+    chars
+        .iter()
+        .enumerate()
+        .filter(|&(i, c)| {
+            !(matches!(c, '\u{200B}'..='\u{200D}')
+                && i > 0
+                && figure(chars.get(i - 1))
+                && figure(chars.get(i + 1)))
+        })
+        .map(|(_, c)| *c)
+        .collect()
+}
+
 /// `soften`, but with `keep_figures` a figure is never given a break, however long: a table
 /// cell must not split a number into two. A figure wider than the page then runs off it, and
 /// the overflow check after the export refuses the report.
@@ -235,28 +312,18 @@ fn soften_runs(text: &str, fit: usize, keep_figures: bool) -> String {
     // the figure through it (`1<ZWSP>234`): in a cell it is dropped, which `match_key` ignores.
     let joined;
     let text = if keep_figures {
-        let chars: Vec<char> = text.chars().collect();
-        let figure = |at: Option<&char>| at.copied().is_some_and(is_figure_char);
-        joined = chars
-            .iter()
-            .enumerate()
-            .filter(|&(i, c)| {
-                !(matches!(c, '\u{200B}'..='\u{200D}')
-                    && i > 0
-                    && figure(chars.get(i - 1))
-                    && figure(chars.get(i + 1)))
-            })
-            .map(|(_, c)| *c)
-            .collect::<String>();
+        joined = drop_joined_zero_widths(text);
         joined.as_str()
     } else {
         text
     };
     let flush = |run: &mut Vec<&str>, out: &mut String| {
-        if run.len() > fit && keep_figures && is_figure(run) {
-            // A figure stays whole, but a long run of figures the scanner reads as separate ones
-            // (`12.5%–15.0%–17.5%`) may break where one ends and the next starts, never inside one
-            // (`1920×1080`, `12.5±0.3`). Typst may also break after a dash, so a word joiner
+        if run.len() > fit && keep_figures && run.iter().any(|c| c.chars().any(|c| c.is_numeric()))
+        {
+            // A figure stays whole, with the letters of its unit, but a long run of figures the
+            // scanner reads as separate ones (`12.5%–15.0%–17.5%`) may break where one ends and the
+            // next starts, never inside one (`1920×1080`, `12.5±0.3`, `USD1,234.50`), and a word
+            // with a digit in it breaks at every character. Typst may also break after a dash, so a word joiner
             // (U+2060, which `match_key` drops) ties a leading sign to its digits: `–2,000` is
             // never left as `–` at the end of one line and `2,000` on the next.
             let breaks = super::content::figure_breaks(&run.concat());
@@ -374,8 +441,26 @@ fn inlines_value(inlines: &[Inline], fit: usize, keep_figures: bool) -> Value {
         .collect()
 }
 
-/// The figures of a table cell as the template draws them (after `soften_runs`), each with
-/// whether it is cited: a cited one is followed by a footnote mark.
+/// The tokens of `softened` text, each as its pieces: the runs outside white space and Thai
+/// script (but for the Thai digits, the baht sign and the other figure characters), cut at the zero-width spaces
+/// `soften_runs` put in them, with the word joiners removed.
+fn tokens(softened: &str) -> impl Iterator<Item = Vec<String>> + '_ {
+    softened
+        .split(|c: char| ends_run(c) && c != '\u{200B}' && !is_figure_char(c))
+        .map(|token| {
+            token
+                .split('\u{200B}')
+                .map(|piece| piece.replace('\u{2060}', ""))
+                .filter(|piece| !piece.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .filter(|pieces| !pieces.is_empty())
+}
+
+/// The figures of a table cell as the template draws them (after `soften_runs`): each token that
+/// holds a numeral as its pieces, the places it may break at removed, with whether it is cited
+/// (a cited one is followed by a footnote mark). The template gives a column the width of its
+/// widest piece, or of its widest whole token where the table has room for that.
 fn cell_figures(inlines: &[Inline], fit: usize) -> Value {
     inlines
         .iter()
@@ -384,9 +469,14 @@ fn cell_figures(inlines: &[Inline], fit: usize) -> Value {
                 Inline::Text(text) => (text, false),
                 Inline::Claim(c) => (&c.claim.text, !c.claim.cite.is_empty()),
             };
-            figure_runs(&soften_runs(text, fit, true))
-                .into_iter()
-                .map(move |run| json!([run, cited]))
+            tokens(&soften_runs(text, fit, true))
+                // A word with a digit in it, cut at every character, reserves no width: it breaks.
+                .filter(|pieces| {
+                    pieces.iter().any(|p| p.chars().any(char::is_numeric))
+                        && (pieces.len() == 1 || pieces.iter().any(|p| p.chars().count() > 1))
+                })
+                .map(move |pieces| json!([pieces, cited]))
+                .collect::<Vec<_>>()
         })
         .collect()
 }
@@ -503,7 +593,7 @@ fn data(content: &DocContent, sources: &[CitationRow]) -> Result<(Vec<u8>, Vec<u
     for id in claim_specs(&written).iter().flat_map(|spec| &spec.cite) {
         if seen.insert(*id) {
             let row = by_id.get(id).ok_or(DocError::Internal)?;
-            let display = soften(&display_text(&row.display), BODY_FIT);
+            let display = thai_breaks(&soften(&display_text(&row.display), BODY_FIT), BODY_FIT);
             listed.push(json!({"citation_id": id, "display": display}));
         }
     }
@@ -520,7 +610,10 @@ pub fn report_data(content: &DocContent, sources: &[CitationRow]) -> Result<Vec<
     data(content, sources).map(|(bytes, _)| bytes)
 }
 
-/// Refuses a table cell that holds a run of figures longer than `MAX_CELL_FIGURE_CHARS`.
+/// Refuses a table cell that holds a run of figures, or a piece the template cannot break (a
+/// figure with its unit letters, a date), longer than `MAX_CELL_FIGURE_CHARS`. The renderer drops
+/// a zero-width character between figure characters first, so runs joined by one are measured
+/// as one.
 fn check_cell_figures(content: &DocContent) -> Result<(), DocError> {
     for block in &content.blocks {
         let ContentBlock::Table { header, rows } = block else {
@@ -534,9 +627,13 @@ fn check_cell_figures(content: &DocContent) -> Result<(), DocError> {
                     Inline::Claim(c) => c.claim.text.as_str(),
                 })
                 .collect();
+            let text = drop_joined_zero_widths(&text);
             if figure_runs(&text)
                 .iter()
                 .any(|run| run.chars().count() > MAX_CELL_FIGURE_CHARS)
+                || tokens(&soften_runs(&text, 1, true))
+                    .flatten()
+                    .any(|piece| piece.chars().count() > MAX_CELL_FIGURE_CHARS)
             {
                 return Err(DocError::TooComplex("overflow"));
             }

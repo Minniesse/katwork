@@ -29,24 +29,38 @@
     // cell. Where the table fits, every column stays `auto`. Where it does not, a column with a
     // figure gets that figure's width (plus the insets), the others share the rest, and a table
     // whose figures alone are wider than the page runs past the margin and is refused.
-    // The figures of each cell come from the data (`figures`, one `(text, cited)` pair per
-    // figure), read by the same rule that softens long runs and that is held to the scanner's
-    // `uncited_claims` by a test: one definition of a figure's characters, not a copy here.
+    // The figures of each cell come from the data (`figures`, one `(pieces, cited)` pair per token
+    // that holds a numeral: the pieces it may break between, a figure with its unit letters being
+    // one), made by the same rule that softens long runs and held to the scanner's `uncited_claims`
+    // by a test: one definition of a figure's characters, not a copy here.
     let plain(c) = c.map(x => if type(x) == str { x } else { x.claim.text }).join("")
+    let mark(cited) = if cited { measure(super[\[00\]]).width } else { 0pt }
+    // The widest piece of a column's figures: what the column must give at least.
     let figure_width(c) = {
       let w = 0pt
-      for (f, cited) in c {
-        let mark = if cited { measure(super[\[00\]]).width } else { 0pt }
-        w = calc.max(w, measure(f).width + mark)
+      for (pieces, cited) in c {
+        for piece in pieces { w = calc.max(w, measure(piece).width + mark(cited)) }
       }
+      w
+    }
+    // The widest whole token: what the column gives when the table has room, so that a range such
+    // as `2019–2023` that fits is not drawn on two lines.
+    let whole_width(c) = {
+      let w = 0pt
+      for (pieces, cited) in c { w = calc.max(w, measure(pieces.join("")).width + mark(cited)) }
       w
     }
     let n = b.rows.at(0).len()
     text(size: b.size * 1pt, layout(size => {
       let natural = range(n).map(j => calc.max(0pt, ..b.rows.map(r => measure(plain(r.at(j))).width)))
       let fixed = range(n).map(j => calc.max(0pt, ..b.figures.map(r => figure_width(r.at(j)))))
+      let whole = range(n).map(j => calc.max(0pt, ..b.figures.map(r => whole_width(r.at(j)))))
       let fits = natural.sum() + n * 4pt <= size.width
-      let columns = range(n).map(j => if fits or fixed.at(j) == 0pt { auto } else { fixed.at(j) + 4pt })
+      // Whole tokens where the columns without a figure keep three ems each, else the pieces.
+      let loose = whole.filter(w => w == 0pt).len()
+      let roomy = whole.sum() + (whole.len() - loose) * 4pt + loose * 3em.to-absolute() <= size.width
+      let given = if roomy { whole } else { fixed }
+      let columns = range(n).map(j => if fits or fixed.at(j) == 0pt { auto } else { given.at(j) + 4pt })
       table(columns: columns, inset: 2pt,
         ..b.rows.enumerate().map(((i, r)) => r.map(c => cell(i, c))).flatten())
     }))
