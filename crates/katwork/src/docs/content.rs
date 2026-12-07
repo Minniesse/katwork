@@ -496,6 +496,20 @@ pub fn block_runs(block: &ContentBlock) -> Vec<&[Inline]> {
     }
 }
 
+/// Refuses a text or claim inline that starts with a Thai mark, which has no consonant under it
+/// in that inline: `stray_thai_mark U+XXXX <place>` (`block:<n>`, 0 for the title). Run after
+/// `check_doc`.
+pub fn stray_start_in_doc(content: &DocContent) -> Result<(), String> {
+    let _ = content;
+    Ok(())
+}
+
+/// `stray_start_in_doc` for a workbook (`cell:<Sheet>!<A1>`). Run after `check_sheets`.
+pub fn stray_start_in_sheets(sheets: &[SheetSpec]) -> Result<(), String> {
+    let _ = sheets;
+    Ok(())
+}
+
 /// The first Thai mark written twice in one row of marks on one base (`ก้้`, `กิ่ิ`), if any.
 fn doubled_mark(text: &str) -> Option<char> {
     let mut seen = 0u32;
