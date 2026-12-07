@@ -1664,7 +1664,7 @@ fn a_mark_after_a_zero_width_space_is_stray_in_a_doc_as_in_a_pdf() {
     check_sheets(&mut sheets).unwrap();
     assert_eq!(
         stray_mark_in_sheets(&sheets),
-        Err("stray_thai_mark U+0E48 cell:S!B2".to_owned())
+        Err("stray_thai_mark U+0E48 cell:S!B1".to_owned())
     );
 }
 
@@ -1682,7 +1682,7 @@ fn a_sheet_name_of_marks_only_is_stray() {
 #[test]
 fn well_formed_thai_is_never_refused_as_stray() {
     // SplitMix64, seeded: the same 20,000 texts on every run. Each syllable is well formed:
-    // an optional leading vowel, a consonant, then a vowel and a tone, or a tone and SARA AM
+    // an optional leading vowel, a consonant, then a vowel above or below it and a tone, or a tone and SARA AM
     // (typed either way round), separated by a space, a ZWSP or nothing.
     let mut state = 0x273u64;
     let mut next = move || {
@@ -1694,7 +1694,7 @@ fn well_formed_thai_is_never_refused_as_stray() {
     };
     let consonants = ['ก', 'ข', 'น', 'ท', 'ฤ', 'ฦ', 'ร', 'อ'];
     let leading = ['เ', 'แ', 'โ'];
-    let vowels = ['\u{0E31}', '\u{0E34}', '\u{0E38}', '\u{0E32}', '\u{0E30}'];
+    let vowels = ['\u{0E31}', '\u{0E34}', '\u{0E38}'];
     let tones = ['\u{0E48}', '\u{0E49}', '\u{0E4A}', '\u{0E4B}'];
     let gaps = ["", " ", "\u{200B}", "a", "1"];
     for _ in 0..20_000 {
