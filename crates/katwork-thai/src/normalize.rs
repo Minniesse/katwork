@@ -1014,8 +1014,42 @@ mod pythainlp {
     }
 }
 
-/// `text` with every tone mark (U+0E48 to U+0E4B) typed after SARA AM (U+0E33) on a consonant
-/// moved in front of it..
+/// `text` with every tone mark (U+0E48 to U+0E4B) typed after SARA AM (U+0E33) moved in front
+/// of it, where a Thai consonant stands right before the SARA AM: `ก ำ ่` becomes `ก ่ ำ`, the
+/// logical order (consonant, tone, SARA AM). NFC does not do this, since SARA AM has combining
+/// class 0. It moves code points and drops none. A SARA AM with no consonant before it is left
+/// alone, so a stray mark stays stray. Returns `text` itself when nothing moves.
 pub fn fix_sara_am_order(text: &str) -> std::borrow::Cow<'_, str> {
-    std::borrow::Cow::Borrowed(text)
+    let is_tone = |c: char| ('\u{0E48}'..='\u{0E4B}').contains(&c);
+    let is_consonant = |c: char| ('\u{0E01}'..='\u{0E2E}').contains(&c);
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut moved = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if is_consonant(c) && chars.get(i + 1) == Some(&'\u{0E33}') {
+            let tones = chars[i + 2..].iter().take_while(|&&t| is_tone(t)).count();
+            if tones > 0 {
+                if !moved {
+                    out.extend(&chars[..i]);
+                    moved = true;
+                }
+                out.push(c);
+                out.extend(&chars[i + 2..i + 2 + tones]);
+                out.push('\u{0E33}');
+                i += 2 + tones;
+                continue;
+            }
+        }
+        if moved {
+            out.push(c);
+        }
+        i += 1;
+    }
+    if moved {
+        std::borrow::Cow::Owned(out)
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
 }

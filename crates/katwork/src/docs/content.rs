@@ -496,17 +496,67 @@ pub fn block_runs(block: &ContentBlock) -> Vec<&[Inline]> {
     }
 }
 
+/// The first Thai mark written twice in one row of marks on one base (`ก้้`, `กิ่ิ`), if any.
+fn doubled_mark(text: &str) -> Option<char> {
+    let mut seen = 0u32;
+    for c in text.chars() {
+        if !super::pdf_layer::is_thai_mark(c) {
+            seen = 0;
+            continue;
+        }
+        let bit = 1u32 << (c as u32 - 0x0E31);
+        if seen & bit != 0 {
+            return Some(c);
+        }
+        seen |= bit;
+    }
+    None
+}
+
+fn doubled_at(text: &str, at: impl FnOnce() -> String) -> Result<(), String> {
+    match doubled_mark(text) {
+        Some(c) => Err(format!("doubled_thai_mark U+{:04X} {}", c as u32, at())),
+        None => Ok(()),
+    }
+}
+
 /// Refuses a Thai mark written twice in a row of marks on one base: `doubled_thai_mark U+XXXX`
-/// and where (`block:<n>`, 0 for the title), never the text. Run after `check_doc`.
+/// and where (`block:<n>`, 0 for the title), never the text. Run after `check_doc`,
+/// which has put a tone mark in front of SARA AM.
 pub fn doubled_mark_in_doc(content: &DocContent) -> Result<(), String> {
-    let _ = content;
+    if let Some(title) = &content.title {
+        doubled_at(title, || "block:0".into())?;
+    }
+    for (n, block) in content.blocks.iter().enumerate() {
+        for run in block_runs(block) {
+            for inline in run {
+                let text = match inline {
+                    Inline::Text(text) => text,
+                    Inline::Claim(c) => &c.claim.text,
+                };
+                doubled_at(text, || format!("block:{}", n + 1))?;
+            }
+        }
+    }
     Ok(())
 }
 
-/// `doubled_mark_in_doc` for a workbook: the location is `cell:<Sheet>!<A1>` or
-/// `sheet:<Sheet>`. Run after `check_sheets`.
+/// `doubled_mark_in_doc` for a workbook: the place is `cell:<Sheet>!<A1>` or `sheet:<Sheet>`.
+/// Run after `check_sheets`.
 pub fn doubled_mark_in_sheets(sheets: &[SheetSpec]) -> Result<(), String> {
-    let _ = sheets;
+    for sheet in sheets {
+        doubled_at(&sheet.name, || format!("sheet:{}", sheet.name))?;
+        for (r, row) in sheet.rows.iter().enumerate() {
+            for (c, cell) in row.iter().enumerate() {
+                let text = match cell {
+                    CellSpec::Text(text) => text,
+                    CellSpec::Claim(inline) => &inline.claim.text,
+                    CellSpec::Empty | CellSpec::Number(_) => continue,
+                };
+                doubled_at(text, || cell_location(&sheet.name, r, c))?;
+            }
+        }
+    }
     Ok(())
 }
 
