@@ -6,7 +6,7 @@ use katwork::{
     ids::*,
 };
 use serde_json::json;
-use sqlx::PgPool;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
 use crate::{
     harness::*,
@@ -33,7 +33,8 @@ fn kat_reply(env: &Env, job: Uuid, body: &str) -> NewMessage {
 use uuid::Uuid;
 
 #[sqlx::test(migrations = "./migrations")]
-async fn snapshot_carries_evidence_cards(pool: PgPool) {
+async fn snapshot_carries_evidence_cards(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let s = seed(pool.clone()).await;
     let cite = s.cite;
     let steps = vec![
@@ -132,7 +133,8 @@ async fn snapshot_carries_evidence_cards(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn report_of_an_abandoned_run_shows_no_card(pool: PgPool) {
+async fn report_of_an_abandoned_run_shows_no_card(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool.clone()).await;
     let (src, cite) = env.cited(THAI).await;
     let version = env
@@ -166,7 +168,11 @@ async fn report_of_an_abandoned_run_shows_no_card(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn an_event_published_after_the_cursor_is_not_in_the_page(pool: PgPool) {
+async fn an_event_published_after_the_cursor_is_not_in_the_page(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     use katwork::chat::message::test_hooks::{Gate, pause_after_cursor};
     let s = seed(pool.clone()).await;
     let (status, _) = s

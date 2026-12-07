@@ -1,6 +1,9 @@
+#[path = "../../katwork/tests/support/pool.rs"]
+mod pool;
 #[allow(dead_code)]
 #[path = "support/mod.rs"]
 mod support;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use support::auth_clock;
 
 use std::{
@@ -221,7 +224,8 @@ fn migrate_rejects_missing_configuration() {
 }
 
 #[sqlx::test(migrations = false)]
-async fn migrate_command_applies_schema(pool: sqlx::PgPool) {
+async fn migrate_command_applies_schema(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let database: String = sqlx::query_scalar("SELECT current_database()")
         .fetch_one(&pool)
         .await
@@ -253,7 +257,8 @@ fn database_url(pool: &sqlx::PgPool) -> String {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn seed_demo_creates_demo_user_and_workspace(pool: sqlx::PgPool) {
+async fn seed_demo_creates_demo_user_and_workspace(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let password = uuid::Uuid::now_v7().to_string();
     for _ in 0..2 {
         let output = server()
@@ -279,7 +284,8 @@ async fn seed_demo_creates_demo_user_and_workspace(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn seed_demo_reset_password_allows_login(pool: sqlx::PgPool) {
+async fn seed_demo_reset_password_allows_login(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let first = server()
         .arg("seed-demo")
         .env("KATWORK_DEMO", "1")
@@ -389,7 +395,11 @@ const EN_ROSTER: [&str; 6] = [
 const TH_ROSTER: [&str; 6] = ["หัวหน้าทีม", "นักวิจัย", "นักเขียน", "นักวิเคราะห์", "เลขา", "ผู้ตรวจ"];
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn seed_demo_creates_a_thai_workspace_with_the_thai_roster(pool: sqlx::PgPool) {
+async fn seed_demo_creates_a_thai_workspace_with_the_thai_roster(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     seed_demo(&pool);
     assert_eq!(row_counts(&pool).await, [1, 2, 2, 2, 12, 12, 2, 12]);
     let workspaces: Vec<(String, String)> = sqlx::query_as("SELECT w.name, m.role FROM memberships m JOIN users u ON u.id = m.user_id JOIN workspaces w ON w.id = m.workspace_id WHERE u.email = 'demo@katwork.local' ORDER BY w.name = 'Demo' DESC")
@@ -436,7 +446,11 @@ async fn seed_demo_creates_a_thai_workspace_with_the_thai_roster(pool: sqlx::PgP
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn seed_demo_adds_only_the_thai_workspace_to_an_older_seed(pool: sqlx::PgPool) {
+async fn seed_demo_adds_only_the_thai_workspace_to_an_older_seed(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     seed_demo(&pool);
     let thai: uuid::Uuid = sqlx::query_scalar("SELECT id FROM workspaces WHERE name = 'เดโม'")
         .fetch_one(&pool)
@@ -564,7 +578,11 @@ async fn count(pool: &sqlx::PgPool, sql: &'static str) -> i64 {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn create_user_prints_a_single_use_set_password_link(pool: sqlx::PgPool) {
+async fn create_user_prints_a_single_use_set_password_link(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let output = operator(
         &pool,
         &[
@@ -601,7 +619,11 @@ async fn create_user_prints_a_single_use_set_password_link(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn create_user_creates_a_new_workspace_only_for_an_owner(pool: sqlx::PgPool) {
+async fn create_user_creates_a_new_workspace_only_for_an_owner(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     for (email, workspace, policy, allow_external) in [
         ("local@example.test", "Local Co", "local", false),
         ("hosted@example.test", "Hosted Co", "hosted", true),
@@ -666,7 +688,8 @@ async fn create_user_creates_a_new_workspace_only_for_an_owner(pool: sqlx::PgPoo
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn create_user_new_workspace_has_default_team(pool: sqlx::PgPool) {
+async fn create_user_new_workspace_has_default_team(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let link = printed_link(&operator(
         &pool,
         &[
@@ -754,7 +777,11 @@ async fn create_user_new_workspace_has_default_team(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn create_user_locale_sets_the_account_and_new_roster_language(pool: sqlx::PgPool) {
+async fn create_user_locale_sets_the_account_and_new_roster_language(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     for (email, workspace, locale) in [
         ("thai@example.test", "บริษัทไทย", Some("th")),
         ("english@example.test", "English Co", Some("en")),
@@ -807,7 +834,11 @@ async fn create_user_locale_sets_the_account_and_new_roster_language(pool: sqlx:
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn create_user_roster_failure_rolls_back_the_account_and_workspace(pool: sqlx::PgPool) {
+async fn create_user_roster_failure_rolls_back_the_account_and_workspace(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     sqlx::raw_sql("CREATE FUNCTION fail_kat() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected roster failure'; END $$; CREATE TRIGGER fail_roster BEFORE INSERT ON kats FOR EACH ROW EXECUTE FUNCTION fail_kat();")
         .execute(&pool).await.unwrap();
     let output = operator(
@@ -839,7 +870,11 @@ async fn create_user_roster_failure_rolls_back_the_account_and_workspace(pool: s
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn create_user_new_workspace_requires_space_policy(pool: sqlx::PgPool) {
+async fn create_user_new_workspace_requires_space_policy(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     assert_failed(
         &operator(
             &pool,
@@ -910,7 +945,11 @@ async fn create_user_new_workspace_requires_space_policy(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn create_user_joins_an_existing_workspace_by_id_or_name(pool: sqlx::PgPool) {
+async fn create_user_joins_an_existing_workspace_by_id_or_name(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let workspace = uuid::Uuid::now_v7();
     sqlx::query("INSERT INTO workspaces (id, name) VALUES ($1, 'Acme')")
         .bind(workspace)
@@ -964,7 +1003,11 @@ async fn create_user_joins_an_existing_workspace_by_id_or_name(pool: sqlx::PgPoo
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn create_user_rejects_an_ambiguous_workspace_name(pool: sqlx::PgPool) {
+async fn create_user_rejects_an_ambiguous_workspace_name(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     for _ in 0..2 {
         sqlx::query("INSERT INTO workspaces (id, name) VALUES ($1, 'Twin')")
             .bind(uuid::Uuid::now_v7())
@@ -996,7 +1039,8 @@ async fn create_user_rejects_an_ambiguous_workspace_name(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn create_user_rejects_an_existing_email(pool: sqlx::PgPool) {
+async fn create_user_rejects_an_existing_email(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let (id, password) = support::user(&pool).await;
     sqlx::query("INSERT INTO workspaces (id, name) VALUES ($1, 'Acme')")
         .bind(uuid::Uuid::now_v7())
@@ -1043,7 +1087,11 @@ async fn create_user_rejects_an_existing_email(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn create_user_link_lasts_72_hours_and_reset_link_30_minutes(pool: sqlx::PgPool) {
+async fn create_user_link_lasts_72_hours_and_reset_link_30_minutes(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let invite = link_token(&printed_link(&operator(
         &pool,
         &[
@@ -1096,7 +1144,11 @@ async fn create_user_link_lasts_72_hours_and_reset_link_30_minutes(pool: sqlx::P
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn reset_link_prints_a_link_for_an_existing_account(pool: sqlx::PgPool) {
+async fn reset_link_prints_a_link_for_an_existing_account(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let (_, password) = support::user(&pool).await;
     let _clock = auth_clock::pause_during_io();
     let app = support::app(&pool, None);
@@ -1132,7 +1184,8 @@ async fn reset_link_prints_a_link_for_an_existing_account(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn reset_link_for_an_unknown_email_is_not_found(pool: sqlx::PgPool) {
+async fn reset_link_for_an_unknown_email_is_not_found(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     support::user(&pool).await;
     assert_failed(
         &operator(&pool, &["reset-link", "--email", "unknown@example.test"]),
@@ -1145,7 +1198,8 @@ async fn reset_link_for_an_unknown_email_is_not_found(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn operator_commands_need_no_smtp_or_demo_mode(pool: sqlx::PgPool) {
+async fn operator_commands_need_no_smtp_or_demo_mode(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     // `server()` clears the environment: no SMTP_* variables, no KATWORK_DEMO, no public URL.
     let command = server();
     for name in ["SMTP_HOST", "KATWORK_DEMO", "KATWORK_PUBLIC_URL"] {
@@ -1319,7 +1373,8 @@ fn operator_commands_reject_bad_arguments() {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn operator_links_never_reach_logs(pool: sqlx::PgPool) {
+async fn operator_links_never_reach_logs(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     for args in [
         &[
             "create-user",
@@ -1364,7 +1419,8 @@ fn serve_config_error_names_the_variable_not_its_value() {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn serve_refuses_an_unusable_artifact_dir(pool: sqlx::PgPool) {
+async fn serve_refuses_an_unusable_artifact_dir(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let dir = std::env::temp_dir().join(format!("katwork-cli-{}", uuid::Uuid::now_v7()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a-file");
@@ -1397,7 +1453,8 @@ async fn serve_refuses_an_unusable_artifact_dir(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn seed_demo_applies_changed_demo_password(pool: sqlx::PgPool) {
+async fn seed_demo_applies_changed_demo_password(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let seed = |password: &str| {
         let output = server()
             .arg("seed-demo")
@@ -1464,7 +1521,11 @@ fn help_prints_usage() {
 }
 
 #[sqlx::test(migrations = false)]
-async fn operator_commands_ask_for_migrate_on_an_unmigrated_database(pool: sqlx::PgPool) {
+async fn operator_commands_ask_for_migrate_on_an_unmigrated_database(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let expected = "migration_required\n  run `katwork-server migrate` first, then try again\n";
     let create = [
         "create-user",
@@ -1533,7 +1594,11 @@ fn serve_warns_when_a_lan_bind_has_no_public_url() {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn a_closed_stdout_fails_cleanly_and_keeps_the_link_off_stderr(pool: sqlx::PgPool) {
+async fn a_closed_stdout_fails_cleanly_and_keeps_the_link_off_stderr(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     for args in [
         &[
             "create-user",
@@ -1581,7 +1646,8 @@ async fn a_closed_stdout_fails_cleanly_and_keeps_the_link_off_stderr(pool: sqlx:
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn create_user_rejects_a_malformed_email(pool: sqlx::PgPool) {
+async fn create_user_rejects_a_malformed_email(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     sqlx::query("INSERT INTO workspaces (id, name) VALUES ($1, 'Acme')")
         .bind(uuid::Uuid::now_v7())
         .execute(&pool)

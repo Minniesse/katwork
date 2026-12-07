@@ -1,5 +1,6 @@
 //! Migration 0014: the append-only trigger and the shape constraints.
 use sqlx::PgPool;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use uuid::Uuid;
 
 use crate::harness::Env;
@@ -59,7 +60,11 @@ async fn claim_of(pool: &PgPool, version: Uuid) -> Uuid {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn claim_checks_and_reports_reject_update_and_delete(pool: PgPool) {
+async fn claim_checks_and_reports_reject_update_and_delete(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool.clone()).await;
     let version = env.output_version().await.0;
     insert_report(&pool, &env.f, version, REPORT).await.unwrap();
@@ -84,7 +89,8 @@ async fn claim_checks_and_reports_reject_update_and_delete(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn report_constraints_reject_impossible_rows(pool: PgPool) {
+async fn report_constraints_reject_impossible_rows(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool.clone()).await;
     let version = env.output_version().await.0;
     let f = &env.f;

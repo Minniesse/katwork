@@ -1,4 +1,5 @@
 //! A pass and a deletion: nothing of a deleted file is read, stored or shown.
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use std::sync::Arc;
 
 use katwork::{evidence::pass, ids::*};
@@ -18,7 +19,8 @@ fn gate() -> pass::test_hooks::Gate {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn pass_of_a_deleted_output_stores_nothing(pool: PgPool) {
+async fn pass_of_a_deleted_output_stores_nothing(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (src, cite) = env.cited(THAI).await;
     let ex = fake(&[&src]);
@@ -62,7 +64,8 @@ async fn pass_of_a_deleted_output_stores_nothing(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn deleted_source_is_never_read(pool: PgPool) {
+async fn deleted_source_is_never_read(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (src, cite) = env.cited(THAI).await;
     let version = env
@@ -79,7 +82,11 @@ async fn deleted_source_is_never_read(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn mixed_refs_with_a_deleted_source_are_source_deleted(pool: PgPool) {
+async fn mixed_refs_with_a_deleted_source_are_source_deleted(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (live, ca) = env.cited("total revenue 1,250 million").await;
     let (gone, cs) = env.cited("total revenue 1,250 million").await;
@@ -123,7 +130,8 @@ async fn mixed_refs_with_a_deleted_source_are_source_deleted(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn pass_racing_a_deletion_stores_no_text_of_it(pool: PgPool) {
+async fn pass_racing_a_deletion_stores_no_text_of_it(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     for after_step_1 in [false, true] {
         let pool = pool.clone();
         racing(pool, after_step_1).await;

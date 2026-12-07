@@ -5,6 +5,8 @@
 #![allow(dead_code)]
 #[path = "support/files.rs"]
 mod files;
+#[path = "support/pool.rs"]
+mod pool;
 mod support;
 
 use async_trait::async_trait;
@@ -21,6 +23,7 @@ use katwork::{
     types::{KatStatus, OutwardKind, SideEffect, SpacePolicy},
 };
 use serde_json::{Value, json};
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{PgPool, Row};
 use std::{
     sync::{
@@ -285,7 +288,8 @@ fn tool_results(fake: &FakeProvider) -> Vec<(String, String, String, bool)> {
 }
 
 #[sqlx::test]
-async fn plain_text_reply_sets_final_text(pool: PgPool) {
+async fn plain_text_reply_sets_final_text(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let h = Harness::new(pool, vec![turn("Hello Kat", vec![])]).await;
     let facts = h.run().await.unwrap();
     assert_eq!(facts.final_text.as_deref(), Some("Hello Kat"));
@@ -299,7 +303,8 @@ async fn plain_text_reply_sets_final_text(pool: PgPool) {
     assert!(!facts.run_closed);
 }
 #[sqlx::test]
-async fn tool_call_then_reply(pool: PgPool) {
+async fn tool_call_then_reply(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(
         pool,
         vec![
@@ -318,7 +323,11 @@ async fn tool_call_then_reply(pool: PgPool) {
     );
 }
 #[sqlx::test]
-async fn unknown_tool_id_returns_error_result_and_continues(pool: PgPool) {
+async fn unknown_tool_id_returns_error_result_and_continues(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let h = Harness::new(
         pool,
         vec![
@@ -340,7 +349,11 @@ async fn unknown_tool_id_returns_error_result_and_continues(pool: PgPool) {
     );
 }
 #[sqlx::test]
-async fn registered_tool_outside_kat_allowlist_is_refused(pool: PgPool) {
+async fn registered_tool_outside_kat_allowlist_is_refused(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(
         pool,
         vec![
@@ -356,7 +369,11 @@ async fn registered_tool_outside_kat_allowlist_is_refused(pool: PgPool) {
     assert!(tool_results(&h.fake)[0].3);
 }
 #[sqlx::test]
-async fn stored_pending_call_is_not_dispatched_by_a_run(pool: PgPool) {
+async fn stored_pending_call_is_not_dispatched_by_a_run(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(pool, vec![turn("Please send a new request.", vec![])]).await;
     let calls = h.add(Probe::new("probe", SideEffect::Read));
     let pending = PendingCall {
@@ -387,7 +404,11 @@ async fn stored_pending_call_is_not_dispatched_by_a_run(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn destructive_and_outward_tools_refused_before_dispatch(pool: PgPool) {
+async fn destructive_and_outward_tools_refused_before_dispatch(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     for effect in [
         SideEffect::Destructive,
         SideEffect::Outward(OutwardKind::Send),
@@ -416,7 +437,11 @@ async fn destructive_and_outward_tools_refused_before_dispatch(pool: PgPool) {
     }
 }
 #[sqlx::test]
-async fn navigate_exec_and_credential_tools_are_not_allowed(pool: PgPool) {
+async fn navigate_exec_and_credential_tools_are_not_allowed(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     for effect in [
         SideEffect::Navigate,
         SideEffect::Exec,
@@ -437,7 +462,8 @@ async fn navigate_exec_and_credential_tools_are_not_allowed(pool: PgPool) {
     }
 }
 #[sqlx::test]
-async fn no_tool_runs_from_a_max_tokens_turn(pool: PgPool) {
+async fn no_tool_runs_from_a_max_tokens_turn(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(
         pool,
         vec![ending(
@@ -454,7 +480,8 @@ async fn no_tool_runs_from_a_max_tokens_turn(pool: PgPool) {
     assert_eq!(n.load(Ordering::SeqCst), 0);
 }
 #[sqlx::test]
-async fn no_tool_runs_from_a_failed_turn(pool: PgPool) {
+async fn no_tool_runs_from_a_failed_turn(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     for stop in [StopKind::Refusal, StopKind::Other("untrusted".into())] {
         let mut h = Harness::new(
             pool.clone(),
@@ -492,16 +519,28 @@ async fn repeats(pool: PgPool, effect: SideEffect, alternating: bool) {
     assert_eq!(n.load(Ordering::SeqCst), if alternating { 8 } else { 2 });
 }
 #[sqlx::test]
-async fn same_tool_same_args_three_times_stops_loop_detected(pool: PgPool) {
+async fn same_tool_same_args_three_times_stops_loop_detected(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     repeats(pool, SideEffect::Read, false).await;
 }
 #[sqlx::test]
-async fn alternating_two_calls_five_times_in_ten_stops(pool: PgPool) {
+async fn alternating_two_calls_five_times_in_ten_stops(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     repeats(pool, SideEffect::Read, true).await;
 }
 
 #[sqlx::test]
-async fn same_mutation_with_new_call_id_counts_as_repeat(pool: PgPool) {
+async fn same_mutation_with_new_call_id_counts_as_repeat(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     repeats(pool, SideEffect::WorkspaceWrite, false).await;
 }
 #[test]
@@ -534,7 +573,8 @@ fn duplicate_tool_name_is_rejected() {
     );
 }
 #[sqlx::test]
-async fn loop_guard_refusal_pairs_every_tool_call(pool: PgPool) {
+async fn loop_guard_refusal_pairs_every_tool_call(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(
         pool,
         vec![
@@ -565,7 +605,11 @@ async fn loop_guard_refusal_pairs_every_tool_call(pool: PgPool) {
     }
 }
 #[sqlx::test]
-async fn malformed_or_oversized_arguments_never_dispatch(pool: PgPool) {
+async fn malformed_or_oversized_arguments_never_dispatch(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     for args in [
         "{".to_string(),
         format!("{{\"x\":\"{}\"}}", "x".repeat(65537)),
@@ -593,7 +637,11 @@ async fn malformed_or_oversized_arguments_never_dispatch(pool: PgPool) {
     }
 }
 #[sqlx::test]
-async fn nul_in_tool_name_or_result_is_stored_replaced(pool: PgPool) {
+async fn nul_in_tool_name_or_result_is_stored_replaced(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(
         pool,
         vec![
@@ -618,7 +666,11 @@ async fn nul_in_tool_name_or_result_is_stored_replaced(pool: PgPool) {
     assert_eq!(rows[1].get::<String, _>("result"), "a�b");
 }
 #[sqlx::test]
-async fn answer_on_step_24_accepted_tool_batch_needing_25_stops(pool: PgPool) {
+async fn answer_on_step_24_accepted_tool_batch_needing_25_stops(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     for tools_on_last in [false, true] {
         let mut script: Vec<_> = (0..23)
             .map(|i| turn("", vec![call("call", "probe", json!({"i":i}))]))
@@ -643,7 +695,8 @@ async fn answer_on_step_24_accepted_tool_batch_needing_25_stops(pool: PgPool) {
     }
 }
 #[sqlx::test]
-async fn token_budget_200k_stops_before_next_attempt(pool: PgPool) {
+async fn token_budget_200k_stops_before_next_attempt(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut t = match turn("", vec![call("a", "probe", json!({}))]) {
         FakeTurn::Chunks(c) => c,
         _ => unreachable!(),
@@ -676,7 +729,8 @@ fn tool_result_truncated_to_8000_scalars_including_marker_thai() {
     }
 }
 #[sqlx::test]
-async fn ask_user_ends_run_needs_input(pool: PgPool) {
+async fn ask_user_ends_run_needs_input(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let h = Harness::new(
         pool,
         vec![turn(
@@ -701,7 +755,11 @@ async fn ask_user_ends_run_needs_input(pool: PgPool) {
     assert_eq!(rows[0].get::<String, _>("state"), "succeeded");
 }
 #[sqlx::test]
-async fn ask_user_in_middle_of_batch_keeps_earlier_results(pool: PgPool) {
+async fn ask_user_in_middle_of_batch_keeps_earlier_results(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let h = Harness::new(
         pool,
         vec![turn(
@@ -724,7 +782,11 @@ async fn ask_user_in_middle_of_batch_keeps_earlier_results(pool: PgPool) {
     );
 }
 #[sqlx::test]
-async fn ask_user_rejects_arguments_outside_its_schema(pool: PgPool) {
+async fn ask_user_rejects_arguments_outside_its_schema(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     for args in [
         json!({"question":"x".repeat(501),"options":[]}),
         json!({"question":"?","options":["a","b","c","d","e"]}),
@@ -743,7 +805,8 @@ async fn ask_user_rejects_arguments_outside_its_schema(pool: PgPool) {
     }
 }
 #[sqlx::test]
-async fn read_thread_returns_a_bounded_page(pool: PgPool) {
+async fn read_thread_returns_a_bounded_page(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let h = Harness::new(
         pool,
         vec![
@@ -769,14 +832,22 @@ async fn read_thread_returns_a_bounded_page(pool: PgPool) {
     assert_eq!(page["next_before"], later.to_string());
 }
 #[sqlx::test]
-async fn refused_outward_call_does_not_mark_effects_started(pool: PgPool) {
+async fn refused_outward_call_does_not_mark_effects_started(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(pool, vec![turn("", vec![call("a", "probe", json!({}))])]).await;
     h.add(Probe::new("probe", SideEffect::Outward(OutwardKind::Send)));
     h.run().await.unwrap();
     assert!(!h.effects().await);
 }
 #[sqlx::test]
-async fn unknown_tool_is_ledgered_refused_with_no_effect(pool: PgPool) {
+async fn unknown_tool_is_ledgered_refused_with_no_effect(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let h = Harness::new(
         pool,
         vec![
@@ -793,7 +864,8 @@ async fn unknown_tool_is_ledgered_refused_with_no_effect(pool: PgPool) {
     assert!(!h.effects().await);
 }
 #[sqlx::test]
-async fn run_insert_failure_aborts_without_dispatch(pool: PgPool) {
+async fn run_insert_failure_aborts_without_dispatch(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let h = Harness::new(pool, vec![turn("never", vec![])]).await;
     h.pool.close().await;
     assert!(matches!(
@@ -803,7 +875,8 @@ async fn run_insert_failure_aborts_without_dispatch(pool: PgPool) {
     assert!(h.fake.received().is_empty());
 }
 #[sqlx::test]
-async fn ledger_start_failure_prevents_tool_dispatch(pool: PgPool) {
+async fn ledger_start_failure_prevents_tool_dispatch(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(pool, vec![turn("", vec![call("a", "probe", json!({}))])]).await;
     let n = h.add(Probe::new("probe", SideEffect::Read));
     sqlx::query("ALTER TABLE tool_calls ADD CONSTRAINT reject_calls CHECK (false) NOT VALID")
@@ -817,7 +890,8 @@ async fn ledger_start_failure_prevents_tool_dispatch(pool: PgPool) {
     assert_eq!(n.load(Ordering::SeqCst), 0);
 }
 #[sqlx::test]
-async fn event_write_failure_aborts_run(pool: PgPool) {
+async fn event_write_failure_aborts_run(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let h = Harness::new(pool, vec![turn("never", vec![])]).await;
     h.sink.fail.store(1, Ordering::SeqCst);
     assert!(matches!(
@@ -827,7 +901,8 @@ async fn event_write_failure_aborts_run(pool: PgPool) {
     assert!(h.fake.received().is_empty());
 }
 #[sqlx::test]
-async fn tool_output_never_enters_system_role(pool: PgPool) {
+async fn tool_output_never_enters_system_role(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(
         pool,
         vec![
@@ -851,7 +926,8 @@ async fn tool_output_never_enters_system_role(pool: PgPool) {
     );
 }
 #[sqlx::test]
-async fn capability_preamble_lists_effective_tools(pool: PgPool) {
+async fn capability_preamble_lists_effective_tools(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(pool, vec![turn("ok", vec![])]).await;
     h.add(Probe::new("forbidden", SideEffect::Read));
     h.run().await.unwrap();
@@ -863,7 +939,11 @@ async fn capability_preamble_lists_effective_tools(pool: PgPool) {
     assert_eq!(req.tools.len(), 2);
 }
 #[sqlx::test]
-async fn run_started_carries_synthetic_from_the_selected_entry(pool: PgPool) {
+async fn run_started_carries_synthetic_from_the_selected_entry(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     for synthetic in [false, true] {
         let mut h = Harness::new(pool.clone(), vec![turn("ok", vec![])]).await;
         if synthetic {
@@ -887,7 +967,8 @@ async fn run_started_carries_synthetic_from_the_selected_entry(pool: PgPool) {
     }
 }
 #[sqlx::test]
-async fn usage_recorded_once_per_attempt(pool: PgPool) {
+async fn usage_recorded_once_per_attempt(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(
         pool,
         vec![
@@ -912,7 +993,8 @@ async fn usage_recorded_once_per_attempt(pool: PgPool) {
     );
 }
 #[sqlx::test]
-async fn retry_before_first_content_gets_its_own_row(pool: PgPool) {
+async fn retry_before_first_content_gets_its_own_row(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let h = Harness::new(
         pool,
         vec![
@@ -929,7 +1011,8 @@ async fn retry_before_first_content_gets_its_own_row(pool: PgPool) {
     assert_eq!(rows[1].get::<i64, _>("charged_tokens"), 20);
 }
 #[sqlx::test]
-async fn max_output_tokens_capped_by_remaining_budget(pool: PgPool) {
+async fn max_output_tokens_capped_by_remaining_budget(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(pool, vec![turn("ok", vec![])]).await;
     h.limits.max_total_tokens = 300;
     h.run().await.unwrap();
@@ -937,7 +1020,11 @@ async fn max_output_tokens_capped_by_remaining_budget(pool: PgPool) {
     assert_eq!(h.fake.received()[0].temperature, Some(0.2));
 }
 #[sqlx::test]
-async fn missing_usage_is_charged_conservatively_and_stored_null(pool: PgPool) {
+async fn missing_usage_is_charged_conservatively_and_stored_null(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let h = Harness::new(
         pool,
         vec![FakeTurn::Chunks(vec![ChatChunk::Done {
@@ -961,7 +1048,8 @@ async fn missing_usage_is_charged_conservatively_and_stored_null(pool: PgPool) {
     assert!(rows[0].get::<Option<i64>, _>("output_tokens").is_none());
 }
 #[sqlx::test]
-async fn duplicate_call_ids_stay_distinguishable(pool: PgPool) {
+async fn duplicate_call_ids_stay_distinguishable(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(
         pool,
         vec![
@@ -987,7 +1075,11 @@ async fn duplicate_call_ids_stay_distinguishable(pool: PgPool) {
     assert_ne!(ids[0], ids[1]);
 }
 #[sqlx::test]
-async fn successful_sibling_audited_when_another_fails(pool: PgPool) {
+async fn successful_sibling_audited_when_another_fails(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(
         pool,
         vec![
@@ -1053,7 +1145,11 @@ async fn revoke(ctx: &ToolCtx, pause: bool, grant: bool) {
     }
 }
 #[sqlx::test]
-async fn allowlist_revoked_mid_run_stops_before_next_tool(pool: PgPool) {
+async fn allowlist_revoked_mid_run_stops_before_next_tool(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(
         pool,
         vec![turn(
@@ -1074,7 +1170,11 @@ async fn allowlist_revoked_mid_run_stops_before_next_tool(pool: PgPool) {
     assert_eq!(n.load(Ordering::SeqCst), 0);
 }
 #[sqlx::test]
-async fn policy_change_between_attempts_stops_before_next_model_call(pool: PgPool) {
+async fn policy_change_between_attempts_stops_before_next_model_call(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     for grant in [false, true] {
         let mut h = Harness::new(
             pool.clone(),
@@ -1105,7 +1205,11 @@ async fn policy_change_between_attempts_stops_before_next_model_call(pool: PgPoo
     }
 }
 #[sqlx::test]
-async fn effects_marker_is_committed_before_a_non_read_call_runs(pool: PgPool) {
+async fn effects_marker_is_committed_before_a_non_read_call_runs(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(
         pool,
         vec![
@@ -1161,7 +1265,11 @@ async fn count_effects(pool: &PgPool) -> i64 {
         .unwrap()
 }
 #[sqlx::test]
-async fn policy_revoked_before_write_commit_blocks_effect(pool: PgPool) {
+async fn policy_revoked_before_write_commit_blocks_effect(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     effects_table(&pool).await;
     let mut h = Harness::new(pool, vec![turn("", vec![call("a", "write", json!({}))])]).await;
     let entered = Arc::new(Notify::new());
@@ -1200,7 +1308,8 @@ async fn policy_revoked_before_write_commit_blocks_effect(pool: PgPool) {
     assert_eq!(h.rows().await[0].get::<String, _>("state"), "failed");
 }
 #[sqlx::test]
-async fn policy_edit_waits_for_an_open_write(pool: PgPool) {
+async fn policy_edit_waits_for_an_open_write(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     effects_table(&pool).await;
     let mut h = Harness::new(
         pool,
@@ -1264,7 +1373,11 @@ async fn policy_edit_waits_for_an_open_write(pool: PgPool) {
     assert_eq!(n.load(Ordering::SeqCst), 0);
 }
 #[sqlx::test]
-async fn old_worker_cannot_commit_tool_write_after_reclaim(pool: PgPool) {
+async fn old_worker_cannot_commit_tool_write_after_reclaim(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     effects_table(&pool).await;
     let mut h = Harness::new(pool, vec![turn("", vec![call("a", "write", json!({}))])]).await;
     h.add(
@@ -1317,7 +1430,8 @@ impl ModelProvider for ErrorAfter {
     }
 }
 #[sqlx::test]
-async fn no_retry_after_content_or_progress(pool: PgPool) {
+async fn no_retry_after_content_or_progress(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     for chunk in [
         ChatChunk::TextDelta("part".into()),
         ChatChunk::Progress,
@@ -1379,7 +1493,11 @@ fn error_cases() -> Vec<(ModelError, StopReason)> {
     ]
 }
 #[sqlx::test]
-async fn every_model_error_maps_to_a_stable_stop_reason(pool: PgPool) {
+async fn every_model_error_maps_to_a_stable_stop_reason(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     for (error, stop) in error_cases() {
         let h = Harness::new(
             pool.clone(),
@@ -1407,7 +1525,8 @@ impl std::io::Write for LogBuffer {
     }
 }
 #[sqlx::test]
-async fn provider_error_text_never_reaches_logs(pool: PgPool) {
+async fn provider_error_text_never_reaches_logs(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     use tracing::instrument::WithSubscriber;
     let log = LogBuffer(Arc::default());
     let writer = log.clone();
@@ -1431,7 +1550,8 @@ async fn provider_error_text_never_reaches_logs(pool: PgPool) {
     assert!(!String::from_utf8_lossy(&log.0.lock().unwrap()).contains("secret-diagnostic"));
 }
 #[sqlx::test]
-async fn provider_change_rechecks_residency(pool: PgPool) {
+async fn provider_change_rechecks_residency(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     // Registry selection is immutable during a run. Every retry must still apply Space residency.
     let mut h = Harness::new(
         pool,
@@ -1513,19 +1633,23 @@ async fn wall_clock_case(pool: PgPool, local: bool, input_secs: u64, expected: u
     assert_eq!(run.await.unwrap().stop, Some(StopReason::TimeLimit));
 }
 #[sqlx::test]
-async fn hosted_run_wall_clock_90s_stops_time_limit(pool: PgPool) {
+async fn hosted_run_wall_clock_90s_stops_time_limit(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     wall_clock_case(pool, false, 600, 90).await;
 }
 #[sqlx::test]
-async fn local_run_wall_clock_is_300s(pool: PgPool) {
+async fn local_run_wall_clock_is_300s(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     wall_clock_case(pool, true, 600, 300).await;
 }
 #[sqlx::test]
-async fn run_deadline_never_exceeds_input_deadline(pool: PgPool) {
+async fn run_deadline_never_exceeds_input_deadline(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     wall_clock_case(pool, true, 10, 10).await;
 }
 #[sqlx::test]
-async fn attempt_uses_its_entrys_stream_timeouts(pool: PgPool) {
+async fn attempt_uses_its_entrys_stream_timeouts(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(pool, vec![FakeTurn::Hang]).await;
     let mut e = entry(&h.fake);
     e.timeouts = ModelTimeouts::LOCAL;
@@ -1542,7 +1666,8 @@ async fn attempt_uses_its_entrys_stream_timeouts(pool: PgPool) {
     );
 }
 #[sqlx::test]
-async fn tool_timeout_60s_returns_error_result(pool: PgPool) {
+async fn tool_timeout_60s_returns_error_result(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(
         pool,
         vec![
@@ -1628,16 +1753,22 @@ async fn timeout_write_case(pool: PgPool, commit_first: bool) {
     );
 }
 #[sqlx::test]
-async fn timed_out_tool_cannot_write_afterwards(pool: PgPool) {
+async fn timed_out_tool_cannot_write_afterwards(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     timeout_write_case(pool, false).await;
 }
 
 #[sqlx::test]
-async fn unknown_outcome_write_stops_for_review_before_model_retries_it(pool: PgPool) {
+async fn unknown_outcome_write_stops_for_review_before_model_retries_it(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     timeout_write_case(pool, true).await;
 }
 #[sqlx::test]
-async fn read_retry_reuses_its_ledger_row(pool: PgPool) {
+async fn read_retry_reuses_its_ledger_row(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(
         pool,
         vec![
@@ -1710,7 +1841,8 @@ async fn cancel_case(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn no_done_after_cancellation(pool: PgPool) {
+async fn no_done_after_cancellation(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     cancel_case(pool).await;
 }
 struct ReclaimSink {
@@ -1738,7 +1870,8 @@ impl EventSink for ReclaimSink {
     }
 }
 #[sqlx::test]
-async fn old_worker_cannot_emit_text_after_reclaim(pool: PgPool) {
+async fn old_worker_cannot_emit_text_after_reclaim(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let h = Harness::new(pool, vec![turn(&"text".repeat(200), vec![])]).await;
     let sink = ReclaimSink {
         inner: h.sink,
@@ -1773,7 +1906,11 @@ async fn old_worker_cannot_emit_text_after_reclaim(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn unbounded_retry_after_does_not_panic_or_dispatch_again(pool: PgPool) {
+async fn unbounded_retry_after_does_not_panic_or_dispatch_again(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let h = Harness::new(
         pool,
         vec![
@@ -1791,7 +1928,11 @@ async fn unbounded_retry_after_does_not_panic_or_dispatch_again(pool: PgPool) {
     assert_eq!(h.fake.received().len(), 1);
 }
 #[sqlx::test]
-async fn cancellation_drops_running_tool_and_closes_ledger(pool: PgPool) {
+async fn cancellation_drops_running_tool_and_closes_ledger(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     effects_table(&pool).await;
     let mut h = Harness::new(
         pool,
@@ -1832,7 +1973,11 @@ async fn cancellation_drops_running_tool_and_closes_ledger(pool: PgPool) {
     );
 }
 #[sqlx::test]
-async fn foreign_tenant_input_never_locks_or_reads_foreign_task(pool: PgPool) {
+async fn foreign_tenant_input_never_locks_or_reads_foreign_task(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(pool.clone(), vec![turn("never", vec![])]).await;
     let other = Fixture::new(&pool).await;
     h.input.tenant = tenancy::resolve(&pool, UserId(other.user), WorkspaceId(other.workspace))
@@ -1855,7 +2000,8 @@ async fn foreign_tenant_input_never_locks_or_reads_foreign_task(pool: PgPool) {
     lock.rollback().await.unwrap();
 }
 #[sqlx::test]
-async fn args_cannot_override_thread_or_tenant(pool: PgPool) {
+async fn args_cannot_override_thread_or_tenant(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let h = Harness::new(
         pool.clone(),
         vec![
@@ -1876,7 +2022,11 @@ async fn args_cannot_override_thread_or_tenant(pool: PgPool) {
     assert_eq!(h.rows().await[0].get::<String, _>("state"), "refused");
 }
 #[sqlx::test]
-async fn duplicate_call_ids_in_one_turn_never_dispatch(pool: PgPool) {
+async fn duplicate_call_ids_in_one_turn_never_dispatch(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(
         pool,
         vec![turn(
@@ -1894,7 +2044,8 @@ async fn duplicate_call_ids_in_one_turn_never_dispatch(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn rejected_turns_emit_no_tool_events(pool: PgPool) {
+async fn rejected_turns_emit_no_tool_events(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     for stop in [
         StopKind::MaxTokens,
         StopKind::Refusal,

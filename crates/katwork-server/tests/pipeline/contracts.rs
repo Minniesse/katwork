@@ -1,4 +1,5 @@
 use super::*;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use std::collections::HashMap;
 
 // Normalize generated identities consistently; every field, value and sequence stays otherwise exact.
@@ -59,7 +60,8 @@ async fn assert_fixture(f: &Fixture, name: &str) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn answered_pipeline_matches_web_fixture(pool: PgPool) {
+async fn answered_pipeline_matches_web_fixture(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let response = f.post("Hello", Some("fixture-request")).await;
     assert_eq!(response.status(), 201);
@@ -70,7 +72,8 @@ async fn answered_pipeline_matches_web_fixture(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn cancelled_pipeline_matches_web_fixture(pool: PgPool) {
+async fn cancelled_pipeline_matches_web_fixture(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut f = Fixture::new(&pool).await;
     f.provider(FakeProvider::scripted(vec![FakeTurn::ChunksThenHang(
         vec![ChatChunk::TextDelta("Partial reply ".repeat(40) + "!")],
@@ -106,7 +109,8 @@ async fn cancelled_pipeline_matches_web_fixture(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn needs_input_pipeline_matches_web_fixture(pool: PgPool) {
+async fn needs_input_pipeline_matches_web_fixture(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut f = Fixture::new(&pool).await;
     let ask = ToolCall {
         id: "ask".into(),

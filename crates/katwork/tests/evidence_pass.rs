@@ -9,6 +9,8 @@ mod files;
 mod ooxml;
 #[path = "support/pdf_build.rs"]
 mod pdf_build;
+#[path = "support/pool.rs"]
+mod pool;
 #[allow(dead_code)]
 mod support;
 

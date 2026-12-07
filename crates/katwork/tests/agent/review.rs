@@ -3,6 +3,7 @@
     reason = "Test fixtures drain SQL; cancellation probes deliberately drop futures"
 )]
 use super::*;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
 #[derive(Clone, Copy)]
 enum Interruption {
@@ -88,7 +89,11 @@ async fn interrupted_run(h: &Harness, interruption: Interruption, tool_end: usiz
 }
 // The independent reviewer's event-sink interleaving, using the real PgEventSink.
 #[sqlx::test]
-async fn revocation_during_model_start_event_prevents_request(pool: PgPool) {
+async fn revocation_during_model_start_event_prevents_request(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let h = Harness::new(pool, vec![turn("data left after pause", vec![])]).await;
     let facts = interrupted_run(&h, Interruption::ModelPause, 0).await;
     assert!(
@@ -127,7 +132,8 @@ async fn assert_unsent_model(h: &Harness, facts: &RunFacts) {
     );
 }
 #[sqlx::test]
-async fn deadline_before_model_request_is_not_charged(pool: PgPool) {
+async fn deadline_before_model_request_is_not_charged(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let h = Harness::new(pool, vec![turn("not sent", vec![])]).await;
     let _clock = Clock::pause();
     let facts = interrupted_run(&h, Interruption::ModelDeadline, 0).await;
@@ -135,7 +141,8 @@ async fn deadline_before_model_request_is_not_charged(pool: PgPool) {
     assert_unsent_model(&h, &facts).await;
 }
 #[sqlx::test]
-async fn cancel_before_model_request_is_not_charged(pool: PgPool) {
+async fn cancel_before_model_request_is_not_charged(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let h = Harness::new(pool, vec![turn("not sent", vec![])]).await;
     let facts = interrupted_run(&h, Interruption::ModelCancel, 0).await;
     assert_eq!(facts.stop, Some(StopReason::Cancelled));
@@ -216,19 +223,32 @@ async fn assert_tool_closed(h: &Harness, id: ToolCallRecordId, reason: StopReaso
     }
 }
 #[sqlx::test]
-async fn deadline_before_tool_poll_closes_started_row(pool: PgPool) {
+async fn deadline_before_tool_poll_closes_started_row(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     before_tool_poll(pool, Interruption::Deadline, StopReason::TimeLimit, false).await;
 }
 #[sqlx::test]
-async fn cancel_before_tool_poll_refuses_without_effects(pool: PgPool) {
+async fn cancel_before_tool_poll_refuses_without_effects(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     before_tool_poll(pool, Interruption::Cancel, StopReason::Cancelled, false).await;
 }
 #[sqlx::test]
-async fn pause_before_tool_poll_refuses_without_effects(pool: PgPool) {
+async fn pause_before_tool_poll_refuses_without_effects(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     before_tool_poll(pool, Interruption::ToolPause, StopReason::KatPaused, false).await;
 }
 #[sqlx::test]
-async fn undispatched_call_preserves_prior_effect_marker(pool: PgPool) {
+async fn undispatched_call_preserves_prior_effect_marker(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     before_tool_poll(pool, Interruption::Deadline, StopReason::TimeLimit, true).await;
 }
 async fn stopped_siblings(pool: PgPool, halted: bool) {
@@ -272,11 +292,13 @@ async fn stopped_siblings(pool: PgPool, halted: bool) {
     assert_eq!(facts.tool_calls[1].state, ToolCallState::Refused);
 }
 #[sqlx::test]
-async fn halted_calls_audit_unexecuted_siblings(pool: PgPool) {
+async fn halted_calls_audit_unexecuted_siblings(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     stopped_siblings(pool, true).await;
 }
 #[sqlx::test]
-async fn unknown_calls_audit_unexecuted_siblings(pool: PgPool) {
+async fn unknown_calls_audit_unexecuted_siblings(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     stopped_siblings(pool, false).await;
 }
 
@@ -322,32 +344,51 @@ async fn invalid_shape(pool: PgPool, case: &str) {
     }
 }
 #[sqlx::test]
-async fn turn_call_cap_applies_to_every_stop_kind(pool: PgPool) {
+async fn turn_call_cap_applies_to_every_stop_kind(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     invalid_shape(pool.clone(), "count").await;
     shape_limits_accept_exact_boundaries(pool).await;
 }
 #[sqlx::test]
-async fn duplicate_call_ids_rejected_before_every_turn_kind(pool: PgPool) {
+async fn duplicate_call_ids_rejected_before_every_turn_kind(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     invalid_shape(pool, "duplicate").await;
 }
 #[sqlx::test]
-async fn empty_call_ids_rejected_before_every_turn_kind(pool: PgPool) {
+async fn empty_call_ids_rejected_before_every_turn_kind(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     invalid_shape(pool, "empty").await;
 }
 #[sqlx::test]
-async fn call_id_length_cap_applies_to_every_stop_kind(pool: PgPool) {
+async fn call_id_length_cap_applies_to_every_stop_kind(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     invalid_shape(pool, "id_length").await;
 }
 #[sqlx::test]
-async fn call_id_charset_applies_to_every_stop_kind(pool: PgPool) {
+async fn call_id_charset_applies_to_every_stop_kind(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     invalid_shape(pool, "charset").await;
 }
 #[sqlx::test]
-async fn tool_name_length_cap_applies_to_every_stop_kind(pool: PgPool) {
+async fn tool_name_length_cap_applies_to_every_stop_kind(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     invalid_shape(pool, "name_length").await;
 }
 #[sqlx::test]
-async fn call_ids_require_printable_ascii(pool: PgPool) {
+async fn call_ids_require_printable_ascii(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     for id in [
         "with space",
         "with\nnewline",
@@ -387,7 +428,11 @@ async fn shape_limits_accept_exact_boundaries(pool: PgPool) {
     }
 }
 #[sqlx::test]
-async fn stale_kat_snapshot_cannot_use_new_policy_version(pool: PgPool) {
+async fn stale_kat_snapshot_cannot_use_new_policy_version(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(
         pool,
         vec![
@@ -416,7 +461,8 @@ async fn stale_kat_snapshot_cannot_use_new_policy_version(pool: PgPool) {
     assert!(!h.effects().await);
 }
 #[sqlx::test]
-async fn caller_cannot_override_space_residency(pool: PgPool) {
+async fn caller_cannot_override_space_residency(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(pool, vec![turn("local", vec![])]).await;
     h.input.space_policy.allow_external = true;
     let hosted = FakeProvider::scripted(vec![turn("leak", vec![])]);
@@ -431,7 +477,8 @@ async fn caller_cannot_override_space_residency(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn workspace_pause_waits_for_authorized_write(pool: PgPool) {
+async fn workspace_pause_waits_for_authorized_write(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     effects_table(&pool).await;
     let mut h = Harness::new(
         pool,
@@ -567,24 +614,41 @@ async fn retry_interruption(
     assert_tool_closed(&h, facts.tool_calls[0].id, reason).await;
 }
 #[sqlx::test]
-async fn deadline_during_read_retry_closes_row(pool: PgPool) {
+async fn deadline_during_read_retry_closes_row(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     retry_interruption(pool, Interruption::Deadline, StopReason::TimeLimit, false).await;
 }
 #[sqlx::test]
-async fn cancel_during_read_retry_preserves_unknown_outcome(pool: PgPool) {
+async fn cancel_during_read_retry_preserves_unknown_outcome(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     retry_interruption(pool, Interruption::Cancel, StopReason::Cancelled, false).await;
 }
 #[sqlx::test]
-async fn pause_during_read_retry_preserves_unknown_outcome(pool: PgPool) {
+async fn pause_during_read_retry_preserves_unknown_outcome(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     retry_interruption(pool, Interruption::ToolPause, StopReason::KatPaused, false).await;
 }
 #[sqlx::test]
-async fn cancelled_read_retry_after_timeout_preserves_unknown_outcome(pool: PgPool) {
+async fn cancelled_read_retry_after_timeout_preserves_unknown_outcome(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     retry_interruption(pool, Interruption::Cancel, StopReason::Cancelled, true).await;
 }
 
 #[sqlx::test]
-async fn configured_timeout_reaches_ledger_transactions(pool: PgPool) {
+async fn configured_timeout_reaches_ledger_transactions(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(
         pool,
         vec![
@@ -614,7 +678,11 @@ async fn configured_timeout_reaches_ledger_transactions(pool: PgPool) {
     );
 }
 #[sqlx::test]
-async fn configured_timeout_reaches_tool_write_transaction(pool: PgPool) {
+async fn configured_timeout_reaches_tool_write_transaction(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(
         pool,
         vec![
@@ -671,7 +739,11 @@ impl EventSink for BatchRefusalSink<'_> {
     }
 }
 #[sqlx::test]
-async fn batch_authority_refuses_before_starting_next_call(pool: PgPool) {
+async fn batch_authority_refuses_before_starting_next_call(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(
         pool,
         vec![turn(
@@ -709,7 +781,8 @@ async fn batch_authority_refuses_before_starting_next_call(pool: PgPool) {
     assert_eq!(rows[1].get::<String, _>("result"), "policy_changed");
 }
 #[sqlx::test]
-async fn refused_workspace_read_clears_effects_marker(pool: PgPool) {
+async fn refused_workspace_read_clears_effects_marker(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     // A WorkspaceRead call ran, then a write was refused after its start: the refusal's
     // recount ignores the WorkspaceRead row, so the marker is cleared.
     let mut h = Harness::new(

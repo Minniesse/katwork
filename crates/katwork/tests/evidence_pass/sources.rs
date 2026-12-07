@@ -1,4 +1,5 @@
 //! The pass over real and fake sources: what it stores, and which claims can never pass.
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use std::sync::Arc;
 
 use katwork::{
@@ -8,13 +9,13 @@ use katwork::{
     ids::*,
 };
 use serde_json::{Value, json};
-use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::harness::*;
 
 #[sqlx::test(migrations = "./migrations")]
-async fn pass_appends_checks_and_one_report(pool: PgPool) {
+async fn pass_appends_checks_and_one_report(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (a, ca) = env.cited("รายได้รวม 1,250 ล้านบาท").await;
     let (b, cb) = env.cited("total revenue 1,250 million").await;
@@ -100,7 +101,11 @@ async fn claim_row(env: &Env, version: ArtifactVersionId, text: &str) -> Value {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn report_counts_match_rollup_and_missing_lists_unverified(pool: PgPool) {
+async fn report_counts_match_rollup_and_missing_lists_unverified(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (a, ca) = env.cited(THAI).await;
     let (b, cb) = env.cited("total revenue 1,250 million").await;
@@ -140,7 +145,8 @@ async fn report_counts_match_rollup_and_missing_lists_unverified(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn tampered_source_marks_claims_stale(pool: PgPool) {
+async fn tampered_source_marks_claims_stale(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (a_overwrite, c1) = env.cited(THAI).await;
     let (a_append, c2) = env.cited(THAI).await;
@@ -201,7 +207,8 @@ async fn tampered_source_marks_claims_stale(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn extractor_version_bump_relocates_the_quote(pool: PgPool) {
+async fn extractor_version_bump_relocates_the_quote(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let key = "word/document.xml";
     let original = "ก่อน รายได้ 1,250 ล้านบาท หลัง";
@@ -297,7 +304,8 @@ async fn extractor_version_bump_relocates_the_quote(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn second_pass_appends_and_keeps_the_first(pool: PgPool) {
+async fn second_pass_appends_and_keeps_the_first(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (a, ca) = env.cited(THAI).await;
     let version = env
@@ -364,7 +372,11 @@ async fn simple(env: &Env) -> (Src, ArtifactVersionId) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn parser_refusal_or_oversize_source_is_unavailable(pool: PgPool) {
+async fn parser_refusal_or_oversize_source_is_unavailable(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (src, version) = simple(&env).await;
     let refuse: ExtractFn = Arc::new(|_, _, _| Err(katwork::docs::DocError::Malformed("forced")));
@@ -415,7 +427,8 @@ async fn parser_refusal_or_oversize_source_is_unavailable(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn reader_timeout_is_unavailable(pool: PgPool) {
+async fn reader_timeout_is_unavailable(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (src, version) = simple(&env).await;
     // The read's deadline passes after its first check, by count, not by a clock: a loaded host
@@ -453,7 +466,11 @@ async fn reader_timeout_is_unavailable(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn a_pass_deadline_that_has_passed_is_unavailable_and_stores_nothing(pool: PgPool) {
+async fn a_pass_deadline_that_has_passed_is_unavailable_and_stores_nothing(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (src, version) = simple(&env).await;
     let ex = fake(&[&src]);
@@ -470,7 +487,11 @@ async fn a_pass_deadline_that_has_passed_is_unavailable_and_stores_nothing(pool:
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn check_only_with_a_passed_deadline_is_unavailable_and_stores_nothing(pool: PgPool) {
+async fn check_only_with_a_passed_deadline_is_unavailable_and_stores_nothing(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     // No claims: no source is read and no claim is compared, so only the deadline around the
     // call itself can refuse it.
@@ -496,7 +517,11 @@ fn gate() -> pass::test_hooks::Gate {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn source_moved_to_another_space_is_never_published(pool: PgPool) {
+async fn source_moved_to_another_space_is_never_published(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (src, version) = simple(&env).await;
     let other: Uuid = sqlx::query_scalar(
@@ -542,7 +567,8 @@ async fn source_moved_to_another_space_is_never_published(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn verification_after_lease_loss_writes_nothing(pool: PgPool) {
+async fn verification_after_lease_loss_writes_nothing(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (src, version) = simple(&env).await;
     let ex = fake(&[&src]);
@@ -587,7 +613,11 @@ async fn verification_after_lease_loss_writes_nothing(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn verification_after_lease_loss_during_the_lock_wait_writes_nothing(pool: PgPool) {
+async fn verification_after_lease_loss_during_the_lock_wait_writes_nothing(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (src, version) = simple(&env).await;
     let ex = fake(&[&src]);
@@ -628,7 +658,11 @@ async fn verification_after_lease_loss_during_the_lock_wait_writes_nothing(pool:
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn verification_cancelled_during_its_insert_leaves_pool_clean(pool: PgPool) {
+async fn verification_cancelled_during_its_insert_leaves_pool_clean(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (src, version) = simple(&env).await;
     let ex = fake(&[&src]);

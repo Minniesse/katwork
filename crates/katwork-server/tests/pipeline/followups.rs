@@ -3,6 +3,7 @@ use katwork::{
     agent::{Limits, RunFacts, StopReason},
     jobs::{RouteRule, job},
 };
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
 async fn parent_of(pool: &PgPool, job: JobId) -> Option<JobId> {
     sqlx::query_scalar("SELECT parent_job_id FROM jobs WHERE id=$1")
@@ -32,7 +33,11 @@ async fn notice_codes(pool: &PgPool, job: JobId) -> Vec<String> {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn needs_input_follow_up_after_write_shows_review_first_notice(pool: PgPool) {
+async fn needs_input_follow_up_after_write_shows_review_first_notice(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let parent = f.awaiting().await;
     changed_something(&pool, parent).await;
@@ -46,7 +51,11 @@ async fn needs_input_follow_up_after_write_shows_review_first_notice(pool: PgPoo
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn follow_up_after_a_read_only_job_shows_no_review_notice(pool: PgPool) {
+async fn follow_up_after_a_read_only_job_shows_no_review_notice(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let parent = f.awaiting().await;
     let (_, job) = f.submit("yes").await;
@@ -56,7 +65,11 @@ async fn follow_up_after_a_read_only_job_shows_no_review_notice(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn follow_up_stopped_at_intake_after_write_still_shows_the_review_notice(pool: PgPool) {
+async fn follow_up_stopped_at_intake_after_write_still_shows_the_review_notice(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let parent = f.awaiting().await;
     changed_something(&pool, parent).await;
@@ -81,7 +94,11 @@ async fn follow_up_stopped_at_intake_after_write_still_shows_the_review_notice(p
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn retried_follow_up_post_keeps_one_review_notice(pool: PgPool) {
+async fn retried_follow_up_post_keeps_one_review_notice(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let parent = f.awaiting().await;
     changed_something(&pool, parent).await;
@@ -98,7 +115,8 @@ async fn retried_follow_up_post_keeps_one_review_notice(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn follow_up_checks_only_its_direct_parent(pool: PgPool) {
+async fn follow_up_checks_only_its_direct_parent(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let wrote = f.awaiting().await;
     changed_something(&pool, wrote).await;
@@ -160,7 +178,8 @@ async fn claim_stopped_answer_can_be_resent(pool: PgPool, reason: &str, change: 
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn quota_stopped_at_claim_keeps_question(pool: PgPool) {
+async fn quota_stopped_at_claim_keeps_question(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     claim_stopped_answer_can_be_resent(
         pool,
         "quota_exceeded",
@@ -170,7 +189,8 @@ async fn quota_stopped_at_claim_keeps_question(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn kat_paused_at_claim_keeps_question(pool: PgPool) {
+async fn kat_paused_at_claim_keeps_question(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     claim_stopped_answer_can_be_resent(
         pool,
         "kat_paused",
@@ -180,7 +200,8 @@ async fn kat_paused_at_claim_keeps_question(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn policy_changed_at_claim_keeps_question(pool: PgPool) {
+async fn policy_changed_at_claim_keeps_question(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     claim_stopped_answer_can_be_resent(
         pool,
         "policy_changed",
@@ -190,7 +211,11 @@ async fn policy_changed_at_claim_keeps_question(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn stopped_answer_that_started_run_remains_latest(pool: PgPool) {
+async fn stopped_answer_that_started_run_remains_latest(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     f.awaiting().await;
     let (_, stopped) = f.submit("my answer").await;
@@ -254,7 +279,11 @@ async fn thai_missing_space_reply(
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn thai_missing_space_asking_kat_keeps_follow_up(pool: PgPool) {
+async fn thai_missing_space_asking_kat_keeps_follow_up(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     thai_missing_space_reply(
         pool,
         "@เลขาวันพุธบ่ายสองโมง",
@@ -267,12 +296,14 @@ async fn thai_missing_space_asking_kat_keeps_follow_up(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn thai_missing_space_other_kat_routes_to_lead(pool: PgPool) {
+async fn thai_missing_space_other_kat_routes_to_lead(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     thai_missing_space_reply(pool, "@นักวิจัยช่วยหาข้อมูล", &[1], false, 0, RouteRule::Lead).await;
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn thai_missing_space_mixed_kats_routes_to_lead(pool: PgPool) {
+async fn thai_missing_space_mixed_kats_routes_to_lead(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     thai_missing_space_reply(
         pool,
         "@เลขาวันพุธบ่ายสองโมง @นักวิจัยช่วยหาข้อมูล",
@@ -285,6 +316,10 @@ async fn thai_missing_space_mixed_kats_routes_to_lead(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn thai_missing_space_paused_asking_kat_routes_to_lead(pool: PgPool) {
+async fn thai_missing_space_paused_asking_kat_routes_to_lead(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     thai_missing_space_reply(pool, "@เลขาวันพุธบ่ายสองโมง", &[4], true, 0, RouteRule::Lead).await;
 }

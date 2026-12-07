@@ -4,9 +4,14 @@
 )]
 use super::*;
 use katwork::{chat::UserPost, pipeline};
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn intake_rolled_back_leaves_no_message_job_or_task(pool: PgPool) {
+async fn intake_rolled_back_leaves_no_message_job_or_task(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let mut tx = pool.begin().await.unwrap();
     pipeline::intake(
@@ -28,7 +33,11 @@ async fn intake_rolled_back_leaves_no_message_job_or_task(pool: PgPool) {
     assert!(retry["job_id"].is_string());
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn post_to_other_workspace_thread_is_404_without_waiting(pool: PgPool) {
+async fn post_to_other_workspace_thread_is_404_without_waiting(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let other = WorkspaceId::new();
     sqlx::query("INSERT INTO workspaces(id,name) VALUES($1,'Other')")
@@ -63,7 +72,11 @@ async fn post_to_other_workspace_thread_is_404_without_waiting(pool: PgPool) {
     support::assert_code(r, 404, "not_found").await;
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn post_fails_busy_when_thread_lock_is_held_past_timeout(pool: PgPool) {
+async fn post_fails_busy_when_thread_lock_is_held_past_timeout(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::with_timeout(&pool, 200).await;
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("SELECT id FROM threads WHERE id=$1 FOR NO KEY UPDATE")
@@ -85,7 +98,11 @@ async fn post_fails_busy_when_thread_lock_is_held_past_timeout(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn follow_up_intake_racing_late_cancel_does_not_deadlock(pool: PgPool) {
+async fn follow_up_intake_racing_late_cancel_does_not_deadlock(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     for _ in 0..50 {
         sqlx::query("UPDATE jobs SET created_at=clock_timestamp()-interval '2 minutes'")
@@ -118,7 +135,8 @@ async fn follow_up_intake_racing_late_cancel_does_not_deadlock(pool: PgPool) {
     }
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn quota_reject_racing_claim_does_not_deadlock(pool: PgPool) {
+async fn quota_reject_racing_claim_does_not_deadlock(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     for _ in 0..50 {
         sqlx::query("UPDATE jobs SET created_at=clock_timestamp()-interval '2 minutes'")
@@ -172,7 +190,11 @@ async fn quota_reject_racing_claim_does_not_deadlock(pool: PgPool) {
     }
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn latest_in_thread_uses_id_order_when_created_at_is_older(pool: PgPool) {
+async fn latest_in_thread_uses_id_order_when_created_at_is_older(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let mut older = pool.begin().await.unwrap();
     sqlx::query("SELECT now()")
@@ -260,7 +282,8 @@ async fn latest_in_thread_uses_id_order_when_created_at_is_older(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn intake_rollback_leaves_no_events(pool: PgPool) {
+async fn intake_rollback_leaves_no_events(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     use futures::FutureExt;
     let f = Fixture::new(&pool).await;
     f.submit("existing").await;
@@ -291,7 +314,11 @@ async fn intake_rollback_leaves_no_events(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn quota_rechecks_budget_after_waiting_for_kat_lock(pool: PgPool) {
+async fn quota_rechecks_budget_after_waiting_for_kat_lock(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let mut holder = pool.begin().await.unwrap();
     sqlx::query("SELECT id FROM kats WHERE id=$1 FOR NO KEY UPDATE")
@@ -375,20 +402,27 @@ async fn eligibility_change_while_waiting(pool: PgPool, change: &'static str) {
 }
 
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn intake_rechecks_pause_after_kat_lock(pool: PgPool) {
+async fn intake_rechecks_pause_after_kat_lock(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     eligibility_change_while_waiting(pool, "UPDATE kats SET status='paused' WHERE id=$1").await;
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn intake_rechecks_grant_after_kat_lock(pool: PgPool) {
+async fn intake_rechecks_grant_after_kat_lock(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     eligibility_change_while_waiting(pool, "DELETE FROM kat_spaces WHERE kat_id=$1 AND space_id<>(SELECT default_space_id FROM kats WHERE id=$1)").await;
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn intake_rechecks_membership_after_kat_lock(pool: PgPool) {
+async fn intake_rechecks_membership_after_kat_lock(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     eligibility_change_while_waiting(pool, "UPDATE team_members SET active=false WHERE kat_id=$1")
         .await;
 }
 #[sqlx::test(migrations = "../katwork/migrations")]
-async fn intake_refreshes_policy_version_after_kat_lock(pool: PgPool) {
+async fn intake_refreshes_policy_version_after_kat_lock(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let f = Fixture::new(&pool).await;
     let mut holder = pool.begin().await.unwrap();
     sqlx::query("SELECT id FROM kats WHERE id=$1 FOR NO KEY UPDATE")

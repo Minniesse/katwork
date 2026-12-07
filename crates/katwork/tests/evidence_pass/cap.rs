@@ -1,7 +1,7 @@
 //! The comparison cap: 500 claims are compared, the rest are marked, and a source is read once.
 use katwork::{evidence::pass, ids::*};
 use serde_json::json;
-use sqlx::PgPool;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
 use crate::harness::*;
 
@@ -42,7 +42,11 @@ async fn fixture(env: &Env, count: u32) -> (ArtifactVersionId, Src, Src) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn all_claims_survive_cap_and_repeated_sources_extract_once(pool: PgPool) {
+async fn all_claims_survive_cap_and_repeated_sources_extract_once(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (version, a, b) = fixture(&env, 501).await;
     let (ex, seen) = recording(fake(&[&a, &b]));
@@ -86,7 +90,8 @@ async fn all_claims_survive_cap_and_repeated_sources_extract_once(pool: PgPool) 
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn claim_499_is_compared_when_there_are_500(pool: PgPool) {
+async fn claim_499_is_compared_when_there_are_500(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (version, a, b) = fixture(&env, 500).await;
     let ex = fake(&[&a, &b]);
@@ -98,7 +103,8 @@ async fn claim_499_is_compared_when_there_are_500(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn sixty_thousand_claims_are_all_reported(pool: PgPool) {
+async fn sixty_thousand_claims_are_all_reported(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let (version, artifact) = env.write_plain("out").await;
     let claims = (0..60_000)

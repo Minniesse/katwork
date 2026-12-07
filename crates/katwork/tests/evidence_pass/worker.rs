@@ -1,5 +1,6 @@
 //! The worker's pass and the job's conclusion: a job that wrote files ends `ready`, and its
 //! evidence events are published before `RUN_FINISHED`.
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use std::{
     sync::{Arc, LazyLock, Mutex},
     time::Duration,
@@ -293,7 +294,11 @@ pub fn write_once(cite: CitationId) -> Vec<Step> {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn job_with_an_artifact_ends_ready_with_an_evidence_event(pool: PgPool) {
+async fn job_with_an_artifact_ends_ready_with_an_evidence_event(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let s = seed(pool).await;
     let cite = s.cite;
     let steps = vec![
@@ -426,7 +431,8 @@ async fn a_deadline_spent_after_the_final_answer_still_ends_ready_with_unavailab
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn answered_job_without_outputs_has_no_evidence(pool: PgPool) {
+async fn answered_job_without_outputs_has_no_evidence(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let s = seed(pool).await;
     let (status, _) = s
         .run(fake_over_real(&[&s.src]), Driven::new(vec![Step::Answer]))
@@ -437,7 +443,8 @@ async fn answered_job_without_outputs_has_no_evidence(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn failed_pass_stores_one_unavailable_outcome(pool: PgPool) {
+async fn failed_pass_stores_one_unavailable_outcome(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let s = seed(pool).await;
     let broken: ExtractFn = Arc::new(|kind, bytes, limits| {
         if kind == MediaKind::Text {
@@ -473,7 +480,8 @@ async fn failed_pass_stores_one_unavailable_outcome(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn report_is_built_without_any_model_call(pool: PgPool) {
+async fn report_is_built_without_any_model_call(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let s = seed(pool).await;
     let provider = Driven::new(write_once(s.cite));
     let (status, _) = s.run(fake_over_real(&[&s.src]), provider.clone()).await;
@@ -483,7 +491,11 @@ async fn report_is_built_without_any_model_call(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn worker_lease_loss_during_the_pass_publishes_nothing(pool: PgPool) {
+async fn worker_lease_loss_during_the_pass_publishes_nothing(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let s = seed(pool).await;
     let (reached_tx, reached_rx) = std::sync::mpsc::channel::<()>();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
@@ -554,7 +566,11 @@ static VALIDATOR: LazyLock<jsonschema::Validator> = LazyLock::new(|| {
 });
 
 #[sqlx::test(migrations = "./migrations")]
-async fn evidence_event_matches_the_agui_custom_schema(pool: PgPool) {
+async fn evidence_event_matches_the_agui_custom_schema(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let s = seed(pool).await;
     s.run(fake_over_real(&[&s.src]), Driven::new(write_once(s.cite)))
         .await;
@@ -568,7 +584,11 @@ async fn evidence_event_matches_the_agui_custom_schema(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn a_fault_listing_outputs_is_unavailable_never_no_output(pool: PgPool) {
+async fn a_fault_listing_outputs_is_unavailable_never_no_output(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let s = seed(pool).await;
     katwork::evidence::pass::test_hooks::fail(
         WorkspaceId(s.env.f.workspace),
@@ -589,7 +609,8 @@ async fn a_fault_listing_outputs_is_unavailable_never_no_output(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn a_fault_loading_a_pass_is_unavailable(pool: PgPool) {
+async fn a_fault_loading_a_pass_is_unavailable(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let pool = crate::pool::patient(opts, conn).await;
     let s = seed(pool).await;
     katwork::evidence::pass::test_hooks::fail(
         WorkspaceId(s.env.f.workspace),
@@ -605,7 +626,11 @@ async fn a_fault_loading_a_pass_is_unavailable(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn an_output_never_ends_without_an_outcome_when_recording_fails(pool: PgPool) {
+async fn an_output_never_ends_without_an_outcome_when_recording_fails(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let s = seed(pool).await;
     // The first `unavailable` insert fails, once: the worker's record, not conclusion's.
     sqlx::query("CREATE SEQUENCE boom_once")
@@ -648,7 +673,11 @@ async fn an_output_never_ends_without_an_outcome_when_recording_fails(pool: PgPo
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn check_artifact_through_the_runner_is_untrusted_context(pool: PgPool) {
+async fn check_artifact_through_the_runner_is_untrusted_context(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let pool = crate::pool::patient(opts, conn).await;
     let s = seed(pool).await;
     let cite = s.cite;
     let steps = vec![
