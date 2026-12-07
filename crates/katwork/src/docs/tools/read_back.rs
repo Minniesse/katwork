@@ -170,6 +170,12 @@ fn pdf_readable(block: &Block, own_render: bool, page_ok: bool) -> bool {
             && block.cell.as_ref().is_none_or(|cell| !cell.hidden))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Times a PDF block was normalised to a match key (a test bounds the work of many claims).
+    static BLOCK_KEYS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The blocks of one extraction, indexed by where a claim may be.
 #[derive(Default)]
 struct Placed<'a> {
@@ -247,6 +253,8 @@ impl<'a> Placed<'a> {
         // A claim that breaks across the page starts in a block of this page and ends in the
         // next page's first block, whatever blocks (footnotes) follow it on this page.
         blocks.iter().any(|(_, block)| {
+            #[cfg(test)]
+            BLOCK_KEYS.with(|n| n.set(n.get() + 1));
             let own = match_key(block).text;
             if own.contains(want) {
                 return true;
@@ -254,6 +262,8 @@ impl<'a> Placed<'a> {
             let Some(next) = next else {
                 return false;
             };
+            #[cfg(test)]
+            BLOCK_KEYS.with(|n| n.set(n.get() + 1));
             let joined = match_key(&format!("{block} {next}")).text;
             let own_len = own.chars().count();
             joined.match_indices(want).any(|(at, _)| {
@@ -539,6 +549,24 @@ mod tests {
         let apart = extraction(blocks(4), &[(1, TextLayer::Ok)]);
         let pages = PdfPages::new(&apart, false).unwrap();
         assert!(!pages.holds(1, "รายได้ 1,250 ล้านบาท"));
+    }
+
+    #[test]
+    fn placing_many_claims_normalises_each_block_a_bounded_number_of_times() {
+        // 300 blocks on page 1, a first block on page 2, and 300 claims found nowhere: each
+        // claim looks at every block, but a block is normalised once, not once per claim.
+        let mut blocks: Vec<Block> = (0..300)
+            .map(|i| pdf(i + 1, 0, 1, &format!("block {i} alpha bravo"), None, None))
+            .collect();
+        blocks.push(pdf(301, 0, 2, "next page", None, None));
+        let extracted = extraction(blocks, &[(1, TextLayer::Ok), (2, TextLayer::Ok)]);
+        let pages = PdfPages::new(&extracted, false).unwrap();
+        BLOCK_KEYS.with(|n| n.set(0));
+        for claim in 0..300 {
+            assert!(!pages.holds(1, &format!("missing claim {claim}")));
+        }
+        let keys = BLOCK_KEYS.with(|n| n.get());
+        assert!(keys <= 3 * 300, "{keys} normalisations for 300 blocks");
     }
 
     #[test]

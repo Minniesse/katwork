@@ -709,6 +709,8 @@ fn after_compile(pages: usize, limits: &DocLimits) -> Result<(), DocError> {
 /// `scan` and the template, which gives a figure's column its width. Boxes
 /// that merely touch do not count.
 fn lines_overlap(blocks: &[Block]) -> bool {
+    #[cfg(test)]
+    OVERLAP_COMPARISONS.set(0);
     let mut lines: Vec<&super::LineBox> = blocks.iter().flat_map(|b| &b.lines).collect();
     lines.sort_by(|a, b| a.page.cmp(&b.page).then(a.rect[0].total_cmp(&b.rect[0])));
     // The boxes to the left that still reach the current one, on the current page.
@@ -716,6 +718,8 @@ fn lines_overlap(blocks: &[Block]) -> bool {
     for line in lines {
         active.retain(|a| a.page == line.page && a.rect[2] > line.rect[0] + 1.0);
         let overlaps = |a: &&super::LineBox| {
+            #[cfg(test)]
+            OVERLAP_COMPARISONS.set(OVERLAP_COMPARISONS.get() + 1);
             let shared = a.rect[3].min(line.rect[3]) - a.rect[1].max(line.rect[1]);
             let smaller = (a.rect[3] - a.rect[1]).min(line.rect[3] - line.rect[1]);
             shared > smaller / 2.0
@@ -726,6 +730,12 @@ fn lines_overlap(blocks: &[Block]) -> bool {
         active.push(line);
     }
     false
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Pairs of boxes the last `lines_overlap` compared (a test bounds the work of many lines).
+    static OVERLAP_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// What the compiled document shows of its tables: whether the ink of a line of text crosses a
@@ -1391,6 +1401,21 @@ mod tests {
             (1, [72.0, 700.0, 130.0, 708.0]),
             (2, [80.0, 700.0, 130.0, 708.0]),
         ]));
+    }
+
+    #[test]
+    fn many_lines_stacked_in_one_column_cost_the_overlap_check_a_bounded_number_of_pairs() {
+        // 3,000 lines of one paragraph share an x interval: each is compared with the few
+        // boxes at its own height, not with every line above it.
+        let rects: Vec<(u32, [f32; 4])> = (0..3_000)
+            .map(|i| {
+                let y = 800.0 - 12.0 * i as f32;
+                (1, [72.0, y, 500.0, y + 10.0])
+            })
+            .collect();
+        assert!(!lines_overlap(&[block_of(&rects)]));
+        let pairs = OVERLAP_COMPARISONS.get();
+        assert!(pairs <= 10 * 3_000, "{pairs} pairs for 3,000 lines");
     }
 
     #[test]

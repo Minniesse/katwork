@@ -2986,3 +2986,41 @@ fn a_slash_whose_ink_reaches_the_rule_past_its_advance_is_redrawn() {
         }
     }
 }
+
+// ---- Follow-ups of issue 245 ----
+
+fn cell_row(width: usize, first: &str) -> DocContent {
+    let cells: Vec<Value> = (0..width)
+        .map(|i| json!([if i == 0 { first } else { "x" }]))
+        .collect();
+    content(json!([{"type": "table", "header": [], "rows": [cells]}]))
+}
+
+#[test]
+fn a_thai_unit_word_after_a_figure_in_a_table_cell_renders() {
+    for figure in ["1,000บาท", "๑,๒๓๔บาท"] {
+        for width in [1, 2, 4, 6, 9] {
+            let rendered = render_pdf_report(&cell_row(width, figure), &[], &DocLimits::default())
+                .unwrap_or_else(|e| panic!("{figure} in {width} columns: {e:?}"));
+            let lines = lines_of(&pdf_text(&rendered.bytes));
+            assert!(
+                lines.iter().any(|l| key(l).contains(&key(figure))),
+                "{figure} in {width} columns: {lines:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_footnote_name_of_a_leading_vowel_and_consonant_repeated_renders() {
+    let id = CitationId::new();
+    let thai_claim = claim("ค่าน้ำ 12.5 บาท", "number", &[id]);
+    let digits: String = "๑".repeat(300);
+    for display in ["เก".repeat(300), digits] {
+        let c = content(json!([para(vec![json!("ผู้ใหญ่ "), thai_claim.clone()])]));
+        let rendered = render_pdf_report(&c, &[row(id, &display)], &DocLimits::default())
+            .unwrap_or_else(|e| panic!("{display}: {e:?}"));
+        assert!(all_pages_ok(&rendered.bytes), "{display}");
+        assert!(widest_line(&pdf_text(&rendered.bytes)) <= RIGHT_MARGIN + 1.0);
+    }
+}
