@@ -57,7 +57,8 @@ E_DIRECT = re.compile(r'\belapsed\(\)(?:\s*\.\s*(?:as_\w+|subsec_\w+)\(\s*\))?\s
 E_BEFORE = re.compile(r'(?<=\s)' + CMP + r'(?=\s)[^;{}]{0,200}?\belapsed\(\)')
 E_BIND = re.compile(r'\blet\s+(?:mut\s+)?(\w+)\s*(?::[^=;]+)?=\s*[^;]*?\belapsed\(\)[^;]*;')
 E_MACRO = re.compile(r'\bassert(?:_eq|_ne|_matches)?!\s*\(')
-BIND = re.compile(r'\b(?:const|static|let(?:\s+mut)?)\s+(\w+)\s*(?::[^=;]+)?=\s*([^;]+);')
+BIND = re.compile(r'(?=(\b(?:const|static|let(?:\s+mut)?)\s+(\w+)\s*(?::[^=;]+)?=\s*([^;]+);))')
+USE = re.compile(r'\buse\s[^;]*;')
 TEST_ATTR = re.compile(r'#!?\[\s*(?:cfg\s*\(([^\]]*)\)|((?:\w+::)*test)\b[^\]]*)\s*\]')
 FN = re.compile(r'\bfn\s+(\w+)')
 
@@ -198,14 +199,20 @@ def hits_in(rel, raw):
         return max(inside, key=lambda f: f[0]) if inside else None
     spans = delimiter_spans(code)
 
-    def scope_end(p):  # the close of the innermost (), [] or {} holding p; the file's end outside any
-        inside = [c for o, c in spans if o < p < c]
-        return min(inside) if inside else len(code)
+    def scope_of(p):  # the (open, close) of the innermost (), [] or {} holding p; the whole file outside any
+        inside = [(o, c) for o, c in spans if o < p < c]
+        return min(inside, key=lambda oc: oc[1] - oc[0]) if inside else (-1, len(code))
     # (visible from, owner fn, name, resolvable initializer or None, visible until)
     binds = []
     for m in BIND.finditer(code):
-        init = None if re.match(r'let\s+mut\b', m.group(0)) else m.group(2)
-        binds.append((m.end(), owner(m.start()), m.group(1), init, scope_end(m.start())))
+        init = None if re.match(r'let\s+mut\b', m.group(1)) else m.group(3)
+        binds.append((m.start() + len(m.group(1)), owner(m.start()), m.group(2), init, scope_of(m.start())[1]))
+    for m in USE.finditer(code):
+        # an imported name can shadow an outer binding of the same name and is not resolved
+        # shortcut: `use` items are visible in their whole block; the value behind the name is unknown
+        o, c = scope_of(m.start())
+        for name in re.findall(r'\b(?!self\b|as\b)([A-Za-z_]\w*)\s*(?=[,;}])', m.group(0)):
+            binds.append((o, owner(m.start()), name, None, c))
     for m in CLOSURE.finditer(code):
         # a closure parameter shadows an outer name inside the closure body and nothing after it
         end = closure_end(code, m.end())
