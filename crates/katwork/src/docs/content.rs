@@ -237,16 +237,31 @@ fn put_marks_in_order(text: &mut String) -> Result<(), ContentError> {
     if let std::borrow::Cow::Owned(fixed) = fix_sara_am_order(text) {
         *text = fixed;
     }
+    if tone_after_sara_am(text) {
+        return Err(ContentError("thai_mark_order"));
+    }
+    // The PDF writer drops U+2060 first and so reorders (or refuses) a SARA AM that a joiner
+    // kept apart from its tone. The text here keeps its joiners, so a SARA AM that would need
+    // that is refused rather than written in an order the PDF would not draw.
+    if text.contains(WORD_JOINER) {
+        let bare: String = text.chars().filter(|&c| c != WORD_JOINER).collect();
+        if matches!(fix_sara_am_order(&bare), std::borrow::Cow::Owned(_))
+            || tone_after_sara_am(&bare)
+        {
+            return Err(ContentError("thai_mark_order"));
+        }
+    }
+    Ok(())
+}
+
+/// Whether a tone mark still follows a SARA AM that follows a consonant.
+fn tone_after_sara_am(text: &str) -> bool {
     let chars: Vec<char> = text.chars().collect();
-    let unmoved = chars.windows(3).any(|w| {
+    chars.windows(3).any(|w| {
         ('\u{0E01}'..='\u{0E2E}').contains(&w[0])
             && w[1] == '\u{0E33}'
             && ('\u{0E48}'..='\u{0E4B}').contains(&w[2])
-    });
-    if unmoved {
-        return Err(ContentError("thai_mark_order"));
-    }
-    Ok(())
+    })
 }
 
 /// Counts what content costs against its caps.
@@ -612,7 +627,7 @@ fn stray_in_text(text: &str, at: impl FnOnce() -> String) -> Result<(), String> 
 
 /// Refuses a Thai mark with no consonant base in a run (a paragraph, list item or cell, its
 /// inlines joined), by the rule the PDF writer applies: `stray_thai_mark U+XXXX <place>`
-/// (`block:<n>`, 0 for the title). Run after `check_doc` and `stray_start_in_doc`.
+/// (`block:<n>`, 0 for the title). Run after `check_doc`, before `stray_start_in_doc`.
 pub fn stray_mark_in_doc(content: &DocContent) -> Result<(), String> {
     if let Some(title) = &content.title {
         stray_in_text(title, || "block:0".into())?;
@@ -626,7 +641,7 @@ pub fn stray_mark_in_doc(content: &DocContent) -> Result<(), String> {
 }
 
 /// `stray_mark_in_doc` for a workbook: the place is `cell:<Sheet>!<A1>` or `sheet:<Sheet>`.
-/// Run after `check_sheets` and `stray_start_in_sheets`.
+/// Run after `check_sheets`, before `stray_start_in_sheets`.
 pub fn stray_mark_in_sheets(sheets: &[SheetSpec]) -> Result<(), String> {
     for sheet in sheets {
         stray_in_text(&sheet.name, || format!("sheet:{}", sheet.name))?;
@@ -674,7 +689,7 @@ fn doubled_at(text: &str, at: impl FnOnce() -> String) -> Result<(), String> {
 
 /// Refuses a Thai mark written twice on one base in a run (a paragraph, list item or cell, its
 /// inlines joined): `doubled_thai_mark U+XXXX` and where (`block:<n>`, 0 for the title). Run
-/// after `check_doc` and `stray_start_in_doc`.
+/// after `check_doc` and the two stray checks.
 pub fn doubled_mark_in_doc(content: &DocContent) -> Result<(), String> {
     if let Some(title) = &content.title {
         doubled_at(title, || "block:0".into())?;
@@ -689,7 +704,7 @@ pub fn doubled_mark_in_doc(content: &DocContent) -> Result<(), String> {
 }
 
 /// `doubled_mark_in_doc` for a workbook: the place is `cell:<Sheet>!<A1>` or `sheet:<Sheet>`.
-/// Run after `check_sheets`.
+/// Run after `check_sheets` and the two stray checks.
 pub fn doubled_mark_in_sheets(sheets: &[SheetSpec]) -> Result<(), String> {
     for sheet in sheets {
         doubled_at(&sheet.name, || format!("sheet:{}", sheet.name))?;
