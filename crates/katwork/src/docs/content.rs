@@ -512,12 +512,15 @@ pub fn block_runs(block: &ContentBlock) -> Vec<&[Inline]> {
     }
 }
 
+/// U+2060: the PDF writer drops it before its checks, so every Thai check reads past it.
+const WORD_JOINER: char = '\u{2060}';
+
 fn is_mark(c: char) -> bool {
     super::pdf_layer::is_thai_mark(c)
 }
 
 fn stray_start(text: &str, at: impl FnOnce() -> String) -> Result<(), String> {
-    match text.chars().next() {
+    match text.chars().find(|&c| c != WORD_JOINER) {
         Some(c) if is_mark(c) || c == '\u{0E33}' => {
             Err(format!("stray_thai_mark U+{:04X} {}", c as u32, at()))
         }
@@ -552,6 +555,7 @@ pub fn stray_start_in_doc(content: &DocContent) -> Result<(), String> {
 /// `stray_start_in_doc` for a workbook (`cell:<Sheet>!<A1>`). Run after `check_sheets`.
 pub fn stray_start_in_sheets(sheets: &[SheetSpec]) -> Result<(), String> {
     for sheet in sheets {
+        stray_start(&sheet.name, || format!("sheet:{}", sheet.name))?;
         for (r, row) in sheet.rows.iter().enumerate() {
             for (c, cell) in row.iter().enumerate() {
                 let text = match cell {
@@ -574,7 +578,11 @@ pub(crate) fn first_stray_in_run<'a>(
 ) -> Option<char> {
     let mut marks = StrayMarks::default();
     for (text, cited) in parts {
-        if let Some(c) = text.chars().find_map(|c| marks.push(c)) {
+        if let Some(c) = text
+            .chars()
+            .filter(|&c| c != WORD_JOINER)
+            .find_map(|c| marks.push(c))
+        {
             return Some(c);
         }
         if cited {
@@ -641,7 +649,7 @@ pub fn stray_mark_in_sheets(sheets: &[SheetSpec]) -> Result<(), String> {
 fn doubled_mark(text: &str) -> Option<char> {
     let mut seen = 0u32;
     for c in text.chars() {
-        if c == '\u{0E33}' {
+        if c == '\u{0E33}' || c == WORD_JOINER {
             continue;
         }
         if !is_mark(c) {
@@ -703,15 +711,15 @@ pub fn doubled_mark_in_sheets(sheets: &[SheetSpec]) -> Result<(), String> {
 /// no consonant base in a run, then an inline that starts with a mark or SARA AM, then a doubled
 /// mark. Run after `check_doc`.
 pub fn thai_mark_checks_in_doc(content: &DocContent) -> Result<(), String> {
-    stray_start_in_doc(content)?;
     stray_mark_in_doc(content)?;
+    stray_start_in_doc(content)?;
     doubled_mark_in_doc(content)
 }
 
 /// `thai_mark_checks_in_doc` for a workbook. Run after `check_sheets`.
 pub fn thai_mark_checks_in_sheets(sheets: &[SheetSpec]) -> Result<(), String> {
-    stray_start_in_sheets(sheets)?;
     stray_mark_in_sheets(sheets)?;
+    stray_start_in_sheets(sheets)?;
     doubled_mark_in_sheets(sheets)
 }
 
