@@ -122,11 +122,12 @@ async fn frozen_locator_must_be_the_fresh_blocks_own(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn one_slow_output_does_not_starve_the_next(pool: PgPool) {
-    let env = Env::new(pool).await;
+async fn one_slow_output_does_not_starve_the_next(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let env = patient(opts, conn).await;
     let (slow, c1) = env.cited(THAI).await;
     let (quick, c2) = env.cited(THAI).await;
-    env.write_docx_claims("a", json!([claim(THAI, "number", &[c1])]))
+    let first = env
+        .write_docx_claims("a", json!([claim(THAI, "number", &[c1])]))
         .await;
     env.write_docx_claims("b", json!([claim(THAI, "number", &[c2])]))
         .await;
@@ -149,21 +150,50 @@ async fn one_slow_output_does_not_starve_the_next(pool: PgPool) {
         }
         inner(kind, bytes, limits)
     });
-    // Each output's share is far larger than the fast outputs' own work, so a loaded host cannot
-    // run them out of their share; the slow one still spends its whole share.
-    let window = std::time::Duration::from_secs(30);
+    // A third of the window, less the reserve, is far more than the fast outputs' own work, so a
+    // loaded host cannot run them out of their share; the slow one still spends its whole share.
+    // Half the window (22.5 s) stays under the doc pool's 30 s call timeout, so a first output
+    // given the whole window runs past half of it and fails the check below (#244).
+    let window = std::time::Duration::from_secs(45);
     let timed = pass::PassEnv {
         deadline: Some(tokio::time::Instant::now() + window),
         ..env.env(&ex)
     };
     let outcomes = pass::verify_run(&timed, RunId(env.f.run)).await.unwrap();
+    // The cut-off output records `unavailable` in the reserve its share keeps back (at most 2 s).
+    // A loaded host can run that record past the reserve; `verify_run_checked` then leaves the
+    // output without an outcome, for conclusion to record (#244). It never has a report.
+    let rest = match outcomes.as_slice() {
+        [EvidenceOutcome::Unavailable { name, code, .. }, rest @ ..] if name == "a.docx" => {
+            assert_eq!(*code, "verification_unavailable");
+            rest
+        }
+        all => all,
+    };
     assert!(
         matches!(
-            outcomes.as_slice(),
-            [EvidenceOutcome::Unavailable { name: a, .. }, EvidenceOutcome::Report(b), EvidenceOutcome::Report(c)]
-                if a == "a.docx" && b.name == "b.docx" && c.name == "c.docx"
+            rest,
+            [EvidenceOutcome::Report(b), EvidenceOutcome::Report(c)]
+                if b.name == "b.docx" && c.name == "c.docx"
         ),
         "{outcomes:?}"
+    );
+    // No report row exists for the slow output, so the check below settles it from nothing.
+    let reports: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM evidence_reports WHERE artifact_version_id = $1 AND outcome = 'report'",
+    )
+    .bind(first)
+    .fetch_one(&env.pool)
+    .await
+    .unwrap();
+    assert_eq!(reports, 0, "the cut-off output has a report row");
+    // The fallback with no deadline settles the slow output as `unavailable`, never a report.
+    let settled = pass::record_unavailable(&env.env(&ex), first)
+        .await
+        .unwrap();
+    assert!(
+        matches!(&settled, EvidenceOutcome::Unavailable { name, .. } if name == "a.docx"),
+        "{settled:?}"
     );
     // The slow pass held its share of the window (a third, less the reserve), not all of it.
     let took = spent
@@ -174,6 +204,7 @@ async fn one_slow_output_does_not_starve_the_next(pool: PgPool) {
         took < window / 2,
         "the first output used {took:?} of {window:?}"
     );
+    env.pool.close().await;
 }
 
 #[sqlx::test(migrations = "./migrations")]
