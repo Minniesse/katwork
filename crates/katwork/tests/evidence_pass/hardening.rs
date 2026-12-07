@@ -609,8 +609,8 @@ async fn a_late_acknowledged_report_is_never_followed_by_unavailable(pool: PgPoo
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn many_refs_to_one_large_block_stay_bounded(pool: PgPool) {
-    let env = Env::new(pool).await;
+async fn many_refs_to_one_large_block_stay_bounded(opts: PgPoolOptions, conn: PgConnectOptions) {
+    let env = patient(opts, conn).await;
     let big = format!("{THAI} {}", "ก".repeat(50_000));
     let src = env.src("big.txt", vec![text_block(1, &big)]).await;
     let cite = env.cite_quote(src.spans[0], THAI).await;
@@ -629,7 +629,8 @@ async fn many_refs_to_one_large_block_stay_bounded(pool: PgPool) {
         ..env.env(&ex)
     };
     let error = pass::verify_version(&tight, version).await.unwrap_err();
-    assert_eq!(error.code(), "verification_unavailable");
+    assert_eq!(error.code(), "verification_unavailable", "{error:?}");
+    env.pool.close().await;
 }
 
 #[sqlx::test(migrations = "./migrations")]
