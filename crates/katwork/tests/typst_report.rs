@@ -2393,6 +2393,51 @@ fn a_long_thai_number_after_a_glued_latin_prefix_renders() {
     assert!(widest_line(&pdf_text(&rendered.bytes)) <= RIGHT_MARGIN + 1.0);
 }
 
+/// A valid file name that takes one footnote line more with the word-aware breaks than with
+/// main's: `ฉบับส่งมอบ`, 75 and 55 `ก` around a slash, `.pdf · p. 3`.
+fn a_name_that_wraps_longer_with_word_aware_breaks() -> String {
+    format!("ฉบับส่งมอบ{}/{}.pdf · p. 3", "ก".repeat(75), "ก".repeat(55))
+}
+
+#[test]
+fn main_breaks_are_the_fallback_when_the_page_cap_refuses_the_word_aware_layout() {
+    // The extra footnote line pushes the last paragraph onto a second page.
+    let id = CitationId::new();
+    let mut blocks: Vec<Value> = (0..31)
+        .map(|_| para(vec![json!("A short line of ordinary prose.")]))
+        .collect();
+    blocks.push(para(vec![
+        json!("ผู้ใหญ่ "),
+        claim("ค่าน้ำ 12.5 บาท", "number", &[id]),
+    ]));
+    let c = content(Value::Array(blocks));
+    let limits = DocLimits {
+        max_output_pages: 1,
+        ..DocLimits::default()
+    };
+    let display = a_name_that_wraps_longer_with_word_aware_breaks();
+    let rendered =
+        render_pdf_report(&c, &[row(id, &display)], &limits).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(rendered.claims[0].location, "page:1");
+}
+
+#[test]
+fn main_breaks_are_the_fallback_when_the_output_cap_refuses_the_word_aware_layout() {
+    let id = CitationId::new();
+    let c = content(json!([para(vec![
+        json!("ผู้ใหญ่ "),
+        claim("ค่าน้ำ 12.5 บาท", "number", &[id])
+    ])]));
+    let display = a_name_that_wraps_longer_with_word_aware_breaks();
+    let rows = [row(id, &display)];
+    let limits = DocLimits {
+        max_input_bytes: 13_703,
+        ..DocLimits::default()
+    };
+    let rendered = render_pdf_report(&c, &rows, &limits).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(rendered.bytes.len() as u64 <= 13_703);
+}
+
 #[sqlx::test]
 async fn a_word_joiner_in_report_content_is_stripped_not_refused(
     opts: PgPoolOptions,

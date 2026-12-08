@@ -1646,6 +1646,16 @@ mod tests {
     }
 
     #[test]
+    fn a_long_thai_number_gets_no_break_after_an_ascii_digit_or_at_the_start_of_the_stretch() {
+        // ASCII digits and Thai digits are one number to the reader: no break between scripts.
+        let name = format!("{}{}", "1".repeat(39), "๘".repeat(39));
+        assert_eq!(thai_breaks(&name, 40), name);
+        // Nothing to break from at the start of a stretch.
+        let long = "๑".repeat(45);
+        assert!(thai_breaks(&long, 40).starts_with('๑'));
+    }
+
+    #[test]
     fn a_stretch_of_exactly_fit_characters_is_cut() {
         // One segment of 40 characters: `ก` and 39 digits, so the cutoff `>= fit` is pinned.
         let name = format!("ก{}", "๑".repeat(39));
