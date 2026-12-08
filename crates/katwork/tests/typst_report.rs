@@ -3771,6 +3771,17 @@ fn the_cited_table_shapes_of_issue_291_render_and_read_back() {
     ]);
 }
 
+/// A row of 2 cells, each a cited date range with a citation of its own.
+fn cited_pair(sources: &mut Vec<CitationRow>) -> Value {
+    let (a, b) = (CitationId::new(), CitationId::new());
+    sources.push(row(a, SHORT_NAME));
+    sources.push(row(b, SHORT_NAME));
+    json!([
+        [claim("1 ม.ค. 2569–2 ก.พ. 2569", "date", &[a])],
+        [claim("1 ม.ค. 2569–2 ก.พ. 2569", "date", &[b])]
+    ])
+}
+
 /// A table of 2 columns: `before` cited rows, one row whose first cell is `words` uncited
 /// words and whose second is cited, then `before` cited rows again.
 fn cited_rows_around_a_long_cell(
@@ -3778,38 +3789,64 @@ fn cited_rows_around_a_long_cell(
     words: usize,
     sources: &mut Vec<CitationRow>,
 ) -> Value {
-    let cited_row = |sources: &mut Vec<CitationRow>| {
-        let (a, b) = (CitationId::new(), CitationId::new());
-        sources.push(row(a, SHORT_NAME));
-        sources.push(row(b, SHORT_NAME));
-        json!([
-            [claim("1 ม.ค. 2569–2 ก.พ. 2569", "date", &[a])],
-            [claim("1 ม.ค. 2569–2 ก.พ. 2569", "date", &[b])]
-        ])
-    };
-    let mut rows: Vec<Value> = (0..before).map(|_| cited_row(sources)).collect();
+    let mut rows: Vec<Value> = (0..before).map(|_| cited_pair(sources)).collect();
     let id = CitationId::new();
     sources.push(row(id, SHORT_NAME));
     rows.push(json!([
         ["alpha ".repeat(words)],
         [claim("1 ม.ค. 2569–2 ก.พ. 2569", "date", &[id])]
     ]));
-    rows.extend((0..before).map(|_| cited_row(sources)));
+    rows.extend((0..before).map(|_| cited_pair(sources)));
     json!({"type": "table", "header": [], "rows": rows})
 }
 
-/// A report whose first table needs the retry: its second table, drawn once more with the
-/// first's rows kept whole, made typst-pdf panic (a tall plain cell between cited rows). The
-/// report renders, or is refused as main refuses it; it never panics.
+/// A retry that typst-pdf panics on (a tall cell between cited rows, kept whole) ends as the
+/// first attempt's error: `Internal` for a report main refuses so, `claim_unreadable` for one
+/// main refuses so. It never panics, and the retry's own `Internal` never replaces the first
+/// error.
 #[test]
-fn a_retried_report_with_a_tall_cell_beside_cited_rows_does_not_panic() {
+fn a_retry_that_typst_pdf_cannot_export_returns_the_first_error() {
+    // The first table needs the retry; the second panics under it.
     let mut sources = Vec::new();
     let first = every_cell_cited(24, 4, false, SHORT_NAME, &mut sources);
     let second = cited_rows_around_a_long_cell(5, 100, &mut sources);
     let c = content(json!([first, second]));
-    let rendered = render_pdf_report(&c, &sources, &DocLimits::default())
-        .expect("the report renders: only its cited rows are kept whole");
-    assert!(all_pages_ok(&rendered.bytes));
+    assert_eq!(
+        render_pdf_report(&c, &sources, &DocLimits::default()).map(|_| ()),
+        Err(DocError::Internal)
+    );
+    // The long cell holds a cited claim: main's first attempt ends as `claim_unreadable`.
+    let mut sources = Vec::new();
+    let id = CitationId::new();
+    sources.push(row(id, SHORT_NAME));
+    let id2 = CitationId::new();
+    sources.push(row(id2, SHORT_NAME));
+    let words = [
+        "budget",
+        "Revenue",
+        "alpha",
+        "Cost",
+        "รายได้",
+        "period",
+        "โครงการ",
+        "ค่าใช้จ่าย",
+    ];
+    let tall: String = words
+        .iter()
+        .cycle()
+        .take(100)
+        .map(|w| format!("{w} "))
+        .collect();
+    let mut rows = vec![json!([
+        [tall, claim("42", "number", &[id])],
+        [claim("4ก.พ.2569–2ก.พ.2569", "date", &[id2])]
+    ])];
+    rows.extend((0..5).map(|_| cited_pair(&mut sources)));
+    let c = content(json!([{"type": "table", "header": [], "rows": rows}]));
+    assert_eq!(
+        render_pdf_report(&c, &sources, &DocLimits::default()).map(|_| ()),
+        Err(DocError::Malformed("claim_unreadable"))
+    );
 }
 
 /// Only the rows with a cited cell are kept whole by the retry: a plain table after a cited one

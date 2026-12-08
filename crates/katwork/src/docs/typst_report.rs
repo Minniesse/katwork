@@ -1829,6 +1829,76 @@ mod tests {
         assert_eq!(DRAWS.with(|draws| draws.get()), 2);
     }
 
+    fn cited_row(id: CitationId) -> CitationRow {
+        let source_ref: crate::evidence::source_ref::SourceRef = serde_json::from_str(
+            include_str!("../../tests/fixtures/evidence/source_ref_pdf.json"),
+        )
+        .unwrap();
+        CitationRow {
+            id,
+            span_id: crate::ids::SpanId::new(),
+            artifact_id: crate::ids::ArtifactId::new(),
+            job_id: crate::ids::JobId::new(),
+            exact: "x".into(),
+            source_ref,
+            display: "Source document".into(),
+        }
+    }
+
+    /// `rows` x 4 cells, each a cited date range without spaces (a row Typst splits by a page
+    /// ends as `Internal` in main's layout).
+    fn cited_table(rows: usize) -> (DocContent, Vec<CitationRow>) {
+        let mut sources = Vec::new();
+        let body: Vec<serde_json::Value> = (0..rows)
+            .map(|r| {
+                let cells: Vec<serde_json::Value> = (0..4)
+                    .map(|c| {
+                        let id = CitationId::new();
+                        sources.push(cited_row(id));
+                        let text = format!("{}ม.ค.2569\u{2013}{}ก.พ.2569", 1 + (r + c) % 28, 1 + c);
+                        serde_json::json!([{"claim": {"text": text, "kind": "date", "cite": [id]}}])
+                    })
+                    .collect();
+                serde_json::Value::Array(cells)
+            })
+            .collect();
+        let content = serde_json::from_value(
+            serde_json::json!({"blocks": [{"type": "table", "header": [], "rows": body}]}),
+        )
+        .unwrap();
+        (content, sources)
+    }
+
+    #[test]
+    fn the_retry_of_a_split_cited_row_costs_one_more_render_and_no_more() {
+        let (content, sources) = cited_table(24);
+        DRAWS.with(|draws| draws.set(0));
+        render_pdf_report(&content, &sources, &DocLimits::default()).expect("the report renders");
+        // Each render of the table is at most two draws (its widths, then the old ones), and the
+        // retry is one render: never a third.
+        let draws = DRAWS.with(|draws| draws.get());
+        assert!((2..=4).contains(&draws), "{draws} draws");
+    }
+
+    #[test]
+    fn a_paragraph_the_pdf_cannot_read_back_is_drawn_once() {
+        // U+0E35 twice around a tone mark: the extracted text differs from the claim. No table is
+        // in the report, so no row can be the cause and nothing is drawn again.
+        let thai =
+            "\u{0E01}\u{0E49}\u{0E32}\u{0E01}\u{0E35}\u{0E49}\u{0E35}\u{0E01}\u{0E39}\u{0E49}";
+        let id = CitationId::new();
+        let content: DocContent = serde_json::from_value(serde_json::json!({"blocks": [
+            {"type": "paragraph", "text": [{"claim": {"text": thai, "kind": "number", "cite": [id]}}]}
+        ]}))
+        .unwrap();
+        DRAWS.with(|draws| draws.set(0));
+        assert_eq!(
+            render_pdf_report(&content, &[cited_row(id)], &DocLimits::default()).map(|_| ()),
+            Err(DocError::Malformed("claim_unreadable"))
+        );
+        assert_eq!(DRAWS.with(|draws| draws.get()), 1);
+    }
+
     #[test]
     fn a_run_that_reaches_a_rule_crosses_it_and_one_inside_the_inset_does_not() {
         assert!(crosses((100.0, 150.0), 150.0, 0.0));
