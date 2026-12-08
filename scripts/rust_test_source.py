@@ -2,6 +2,8 @@
 
 import re
 
+RAW_PREFIX = re.compile(r'(?:br|cr|r)(#*)"')
+
 
 def strip(src):
     """Blank comments, string and char literals, keeping every newline and offset."""
@@ -33,11 +35,11 @@ def strip(src):
                     j += 1
             blank(i, j)
             i = j
-        elif c in 'rbc' and re.match(r'(?:br|cr|r)#*"', src[i:i + 40]) and not (
+        elif c in 'rbc' and RAW_PREFIX.match(src, i) and not (
                 i and (src[i - 1].isalnum() or src[i - 1] == '_')):
-            raw = re.match(r'(?:br|cr|r)(#*)"', src[i:i + 40])
+            raw = RAW_PREFIX.match(src, i)
             hashes = len(raw.group(1))
-            end = src.find('"' + '#' * hashes, i + raw.end())
+            end = src.find('"' + '#' * hashes, raw.end())
             end = n if end < 0 else end + 1 + hashes
             blank(i, end)
             i = end
