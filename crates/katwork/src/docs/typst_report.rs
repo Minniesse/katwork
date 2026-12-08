@@ -396,6 +396,8 @@ thread_local! {
     static DRAWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The documents `draw` compiled on this thread, in order (a test reads what was exported).
     static DRAWN: std::cell::RefCell<Vec<PagedDocument>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The documents `draw` handed to the PDF export on this thread, in order.
+    static EXPORTED: std::cell::RefCell<Vec<PagedDocument>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// `text` with the space between a figure and a listed unit after it (`FIGURE_UNITS`: `12 kg`)
@@ -1341,6 +1343,8 @@ fn draw(
         standards: PdfStandards::new(&[PdfStandard::A_2b]).map_err(|_| DocError::Internal)?,
         ..PdfOptions::default()
     };
+    #[cfg(test)]
+    EXPORTED.with(|exported| exported.borrow_mut().push(document.clone()));
     let bytes = typst_pdf::pdf(&document, &options).map_err(|_| DocError::Internal)?;
     if bytes.len() as u64 > limits.max_input_bytes {
         return Err(DocError::TooLarge("output"));
@@ -2099,6 +2103,51 @@ mod tests {
         top_row_of(&typst::compile::<PagedDocument>(&world).output.unwrap())
     }
 
+    /// The x of the vertical rules of each row of tables on the first page of `document`, top
+    /// to bottom (rules that start at the same y are one row).
+    fn rule_rows(document: &PagedDocument) -> Vec<Vec<f64>> {
+        fn walk(frame: &Frame, ts: Transform, out: &mut Vec<(f64, f64)>) {
+            for (pos, item) in frame.items() {
+                match item {
+                    FrameItem::Group(group) => walk(
+                        &group.frame,
+                        ts.pre_concat(Transform::translate(pos.x, pos.y))
+                            .pre_concat(group.transform),
+                        out,
+                    ),
+                    FrameItem::Shape(shape, _) => {
+                        if let Geometry::Line(line) = &shape.geometry
+                            && line.x.to_pt() == 0.0
+                        {
+                            let at = pos.transform(ts);
+                            out.push((at.y.to_pt(), at.x.to_pt()));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut found = Vec::new();
+        walk(
+            &document.pages()[0].frame,
+            Transform::identity(),
+            &mut found,
+        );
+        found.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        let mut rows: Vec<(f64, Vec<f64>)> = Vec::new();
+        for (y, x) in found {
+            match rows.last_mut() {
+                Some((top, xs)) if (*top - y).abs() < 0.01 => {
+                    if !xs.iter().any(|seen| (seen - x).abs() < 0.01) {
+                        xs.push(x);
+                    }
+                }
+                _ => rows.push((y, vec![x])),
+            }
+        }
+        rows.into_iter().map(|r| r.1).collect()
+    }
+
     /// `top_row` of a compiled document.
     fn top_row_of(document: &PagedDocument) -> (Vec<(String, f64)>, Vec<f64>) {
         type Texts = Vec<(String, f64, f64)>;
@@ -2168,6 +2217,7 @@ mod tests {
     fn assert_an_untouched_table_keeps_its_first_draw(
         first: serde_json::Value,
         second: serde_json::Value,
+        crossing: &str,
         measured: bool,
     ) {
         let cells = first.as_array().unwrap().len();
@@ -2221,13 +2271,22 @@ mod tests {
         // the second one's, cell by cell, and the exported PDF holds both tables.
         DRAWS.with(|draws| draws.set(0));
         DRAWN.with(|drawn| drawn.borrow_mut().clear());
+        EXPORTED.with(|exported| exported.borrow_mut().clear());
         let rendered =
             render_pdf_report(&both, &[], &DocLimits::default()).expect("the report renders");
         assert_eq!(DRAWS.with(|draws| draws.get()), 2, "no retry was made");
         let drawn = DRAWN.with(|drawn| drawn.borrow().clone());
         assert_eq!(drawn.len(), 2);
         let (first_text, first_rules) = top_row_of(&drawn[0]);
-        let (exported, exported_rules) = top_row_of(&drawn[1]);
+        let handed = EXPORTED.with(|exported| exported.borrow().clone());
+        assert_eq!(handed.len(), 1, "one draw reached the export");
+        let (exported, exported_rules) = top_row_of(&handed[0]);
+        // The second table is still a table of its own columns in what was exported.
+        let tables = rule_rows(&handed[0]);
+        assert!(
+            tables.len() >= 2 && tables.last().unwrap().len() == 5,
+            "the second table is not a table of four columns: {tables:?}"
+        );
         assert_eq!(
             first_rules, before_rules,
             "the first draw is not the baseline"
@@ -2261,12 +2320,16 @@ mod tests {
             .map(|b| b.text.as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        let second_json = second_json.as_str();
         for fragment in &fragments {
             let in_pdf = text.matches(fragment.as_str()).count();
             let wanted = expected(fragment) + second_json.matches(fragment.as_str()).count();
             assert_eq!(in_pdf, wanted, "{fragment} in the PDF: {text}");
         }
+        assert_eq!(
+            text.matches(crossing).count(),
+            second_json.matches(crossing).count(),
+            "the crossing cell of the second table is not in the PDF: {text}"
+        );
         assert_eq!(
             text.matches(SECOND_MARK).count(),
             second_json.matches(SECOND_MARK).count(),
@@ -2286,7 +2349,12 @@ mod tests {
     fn an_untouched_narrow_table_keeps_its_first_draw_on_the_measured_width_retry() {
         let adjacent = crossing_table("5/6/2570\u{2013}30/11/2570", 36);
         for first in narrow_rows() {
-            assert_an_untouched_table_keeps_its_first_draw(first, adjacent.clone(), true);
+            assert_an_untouched_table_keeps_its_first_draw(
+                first,
+                adjacent.clone(),
+                "\u{0e01}\u{0e48}",
+                true,
+            );
         }
     }
 
@@ -2299,7 +2367,12 @@ mod tests {
             [[chain], ["WWWWWWWWW WWWWWWWWW WWWWWWWWW"], [prose], [prose]]
         ]});
         for first in narrow_rows() {
-            assert_an_untouched_table_keeps_its_first_draw(first, wide_label.clone(), false);
+            assert_an_untouched_table_keeps_its_first_draw(
+                first,
+                wide_label.clone(),
+                "300,000",
+                false,
+            );
         }
     }
 
