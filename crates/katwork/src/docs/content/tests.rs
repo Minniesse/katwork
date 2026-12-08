@@ -1300,6 +1300,43 @@ fn a_date_range_with_a_month_name_is_found_whole_with_the_offset_after_its_dash(
 }
 
 #[test]
+fn a_chain_of_month_dates_has_no_range_to_tie() {
+    // Each side of a dash of the chain holds a range itself: no dash has one date on each side.
+    for text in [
+        "1 ม.ค. 69\u{2013}2 ม.ค. 69\u{2013}3 ม.ค. 69",
+        "1ม.ค.2569\u{2013}31ธ.ค.2569\u{2013}5ม.ค.2570",
+    ] {
+        assert_eq!(month_date_ranges(text), [], "{text}");
+    }
+}
+
+#[test]
+fn a_year_range_with_an_era_and_a_url_are_no_month_date_range() {
+    // The Thai letters of the era are no month; the path of a URL is no date.
+    for text in [
+        "พ.ศ. 2567\u{2013}พ.ศ. 2569",
+        "https://example.com/1ม.ค.2569\u{2013}31ธ.ค.2569",
+        "www.example.com/1ม.ค.2569\u{2013}31ธ.ค.2569",
+    ] {
+        assert_eq!(month_date_ranges(text), [], "{text}");
+    }
+}
+
+#[test]
+fn spaces_around_the_dash_and_a_bare_first_day_are_a_month_date_range() {
+    // The offset is after the dash and the spaces that follow it: the first piece ends with the
+    // dash, the second starts at its date.
+    let text = "1 ม.ค. 2569 \u{2013} 31 ธ.ค. 2569";
+    let dash = text.chars().position(|c| c == '\u{2013}').unwrap();
+    assert_eq!(
+        month_date_ranges(text),
+        [(0, text.chars().count(), dash + 2)]
+    );
+    let text = "1\u{2013}31 ม.ค. 2569";
+    assert_eq!(month_date_ranges(text), [(0, text.chars().count(), 2)]);
+}
+
+#[test]
 fn the_parts_of_a_date_are_no_figures_of_their_own_where_letters_touch_it() {
     // Without the filter the day of the date is a figure too, `-9` stays together and the dash
     // no longer breaks from the day; with it only the date is.

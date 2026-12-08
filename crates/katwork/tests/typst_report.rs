@@ -3389,6 +3389,36 @@ fn a_row_of_thai_month_date_ranges_written_without_spaces_renders_in_narrow_cell
     thai_month_ranges_render_with_each_date_whole("", [6, 8]);
 }
 
+#[test]
+fn a_chain_of_month_dates_is_drawn_once_per_source_date() {
+    // Main draws three months; a tied draw read each side of the chain as a range and drew the
+    // whole span twice, gluing the last year to the repeated first day (`691`).
+    let prose = "alpha bravo charlie delta echo foxtrot";
+    let c = content(json!([{"type": "table", "header": [], "rows": [[
+        ["1 ม.ค. 69\u{2013}2 ม.ค. 69\u{2013}3 ม.ค. 69"], [prose], [prose]
+    ]]}]));
+    let rendered = render_pdf_report(&c, &[], &DocLimits::default()).unwrap();
+    let text = key(&lines_of(&pdf_text(&rendered.bytes)).join(" "));
+    assert_eq!(text.matches(&key("ม.ค.")).count(), 3, "{text}");
+    assert!(!text.contains("691"), "{text}");
+}
+
+#[test]
+fn a_report_the_output_limit_allows_on_its_old_layout_is_not_refused_for_its_tied_one() {
+    // Drawn old this table exports 13,369 bytes, drawn with its month ranges tied 13,370: a limit
+    // between the two admits the report as it was before.
+    let c = content(json!([{"type": "table", "header": [], "rows": [
+        [["ช่วง ๗ ก.ย. ๒๕๗๐—๙ เม.ย. ๒๕๗๐ รวม"], ["ช่วง ๙ ต.ค. ๒๕๖๙—๒๕ พ.ค. ๒๕๗๐ รวม"], ["ช่วง ๒๒ ก.พ. ๒๕๗๐—๙ ต.ค. ๒๕๗๐ รวม"]],
+        [["ช่วง ๒๒ ม.ค. ๒๕๗๐—๒๓ ก.ค. ๒๕๗๐ รวม"], ["ช่วง ๗ มี.ค. ๒๕๖๙—๑๖ พ.ย. ๒๕๖๘ รวม"], ["ช่วง ๑๔ พ.ย. ๒๕๗๐—๑๘ ก.ย. ๒๕๗๐ รวม"]]
+    ]}]));
+    let limits = DocLimits {
+        max_input_bytes: 13_369,
+        ..DocLimits::default()
+    };
+    let rendered = render_pdf_report(&c, &[], &limits).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(rendered.bytes.len() <= 13_369, "{}", rendered.bytes.len());
+}
+
 /// A table whose header is `header` (bold) and whose body row starts with `pairs` pairs of a Thai
 /// consonant and tone mark, which cross their rule on the first draw.
 fn bold_header_beside_a_crossing_cell(header: Value, pairs: usize, body: [&str; 3]) {

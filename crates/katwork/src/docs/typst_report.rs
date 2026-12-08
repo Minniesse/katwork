@@ -2108,6 +2108,77 @@ mod tests {
         }
     }
 
+    /// The text a segment of a tied cell draws, with the no-break spaces as spaces and the places
+    /// a line may break (zero-width spaces, word joiners) removed.
+    fn read_as_written(segments: Vec<Segment>) -> String {
+        segments
+            .into_iter()
+            .flat_map(|segment| match segment {
+                Segment::Plain(text) => vec![text],
+                Segment::Range(first, second) => vec![first, second],
+            })
+            .collect::<String>()
+            .chars()
+            .filter(|c| !matches!(c, '\u{200B}' | '\u{2060}'))
+            .map(|c| if c == '\u{A0}' { ' ' } else { c })
+            .collect()
+    }
+
+    #[test]
+    fn every_tied_cell_reads_as_its_source_text() {
+        // No character of a cell is drawn twice or left out, whatever the shape of its dates: a
+        // chain of dates, a range with spaces around its dash, a bare first day, a year range with
+        // an era, a URL, two ranges in a cell, and words around a range.
+        for text in [
+            "1 ม.ค. 69\u{2013}2 ม.ค. 69\u{2013}3 ม.ค. 69",
+            "1ม.ค.2569\u{2013}31ธ.ค.2569\u{2013}5ม.ค.2570",
+            "1 ม.ค. 2569 \u{2013} 31 ธ.ค. 2569",
+            "1\u{2013}31 ม.ค. 2569",
+            "1 ม.ค.\u{2013}31 ธ.ค. 2569",
+            "พ.ศ. 2567\u{2013}พ.ศ. 2569",
+            "https://example.com/1ม.ค.2569\u{2013}31ธ.ค.2569",
+            "ช่วง 1 ม.ค. 2569\u{2013}31 ธ.ค. 2569 และ 1 ก.พ. 2569\u{2014}28 ก.พ. 2569 รวม",
+            "1 ม.ค. 2569\u{2013}31 ธ.ค. 2569\u{2013}",
+        ] {
+            let source = read_as_written(cell_segments(text, Draw::Old));
+            assert_eq!(
+                read_as_written(cell_segments(text, Draw::Tied)),
+                source,
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_report_with_a_tied_table_renders_on_either_retry_another_table_needs() {
+        // Six ranges without spaces render alone with each date whole; a second table that needs a
+        // retry names its own group only, and the first keeps its tied rows.
+        let range = "1ม.ค.2569\u{2013}31ธ.ค.2569";
+        let prose = "alpha bravo charlie delta echo foxtrot";
+        let chain = "100,000\u{2192}\u{2013}200,000\u{2192}\u{2013}300,000\u{2192}\u{2013}400,000\u{2192}\u{2013}500,000";
+        let measured = crossing_table("1/2/2569\u{2013}31/12/2569", 36);
+        let piece = json!({"type": "table", "header": [], "rows": [
+            [[chain], ["WWWWWWWWW WWWWWWWWW WWWWWWWWW"], [prose], [prose]]
+        ]});
+        for cells in [6, 7, 8] {
+            let first = serde_json::Value::Array((0..cells).map(|_| json!([range])).collect());
+            render_pdf_report(
+                &table_of(json!([first.clone()])),
+                &[],
+                &DocLimits::default(),
+            )
+            .unwrap_or_else(|e| panic!("{cells} alone: {e:?}"));
+            for second in [measured.clone(), piece.clone()] {
+                render_pdf_report(
+                    &two_tables(first.clone(), second),
+                    &[],
+                    &DocLimits::default(),
+                )
+                .unwrap_or_else(|e| panic!("{cells} cells beside another table: {e:?}"));
+            }
+        }
+    }
+
     #[test]
     fn only_the_first_draw_of_a_table_that_cannot_fit_a_line_ties_the_dates_of_a_month_range() {
         // The dates of the range are tied by no-break spaces on the first draw alone.
