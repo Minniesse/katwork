@@ -1145,7 +1145,7 @@ fn pieces(run: &str) -> Vec<String> {
     let chars: Vec<char> = run.chars().collect();
     let mut at = 0usize;
     let mut out = Vec::new();
-    for b in figure_breaks(run) {
+    for b in figure_breaks(run, true) {
         out.push(chars[at..b as usize].iter().collect());
         at = b as usize;
     }
@@ -1200,15 +1200,63 @@ fn a_slash_or_a_semicolon_between_figures_breaks_after_it_and_a_unit_stays_with_
 }
 
 #[test]
-fn a_date_or_a_date_range_is_one_figure_and_never_broken() {
+fn a_date_is_one_figure_and_never_broken() {
     // The scanner reads each as one date. Parts of a date are no figures of their own.
-    for run in [
-        "1/1/2024",
-        "1/1/2024\u{2013}31/12/2024",
-        "2024-01-01\u{2013}2024-12-31",
-    ] {
+    for run in ["1/1/2024", "2024-01-01", "1/2/2569", "31/12/2569"] {
         assert_eq!(pieces(run), [run], "{run}");
     }
+}
+
+#[test]
+fn a_date_range_breaks_after_its_dash_and_each_date_stays_whole() {
+    // A range was one unbreakable figure, so a narrow cell could not hold it and the report was
+    // refused. The dash ends the first piece, as a line breaks after a dash; the slash rule for
+    // units (`mg/kg`) does not glue the dates, and a hyphen inside a date is no break.
+    for (run, expected) in [
+        (
+            "1/1/2024\u{2013}31/12/2024",
+            vec!["1/1/2024\u{2013}", "31/12/2024"],
+        ),
+        (
+            "1/2/2569\u{2013}31/12/2569",
+            vec!["1/2/2569\u{2013}", "31/12/2569"],
+        ),
+        (
+            "2024-01-01\u{2013}2024-12-31",
+            vec!["2024-01-01\u{2013}", "2024-12-31"],
+        ),
+        (
+            "1Jan2024\u{2013}31Dec2024",
+            vec!["1Jan2024\u{2013}", "31Dec2024"],
+        ),
+    ] {
+        assert_eq!(pieces(run), expected, "{run}");
+    }
+}
+
+#[test]
+fn a_dash_breaks_only_between_two_whole_dates_and_only_in_a_short_span() {
+    // A dash with a number or a part of a date on one side is no range: the pieces are what the
+    // scanner's own spans give. The em dash breaks like the en dash.
+    for (run, expected) in [
+        ("5\u{2013}1/1/2024", vec!["5\u{2013}1/1/2024"]),
+        ("1\u{2013}31/12/2024", vec!["1\u{2013}31/12/2024"]),
+        ("1/1\u{2013}31/12/2024", vec!["1/", "1\u{2013}31/12/2024"]),
+        (
+            "January\u{2013}December2024",
+            vec!["January\u{2013}December2024"],
+        ),
+        (
+            "1/1/2024\u{2014}31/12/2024",
+            vec!["1/1/2024\u{2014}", "31/12/2024"],
+        ),
+    ] {
+        assert_eq!(pieces(run), expected, "{run}");
+    }
+    // A span longer than `RANGE_SPAN_MAX` characters is never split.
+    let long = ["1/1/2024"; 9].join("\u{2013}");
+    assert!(long.chars().count() > 64);
+    assert_eq!(pieces(&long), [long.as_str()]);
 }
 
 #[test]
@@ -1246,10 +1294,7 @@ fn a_figure_inside_a_span_with_many_letters_stays_whole_and_only_the_letters_bre
         assert!(found.iter().any(|p| p == whole), "{run}: {found:?}");
     }
     // A date is one figure, letters and all.
-    assert_eq!(
-        pieces("1Jan2024\u{2013}31Dec2024"),
-        ["1Jan2024\u{2013}31Dec2024"]
-    );
+    assert_eq!(pieces("1Jan2024"), ["1Jan2024"]);
 }
 
 #[test]
@@ -1631,6 +1676,13 @@ fn an_inline_that_starts_with_sara_am_is_refused_as_stray() {
         stray_start_in_sheets(&sheets),
         Err("stray_thai_mark U+0E33 cell:S!B1".to_owned())
     );
+}
+
+#[test]
+fn a_year_span_whose_second_part_is_no_date_is_not_split() {
+    // The scanner reads `FY2024\u{2013}26` as one date, and `26` alone holds none: the span stays
+    // one piece, as before the date-range break.
+    assert_eq!(pieces("FY2024\u{2013}26"), ["FY2024\u{2013}26"]);
 }
 
 #[test]

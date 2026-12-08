@@ -3296,6 +3296,229 @@ fn a_table_of_amounts_with_currency_codes_renders_in_narrow_cells() {
 }
 
 #[test]
+fn a_row_of_date_ranges_renders_in_narrow_cells_with_each_date_whole() {
+    // Main refuses these in 6 and 8 columns: the range had no break point a narrow cell could
+    // use. It may now wrap at the dash, and each date stays on one line.
+    let dates = ["1/2/2569", "31/12/2569"];
+    let range = format!("{}\u{2013}{}", dates[0], dates[1]);
+    for width in [4, 6, 8, 10] {
+        let cells: Vec<Value> = (0..width).map(|_| json!([range])).collect();
+        let c = content(json!([{"type": "table", "header": [], "rows": [cells]}]));
+        let rendered = render_pdf_report(&c, &[], &DocLimits::default())
+            .unwrap_or_else(|e| panic!("{width} columns: {e:?}"));
+        let lines = lines_of(&pdf_text(&rendered.bytes));
+        for date in dates {
+            let whole: usize = lines
+                .iter()
+                .flat_map(|l| l.split('\n'))
+                .map(|l| key(l).matches(&key(date)).count())
+                .sum();
+            assert_eq!(whole, width, "{width}: {date}: {lines:?}");
+        }
+    }
+}
+
+#[test]
+fn a_row_of_thai_digit_date_ranges_renders_in_narrow_cells_with_each_date_whole() {
+    // The Thai digits ended the run the break rule reads, so the range never reached it.
+    let dates = [
+        "\u{0E51}/\u{0E52}/\u{0E52}\u{0E55}\u{0E56}\u{0E59}",
+        "\u{0E53}\u{0E51}/\u{0E51}\u{0E52}/\u{0E52}\u{0E55}\u{0E56}\u{0E59}",
+    ];
+    let range = format!("{}\u{2013}{}", dates[0], dates[1]);
+    for width in [6, 8] {
+        let cells: Vec<Value> = (0..width).map(|_| json!([range])).collect();
+        let c = content(json!([{"type": "table", "header": [], "rows": [cells]}]));
+        let rendered = render_pdf_report(&c, &[], &DocLimits::default())
+            .unwrap_or_else(|e| panic!("{width} columns: {e:?}"));
+        let lines = lines_of(&pdf_text(&rendered.bytes));
+        for date in dates {
+            let whole: usize = lines
+                .iter()
+                .flat_map(|l| l.split('\n'))
+                .map(|l| key(l).matches(&key(date)).count())
+                .sum();
+            assert_eq!(whole, width, "{width}: {date}: {lines:?}");
+        }
+    }
+}
+
+/// A table whose header is `header` (bold) and whose body row starts with `pairs` pairs of a Thai
+/// consonant and tone mark, which cross their rule on the first draw.
+fn bold_header_beside_a_crossing_cell(header: Value, pairs: usize, body: [&str; 3]) {
+    let a = "\u{0e01}\u{0e48}".repeat(pairs);
+    let c = content(json!([{
+        "type": "table",
+        "header": header,
+        "rows": [[[a], [body[0]], [body[1]], [body[2]]]],
+    }]));
+    let rendered = render_pdf_report(&c, &[], &DocLimits::default())
+        .unwrap_or_else(|e| panic!("{header}: {e:?}"));
+    let lines = lines_of(&pdf_text(&rendered.bytes));
+    for date in ["1/2/2569", "31/12/2569"] {
+        assert!(
+            lines
+                .iter()
+                .flat_map(|l| l.split('\n'))
+                .any(|l| key(l).contains(&key(date))),
+            "{date}: {lines:?}"
+        );
+    }
+}
+
+#[test]
+fn a_date_range_in_a_bold_header_beside_a_crossing_cell_renders() {
+    // Main renders this: the range is one piece. Measured in the regular weight the pieces of the
+    // bold header were narrower than drawn, and the retry crossed again.
+    bold_header_beside_a_crossing_cell(
+        json!([
+            [""],
+            [""],
+            [""],
+            [
+                "WWWWWW alpha bravo charlie delta echo foxtrot golf hotel india 1/2/2569\u{2013}31/12/2569"
+            ]
+        ]),
+        39,
+        ["alpha bravo charlie", "", ""],
+    );
+}
+
+#[test]
+fn a_date_range_in_a_bold_header_with_a_wide_header_word_beside_it_renders() {
+    bold_header_beside_a_crossing_cell(
+        json!([
+            [""],
+            [""],
+            ["1/2/2569\u{2013}31/12/2569"],
+            ["WWWWWWWWWW alpha bravo charlie delta echo foxtrot golf hotel india"]
+        ]),
+        36,
+        ["alpha bravo charlie", "", ""],
+    );
+}
+
+/// Header figures in Thai digits, one for each shape the retry of a table must keep drawing:
+/// percentages and amounts chained with a dash, amounts with commas, a baht sign or a unit.
+const THAI_FIGURE_HEADERS: [&str; 7] = [
+    "\u{0E51}\u{0E52}.\u{0E55}%\u{2013}\u{0E51}\u{0E55}.\u{0E50}%\u{2013}\u{0E51}\u{0E57}.\u{0E55}%",
+    "\u{0E51}\u{0E52}.\u{0E55}%\u{2013}\u{0E51}\u{0E55}.\u{0E50}%",
+    "\u{0E51}\u{0E50}\u{0E50},\u{0E50}\u{0E50}\u{0E50}\u{2013}\u{0E52}\u{0E50}\u{0E50},\u{0E50}\u{0E50}\u{0E50}\u{2013}\u{0E53}\u{0E50}\u{0E50},\u{0E50}\u{0E50}\u{0E50}",
+    "\u{0E3F}\u{0E51},\u{0E52}\u{0E50}\u{0E50}\u{2013}\u{0E3F}\u{0E51},\u{0E55}\u{0E50}\u{0E50}\u{2013}\u{0E3F}\u{0E51},\u{0E58}\u{0E50}\u{0E50}",
+    "\u{0E51},\u{0E52}\u{0E53}\u{0E54},\u{0E55}\u{0E56}\u{0E57}.\u{0E58}\u{0E59}",
+    "\u{0E51},\u{0E52}\u{0E50}\u{0E50}\u{0E1A}\u{0E32}\u{0E17}\u{2013}\u{0E51},\u{0E55}\u{0E50}\u{0E50}\u{0E1A}\u{0E32}\u{0E17}",
+    "\u{0E51}/\u{0E52}/\u{0E52}\u{0E55}\u{0E56}\u{0E59}\u{2013}\u{0E53}\u{0E51}/\u{0E51}\u{0E52}/\u{0E52}\u{0E55}\u{0E56}\u{0E59}",
+];
+
+/// A four-column table whose header holds `figure` (column `at`) beside a wide header word, over
+/// a row whose first cell crosses its rule on the first draw.
+fn thai_figure_header_beside_a_crossing_cell(
+    figure: &str,
+    at: usize,
+    pairs: usize,
+) -> Result<(), String> {
+    let wide = "WWWWWWWWWW alpha bravo charlie delta echo foxtrot golf hotel india";
+    let mut header = [json!([""]), json!([""]), json!([""]), json!([wide])];
+    header[at] = json!([figure]);
+    let c = content(json!([{
+        "type": "table",
+        "header": header,
+        "rows": [[["\u{0e01}\u{0e48}".repeat(pairs)], ["alpha bravo charlie"], [""], [""]]],
+    }]));
+    let rendered =
+        render_pdf_report(&c, &[], &DocLimits::default()).map_err(|e| format!("{e:?}"))?;
+    assert!(all_pages_ok(&rendered.bytes), "{figure}");
+    Ok(())
+}
+
+#[test]
+fn a_bold_header_of_date_ranges_over_a_row_of_ranges_renders_in_six_columns() {
+    // Main refuses this: the ranges have no break a narrow cell could use. The first draw breaks
+    // them and is drawn as it is; the old widths a retry would use (and the bold header would
+    // cross) are never tried for a table that did not cross.
+    let range = "1/2/2569\u{2013}31/12/2569";
+    let c = content(json!([{
+        "type": "table",
+        "header": [[range], [range], [range], [range], [range], [range]],
+        "rows": [[["short"], ["1/1/2024\u{2013}31/12/2024"], ["1/1/2024\u{2013}31/12/2024"],
+            ["1/1/2024\u{2013}31/12/2024"], ["1/1/2024\u{2013}31/12/2024"], ["1/1/2024\u{2013}31/12/2024"]]],
+    }]));
+    let rendered = render_pdf_report(&c, &[], &DocLimits::default()).unwrap();
+    assert!(all_pages_ok(&rendered.bytes));
+}
+
+#[test]
+fn a_thai_percentage_chain_in_a_header_beside_a_crossing_cell_renders() {
+    // Main renders this: its retry gives the crossing column the width it measured. Joining the
+    // Thai digits into a figure made the retry's piece widths differ, and it crossed again.
+    thai_figure_header_beside_a_crossing_cell(THAI_FIGURE_HEADERS[0], 2, 36).unwrap();
+}
+
+#[test]
+fn a_thai_figure_in_a_header_beside_a_crossing_cell_renders_wherever_main_does() {
+    // (pairs in the crossing cell, header figure, header column): every one of these renders on
+    // main, which is what this pins; main refuses the rest of the grid.
+    const MAIN_RENDERS: [(usize, usize, usize); 47] = [
+        (30, 0, 2),
+        (30, 0, 1),
+        (30, 1, 2),
+        (30, 1, 1),
+        (30, 2, 2),
+        (30, 2, 1),
+        (30, 3, 2),
+        (30, 3, 1),
+        (30, 4, 2),
+        (30, 4, 1),
+        (30, 5, 2),
+        (30, 5, 1),
+        (30, 6, 2),
+        (30, 6, 1),
+        (36, 0, 2),
+        (36, 0, 1),
+        (36, 1, 2),
+        (36, 1, 1),
+        (36, 2, 1),
+        (36, 3, 2),
+        (36, 3, 1),
+        (36, 4, 2),
+        (36, 4, 1),
+        (36, 5, 2),
+        (36, 5, 1),
+        (36, 6, 2),
+        (36, 6, 1),
+        (40, 0, 2),
+        (40, 0, 1),
+        (40, 1, 2),
+        (40, 1, 1),
+        (40, 2, 1),
+        (40, 3, 1),
+        (40, 4, 2),
+        (40, 4, 1),
+        (40, 5, 2),
+        (40, 5, 1),
+        (40, 6, 1),
+        (44, 0, 1),
+        (44, 1, 2),
+        (44, 1, 1),
+        (44, 3, 1),
+        (44, 4, 2),
+        (44, 4, 1),
+        (44, 5, 2),
+        (44, 5, 1),
+        (44, 6, 1),
+    ];
+    let mut refused = Vec::new();
+    for (pairs, figure, at) in MAIN_RENDERS {
+        if let Err(e) =
+            thai_figure_header_beside_a_crossing_cell(THAI_FIGURE_HEADERS[figure], at, pairs)
+        {
+            refused.push(format!("{pairs} {figure} {at}: {e}"));
+        }
+    }
+    assert_eq!(refused, Vec::<String>::new());
+}
+
+#[test]
 fn a_footnote_name_of_a_leading_vowel_and_consonant_repeated_renders() {
     let id = CitationId::new();
     let thai_claim = claim("ค่าน้ำ 12.5 บาท", "number", &[id]);

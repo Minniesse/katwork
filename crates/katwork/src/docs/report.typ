@@ -73,10 +73,22 @@
       let need = data.need.at(str(b.group), default: none)
       let columns = if need == none { pick(room and not data.fixed.contains(b.group)) }
         else { pick(false).enumerate().map(((j, c)) => if need.at(j, default: 0) > 0 { need.at(j) * 1pt } else { c }) }
+      // Every draw is as it was before the date-range break (`rows`, `figures`), but the first
+      // draw of a table without room: its rows may break a date range after its dash and take a
+      // Thai digit as part of its figure (`rows_new`), with the narrower widths of its pieces.
+      // The decisions above (`fits`, `room`) are always made from the old rows.
+      let fresh = need == none and not data.fixed.contains(b.group) and not room and not fits
+      let rows = if fresh { b.rows_new } else { b.rows }
+      let columns = if fresh {
+        range(n).map(j => {
+          let w = calc.max(0pt, ..b.figures_new.map(r => figure_width(r.at(j))))
+          if w == 0pt { auto } else { w + 4pt }
+        })
+      } else { columns }
       // The marker tells the renderer which table the text after it belongs to, and whether the
-      // old widths would lay it out differently.
-      { [#metadata((group: b.group, differs: columns != pick(false))) <kw-table>]; table(columns: columns, inset: 2pt,
-        ..b.rows.enumerate().map(((i, r)) => r.map(c => cell(i, c))).flatten()) }
+      // old widths would lay it out differently: not the fresh draw, whose retry is the old one.
+      { [#metadata((group: b.group, differs: not fresh and columns != pick(false))) <kw-table>]; table(columns: columns, inset: 2pt,
+        ..rows.enumerate().map(((i, r)) => r.map(c => cell(i, c))).flatten()) }
     }))
   }
 }

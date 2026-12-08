@@ -1265,7 +1265,7 @@ fn figure_atoms(found: &[(u32, u32, ClaimKind)], chars: &[char]) -> Vec<(usize, 
 /// `<`, `\u{2264}`, `\u{2248}`, a currency symbol) and after a currency symbol that is the
 /// previous figure's unit. A stretch of letters outside a figure breaks at every character, like
 /// any word. Empty when the scan is too long.
-pub(crate) fn figure_breaks(run: &str) -> Vec<u32> {
+pub(crate) fn figure_breaks(run: &str, ranges: bool) -> Vec<u32> {
     // The parts of a date are inside the date's own span, not figures of their own.
     let Ok(found) = spans(run, |role, _| role != NumberRole::DatePart) else {
         return Vec::new();
@@ -1330,8 +1330,47 @@ pub(crate) fn figure_breaks(run: &str) -> Vec<u32> {
             }
         }
     }
+    if ranges {
+        breaks.extend(range_breaks(&found, &chars));
+    }
+    breaks.sort_unstable();
     breaks.dedup();
     breaks
+}
+
+/// The longest date span `range_breaks` looks into (shortcut: a longer one is never split, which
+/// bounds the rescans; raise it when a real date range is longer).
+const RANGE_SPAN_MAX: usize = 64;
+
+/// The break after the en or em dash of each date range in `found` (`1/2/2569\u{2013}31/12/2569`),
+/// where each side of the dash is one whole date. The scanner reads a range as a single date span,
+/// so nothing else splits it, and a cell too narrow for the whole range was refused. A span whose
+/// second part holds no date (`FY2024\u{2013}26`) stays whole. The dash ends the first piece (a line
+/// breaks after a dash); the slash and hyphen of a date are no break.
+fn range_breaks(found: &[(u32, u32, ClaimKind)], chars: &[char]) -> Vec<u32> {
+    let ctx = scan_ctx();
+    let one_date = |part: &[char]| {
+        let text: String = part.iter().collect();
+        find_dates(&text, &ctx).is_ok_and(
+            |dates| matches!(dates.as_slice(), [d] if d.start == 0 && d.end as usize == part.len()),
+        )
+    };
+    let mut out = Vec::new();
+    for &(start, stop, _) in found.iter().filter(|f| f.2 == ClaimKind::Date) {
+        let (start, stop) = (start as usize, stop as usize);
+        if stop - start > RANGE_SPAN_MAX {
+            continue;
+        }
+        for at in start + 1..stop.saturating_sub(1) {
+            if matches!(chars[at], '\u{2013}' | '\u{2014}')
+                && one_date(&chars[start..at])
+                && one_date(&chars[at + 1..stop])
+            {
+                out.push(at as u32 + 1);
+            }
+        }
+    }
+    out
 }
 
 fn is_currency(c: char) -> bool {

@@ -190,7 +190,7 @@ fn ends_run(c: char) -> bool {
 /// unbreakable run wider than its line runs off the page, where the reader hides it. The
 /// zero-width space is invisible to `match_key`, so a claim still reads back whole.
 fn soften(text: &str, fit: usize) -> String {
-    soften_runs(text, fit, false)
+    soften_runs(text, fit, false, false)
 }
 
 /// `text` with a zero-width space before a Thai syllable (a consonant or a leading vowel) or a
@@ -348,8 +348,11 @@ fn join_figure_units(text: &str) -> String {
 
 /// `soften`, but with `keep_figures` a figure is never given a break, however long: a table
 /// cell must not split a number into two. A figure wider than the page then runs off it, and
-/// the overflow check after the export refuses the report.
-fn soften_runs(text: &str, fit: usize, keep_figures: bool) -> String {
+/// the overflow check after the export refuses the report. `new` (with `keep_figures`) is the
+/// text of the first draw of a table without room: a date range may break after its dash and a
+/// Thai digit belongs to its figure (#275). Every other draw uses `new` false, the text as it was
+/// before, so that a table which drew then draws still.
+fn soften_runs(text: &str, fit: usize, keep_figures: bool, new: bool) -> String {
     use unicode_segmentation::UnicodeSegmentation;
     let mut out = String::with_capacity(text.len());
     let mut run: Vec<&str> = Vec::new();
@@ -371,7 +374,7 @@ fn soften_runs(text: &str, fit: usize, keep_figures: bool) -> String {
             // with a digit in it breaks at every character. Typst may also break after a dash, so a word joiner
             // (U+2060, which `match_key` drops) ties a leading sign to its digits: `–2,000` is
             // never left as `–` at the end of one line and `2,000` on the next.
-            let breaks = super::content::figure_breaks(&run.concat());
+            let breaks = super::content::figure_breaks(&run.concat(), new);
             let mut at = 0u32;
             let mut next = breaks.iter().peekable();
             // Only a piece after a break needs it: the first has nothing before it to be pulled onto.
@@ -399,7 +402,13 @@ fn soften_runs(text: &str, fit: usize, keep_figures: bool) -> String {
         run.clear();
     };
     for cluster in text.graphemes(true) {
-        if cluster.chars().next().is_some_and(ends_run) {
+        // In a cell a Thai digit belongs to its figure (`๑/๒/๒๕๖๙–๓๑/๑๒/๒๕๖๙`), not to Thai text.
+        let digit = keep_figures
+            && new
+            && cluster
+                .chars()
+                .all(|c| ('\u{0E50}'..='\u{0E59}').contains(&c));
+        if !digit && cluster.chars().next().is_some_and(ends_run) {
             flush(&mut run, &mut out);
             out.push_str(cluster);
         } else {
@@ -474,13 +483,13 @@ const CELL_INSET_PT: f64 = 2.0;
 /// Average glyph width of a wide-ish Latin character, in ems.
 const GLYPH_EMS: f64 = 1.0;
 
-fn inlines_value(inlines: &[Inline], fit: usize, keep_figures: bool) -> Value {
+fn inlines_value(inlines: &[Inline], fit: usize, keep_figures: bool, new: bool) -> Value {
     inlines
         .iter()
         .map(|inline| match inline {
-            Inline::Text(text) => json!(soften_runs(text, fit, keep_figures)),
+            Inline::Text(text) => json!(soften_runs(text, fit, keep_figures, new)),
             Inline::Claim(c) => {
-                json!({"claim": {"text": soften_runs(&c.claim.text, fit, keep_figures), "cite": c.claim.cite}})
+                json!({"claim": {"text": soften_runs(&c.claim.text, fit, keep_figures, new), "cite": c.claim.cite}})
             }
         })
         .collect()
@@ -505,8 +514,10 @@ fn tokens(softened: &str) -> impl Iterator<Item = Vec<String>> + '_ {
 /// The figures of a table cell as the template draws them (after `soften_runs`): each token that
 /// holds a numeral as its pieces, the places it may break at removed, with whether it is cited
 /// (a cited one is followed by a footnote mark). The template gives a column the width of its
-/// widest piece, or of its widest whole token where the table has room for that.
-fn cell_figures(inlines: &[Inline], fit: usize) -> Value {
+/// widest piece, or of its widest whole token where the table has room for that. `new` is
+/// `soften_runs`'s: the pieces of the first draw of a table without room, else those of every
+/// other draw.
+fn cell_figures(inlines: &[Inline], fit: usize, new: bool) -> Value {
     inlines
         .iter()
         .flat_map(|inline| {
@@ -514,7 +525,7 @@ fn cell_figures(inlines: &[Inline], fit: usize) -> Value {
                 Inline::Text(text) => (text, false),
                 Inline::Claim(c) => (&c.claim.text, !c.claim.cite.is_empty()),
             };
-            tokens(&soften_runs(text, fit, true))
+            tokens(&soften_runs(text, fit, true, new))
                 // A word with a digit in it, cut at every character, reserves no width: it breaks.
                 .filter(|pieces| {
                     pieces.iter().any(|p| p.chars().any(char::is_numeric))
@@ -543,17 +554,17 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
     for (index, block) in content.blocks.iter().enumerate() {
         match block {
             ContentBlock::Heading { level, text } => {
-                blocks.push(json!({"type": "heading", "level": level, "text": inlines_value(text, HEADING_FIT, false)}));
+                blocks.push(json!({"type": "heading", "level": level, "text": inlines_value(text, HEADING_FIT, false, false)}));
             }
             ContentBlock::Paragraph { text } => {
                 blocks.push(
-                    json!({"type": "paragraph", "text": inlines_value(text, BODY_FIT, false)}),
+                    json!({"type": "paragraph", "text": inlines_value(text, BODY_FIT, false, false)}),
                 );
             }
             ContentBlock::List { ordered, items } => {
                 let items: Vec<Value> = items
                     .iter()
-                    .map(|i| inlines_value(i, BODY_FIT, false))
+                    .map(|i| inlines_value(i, BODY_FIT, false, false))
                     .collect();
                 blocks.push(json!({"type": "list", "ordered": ordered, "items": items}));
             }
@@ -591,24 +602,34 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
                     let last = (first + per_group).min(width);
                     let mut shown = Vec::with_capacity(grid.len());
                     let mut figures = Vec::with_capacity(grid.len());
+                    let mut shown_new = Vec::with_capacity(grid.len());
+                    let mut figures_new = Vec::with_capacity(grid.len());
                     for (r, row) in grid.iter().enumerate() {
                         let mut cells = Vec::with_capacity(last - first);
                         let mut cell_figs = Vec::with_capacity(last - first);
+                        let mut cells_new = Vec::with_capacity(last - first);
+                        let mut cell_new = Vec::with_capacity(last - first);
                         for c in first..last {
                             match row.get(c).zip(starts[r].get(c)) {
                                 Some((cell, &at)) => {
-                                    cells.push(inlines_value(cell, fit, true));
-                                    cell_figs.push(cell_figures(cell, fit));
+                                    cells.push(inlines_value(cell, fit, true, false));
+                                    cell_figs.push(cell_figures(cell, fit, false));
+                                    cells_new.push(inlines_value(cell, fit, true, true));
+                                    cell_new.push(cell_figures(cell, fit, true));
                                     order.extend(at..at + claims_in(cell));
                                 }
                                 None => {
                                     cells.push(json!([]));
                                     cell_figs.push(json!([]));
+                                    cells_new.push(json!([]));
+                                    cell_new.push(json!([]));
                                 }
                             }
                         }
                         shown.push(Value::Array(cells));
                         figures.push(Value::Array(cell_figs));
+                        shown_new.push(Value::Array(cells_new));
+                        figures_new.push(Value::Array(cell_new));
                     }
                     blocks.push(json!({
                         "type": "table",
@@ -618,6 +639,8 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
                         "head": !header.is_empty(),
                         "rows": shown,
                         "figures": figures,
+                        "rows_new": shown_new,
+                        "figures_new": figures_new,
                     }));
                 }
                 continue;
@@ -688,7 +711,7 @@ fn check_cell_figures(content: &DocContent) -> Result<(), DocError> {
             if figure_runs(&text)
                 .iter()
                 .any(|run| run.chars().count() > MAX_CELL_FIGURE_CHARS)
-                || tokens(&soften_runs(&text, 1, true))
+                || tokens(&soften_runs(&text, 1, true, false))
                     .flatten()
                     .any(|piece| piece.chars().count() > MAX_CELL_FIGURE_CHARS)
             {
@@ -1464,7 +1487,7 @@ mod tests {
         // The renderer's retry would hide a missing reservation, so check the template's input:
         // the figure, which the cell's column is made as wide as; the Thai unit word may break.
         for figure in ["1,000บาท", "๑,๒๓๔บาท", "12,345,678บาท"] {
-            let found = cell_figures(&[Inline::Text(figure.to_owned())], 40);
+            let found = cell_figures(&[Inline::Text(figure.to_owned())], 40, false);
             let pieces: Vec<String> = found
                 .as_array()
                 .unwrap()
@@ -1745,6 +1768,109 @@ mod tests {
         let world = ReportWorld::new(report_data(c, &[]).unwrap());
         let document = typst::compile::<PagedDocument>(&world).output.unwrap();
         scan(&document)
+    }
+
+    /// The text items `c` is drawn with for the given retry state (`fixed`, `need`).
+    fn drawn_text(
+        c: &DocContent,
+        fixed: &[usize],
+        need: &BTreeMap<usize, Vec<f64>>,
+    ) -> Vec<String> {
+        fn items(frame: &Frame, out: &mut Vec<String>) {
+            for (_, item) in frame.items() {
+                match item {
+                    FrameItem::Group(group) => items(&group.frame, out),
+                    FrameItem::Text(text) => out.push(text.text.to_string()),
+                    _ => {}
+                }
+            }
+        }
+        let world = ReportWorld::new(data(c, &[], fixed, need).unwrap().0);
+        let document = typst::compile::<PagedDocument>(&world).output.unwrap();
+        let mut out = Vec::new();
+        for page in document.pages() {
+            items(&page.frame, &mut out);
+        }
+        out
+    }
+
+    /// Whether a draw lets a date range break after its dash (a zero-width space there).
+    fn hints_a_range(drawn: &[String]) -> bool {
+        drawn.iter().any(|t| t.contains("\u{2013}\u{200B}"))
+    }
+
+    const RANGE: &str = "1/2/2569\u{2013}31/12/2569";
+
+    /// The x of each vertical rule of the first page of `c` for the given retry state, left to right.
+    fn rule_xs(c: &DocContent, fixed: &[usize], need: &BTreeMap<usize, Vec<f64>>) -> Vec<f64> {
+        fn walk(frame: &Frame, ts: Transform, out: &mut Vec<f64>) {
+            for (pos, item) in frame.items() {
+                match item {
+                    FrameItem::Group(group) => walk(
+                        &group.frame,
+                        ts.pre_concat(Transform::translate(pos.x, pos.y))
+                            .pre_concat(group.transform),
+                        out,
+                    ),
+                    FrameItem::Shape(shape, _) => {
+                        if let Geometry::Line(line) = &shape.geometry
+                            && line.x.to_pt() == 0.0
+                        {
+                            out.push(pos.transform(ts).x.to_pt());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let world = ReportWorld::new(data(c, &[], fixed, need).unwrap().0);
+        let document = typst::compile::<PagedDocument>(&world).output.unwrap();
+        let mut out = Vec::new();
+        walk(&document.pages()[0].frame, Transform::identity(), &mut out);
+        out.sort_by(f64::total_cmp);
+        out.dedup_by(|a, b| (*a - *b).abs() < 0.01);
+        out
+    }
+
+    #[test]
+    fn a_retry_with_the_old_widths_gives_a_thai_figure_column_the_width_of_its_old_pieces() {
+        // A chain of Thai percentages: with its digits joined into one figure its pieces are
+        // narrower (about 45 pt) than the old ones (about 122 pt). The retry is main's: the old
+        // pieces, whatever the first draw broke.
+        let wide = "WWWWWWWWWW alpha bravo charlie delta echo foxtrot golf hotel india";
+        let c: DocContent = serde_json::from_value(json!({"blocks": [{
+            "type": "table",
+            "header": [[""], [""], ["\u{0E51}\u{0E52}.\u{0E55}%\u{2013}\u{0E51}\u{0E55}.\u{0E50}%\u{2013}\u{0E51}\u{0E57}.\u{0E55}%"], [wide]],
+            "rows": [[["\u{0e01}\u{0e48}".repeat(36)], ["alpha bravo charlie"], [""], [""]]],
+        }]}))
+        .unwrap();
+        let xs = rule_xs(&c, &[0], &BTreeMap::new());
+        assert_eq!(xs.len(), 5, "{xs:?}");
+        assert!(xs[3] - xs[2] > 100.0, "{xs:?}");
+    }
+
+    #[test]
+    fn only_the_first_draw_of_a_table_without_room_lets_a_date_range_break() {
+        // Eight narrow columns of ranges: no room, so the first draw breaks the range after its
+        // dash. A retry (the old widths or the measured ones) draws the range as before.
+        let narrow = table_of(json!([[
+            [RANGE],
+            [RANGE],
+            [RANGE],
+            [RANGE],
+            [RANGE],
+            [RANGE],
+            [RANGE],
+            [RANGE]
+        ]]));
+        assert!(hints_a_range(&drawn_text(&narrow, &[], &BTreeMap::new())));
+        assert!(!hints_a_range(&drawn_text(&narrow, &[0], &BTreeMap::new())));
+        let need = BTreeMap::from([(0, vec![50.0; 8])]);
+        assert!(!hints_a_range(&drawn_text(&narrow, &[], &need)));
+        assert!(!hints_a_range(&drawn_text(&narrow, &[0], &need)));
+        // A table with room for every range whole (long prose wraps beside it) never hints one.
+        let roomy = table_of(json!([[[PROSE9.repeat(6)], [RANGE]]]));
+        assert!(!hints_a_range(&drawn_text(&roomy, &[], &BTreeMap::new())));
     }
 
     #[test]
