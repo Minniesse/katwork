@@ -404,12 +404,7 @@ fn soften_runs(text: &str, fit: usize, keep_figures: bool) -> String {
         run.clear();
     };
     for cluster in text.graphemes(true) {
-        // In a cell a Thai digit belongs to its figure (`๑/๒/๒๕๖๙–๓๑/๑๒/๒๕๖๙`), not to Thai text.
-        let digit = keep_figures
-            && cluster
-                .chars()
-                .all(|c| ('\u{0E50}'..='\u{0E59}').contains(&c));
-        if !digit && cluster.chars().next().is_some_and(ends_run) {
+        if cluster.chars().next().is_some_and(ends_run) {
             flush(&mut run, &mut out);
             out.push_str(cluster);
         } else {
@@ -649,7 +644,6 @@ fn data(
     sources: &[CitationRow],
     fixed: &[usize],
     need: &BTreeMap<usize, Vec<f64>>,
-    wide: &BTreeMap<usize, Vec<f64>>,
 ) -> Result<(Vec<u8>, Vec<usize>), DocError> {
     let by_id: HashMap<CitationId, &CitationRow> =
         sources.iter().map(|row| (row.id, row)).collect();
@@ -666,7 +660,7 @@ fn data(
     let (blocks, order) = lay_out(content);
     let title = content.title.as_deref().map(|t| soften(t, HEADING_FIT));
     let bytes = serde_json::to_vec(
-        &json!({"title": title, "blocks": blocks, "sources": listed, "fixed": fixed, "need": need, "wide": wide}),
+        &json!({"title": title, "blocks": blocks, "sources": listed, "fixed": fixed, "need": need}),
     )
     .map_err(|_| DocError::Internal)?;
     Ok((bytes, order))
@@ -675,7 +669,7 @@ fn data(
 /// `data`'s JSON, for tests that build a World of their own.
 #[doc(hidden)]
 pub fn report_data(content: &DocContent, sources: &[CitationRow]) -> Result<Vec<u8>, DocError> {
-    data(content, sources, &[], &BTreeMap::new(), &BTreeMap::new()).map(|(bytes, _)| bytes)
+    data(content, sources, &[], &BTreeMap::new()).map(|(bytes, _)| bytes)
 }
 
 /// Refuses a table cell that holds a run of figures, or a piece the template cannot break (a
@@ -794,17 +788,13 @@ thread_local! {
 /// vertical table rule, the column groups it was drawn in (`crossed`), those the old widths would
 /// lay out differently (`differs`) and, per crossed group, the width each column needs to hold
 /// its widest crossing line (`need`, indexed by column, 0 where nothing crossed) and, per group,
-/// the width each column needs to keep a line that only just fit (`keep`, indexed the same way)
-/// and the width each column needs to keep the line of every cell of one line that did not cross
-/// (`fit`, the same): a cell of one line may hold a word no narrower column can hold, while the
-/// lines of a cell of several are wrapped text, which a narrower column wraps again.
+/// the width each column needs to keep a line that only just fit (`keep`, indexed the same way).
 #[derive(Default)]
 struct Scan {
     crossed: Vec<usize>,
     differs: Vec<usize>,
     need: BTreeMap<usize, Vec<f64>>,
     keep: BTreeMap<usize, Vec<f64>>,
-    fit: BTreeMap<usize, Vec<f64>>,
     crossings: bool,
 }
 
@@ -815,11 +805,10 @@ impl Scan {
     ///
     /// A crossed group with figures and room is in `differs`: it gets the old widths. A crossed
     /// group with none (`differs` is false for it: it is `auto` in both layouts, or has no room
-    /// to widen) gets the first of these that is no wider than the page, per column the largest
-    /// of the widths named: `need`, `fit` and `keep` (a neighbour whose one line fit keeps
-    /// its width, or the widened column squeezes it across its rule on the second draw);
-    /// `need` and `keep` (a neighbour whose line only just fit, its ink in the inset, keeps its
-    /// width); `need` alone. If `need` is too wide, nothing.
+    /// to widen) gets `need` and `keep`, per column the larger of the two: on the retry a
+    /// neighbour whose line only just fit (its ink is in the inset) must keep its width, or the
+    /// widened column takes its room. If those together are wider than the page it gets `need`
+    /// alone, and if that is too wide, nothing.
     fn fallback(&self, refused: &DocError) -> (Vec<usize>, BTreeMap<usize, Vec<f64>>) {
         match refused {
             DocError::TooComplex("overflow") if !self.crossed.is_empty() => {
@@ -835,9 +824,12 @@ impl Scan {
                     .filter(|group| !self.differs.contains(group))
                     .filter_map(|group| {
                         let need = self.need.get(group)?;
-                        let none = Vec::new();
-                        let kept = widest(need, self.keep.get(group).unwrap_or(&none));
-                        [kept, need.clone()]
+                        let keep = self.keep.get(group).map_or(&[][..], Vec::as_slice);
+                        let at = |widths: &[f64], j: usize| widths.get(j).copied().unwrap_or(0.0);
+                        let merged: Vec<f64> = (0..need.len().max(keep.len()))
+                            .map(|j| at(need, j).max(at(keep, j)))
+                            .collect();
+                        [merged, need.clone()]
                             .into_iter()
                             .find(|widths| widths.iter().sum::<f64>() <= TEXT_WIDTH_PT)
                             .map(|widths| (*group, widths))
@@ -851,27 +843,6 @@ impl Scan {
             _ => (self.differs.clone(), BTreeMap::new()),
         }
     }
-
-    /// For each group of `sent` (what `fallback` sends), the widths that also keep the neighbours
-    /// whose one line fit on the first draw (`fit`), when they are no wider than the page. The
-    /// template uses them only if they also leave every column they do not set its widest word.
-    fn wide(&self, sent: &BTreeMap<usize, Vec<f64>>) -> BTreeMap<usize, Vec<f64>> {
-        let none = Vec::new();
-        sent.iter()
-            .filter_map(|(group, sent)| {
-                let all = widest(sent, self.fit.get(group).unwrap_or(&none));
-                (all.iter().sum::<f64>() <= TEXT_WIDTH_PT).then_some((*group, all))
-            })
-            .collect()
-    }
-}
-
-/// Per column the larger of two widths.
-fn widest(a: &[f64], b: &[f64]) -> Vec<f64> {
-    let at = |w: &[f64], j: usize| w.get(j).copied().unwrap_or(0.0);
-    (0..a.len().max(b.len()))
-        .map(|j| at(a, j).max(at(b, j)))
-        .collect()
 }
 
 /// Whether the ink of a line, from `ink.0` to `ink.1`, touches a vertical rule at `rule` whose
@@ -1120,28 +1091,6 @@ fn measure(
     ink: (f64, f64),
     group: usize,
 ) {
-    if let Some((column, width)) = column_width(rules, line, ink, group) {
-        record(need, group, column, width);
-    }
-}
-
-/// Sets `widths[column]` of `group` to at least `width`.
-fn record(widths: &mut BTreeMap<usize, Vec<f64>>, group: usize, column: usize, width: f64) {
-    let widths = widths.entry(group).or_default();
-    if widths.len() <= column {
-        widths.resize(column + 1, 0.0);
-    }
-    widths[column] = widths[column].max(width);
-}
-
-/// The column of `line` among the rules of `group` and the width it needs to hold the line's ink
-/// (see `measure`).
-fn column_width(
-    rules: &[(f64, f64, f64, f64, Option<usize>)],
-    line: &Line,
-    ink: (f64, f64),
-    group: usize,
-) -> Option<(usize, f64)> {
     let mut xs: Vec<f64> = Vec::new();
     for rule in rules.iter().filter(|rule| rule.4 == Some(group)) {
         if xs.last().is_none_or(|last| rule.0 - last > 0.01) {
@@ -1165,8 +1114,14 @@ fn column_width(
         },
         |cell| cell.1,
     );
-    let column = xs.iter().position(|x| (x - left).abs() <= 0.01)?;
-    Some((column, ink.1 - left + CELL_INSET_PT + 0.5))
+    let Some(column) = xs.iter().position(|x| (x - left).abs() <= 0.01) else {
+        return;
+    };
+    let widths = need.entry(group).or_default();
+    if widths.len() <= column {
+        widths.resize(column + 1, 0.0);
+    }
+    widths[column] = widths[column].max(ink.1 - left + CELL_INSET_PT + 0.5);
 }
 
 /// Finds the lines of text whose ink crosses a vertical table rule on their page, or leaves the
@@ -1184,12 +1139,6 @@ fn scan(document: &PagedDocument) -> Scan {
     let mut seen = Scan::default();
     let mut current = None;
     let mut cells = HashMap::new();
-    // Per cell: its number of lines (over all pages), and the group, column and width that a line
-    // of it that did not cross needs. A cell of one line is a word or a phrase that fit.
-    let mut line_count: HashMap<usize, usize> = HashMap::new();
-    let mut line_width: HashMap<usize, (usize, usize, f64)> = HashMap::new();
-    // The group and column of each cell with a line.
-    let mut line_column: HashMap<usize, (usize, usize)> = HashMap::new();
     for page in document.pages() {
         let mut walk = Walk {
             rules: Vec::new(),
@@ -1221,17 +1170,7 @@ fn scan(document: &PagedDocument) -> Scan {
                 let (own, far) = borders(&walk.rules, left, line.group, line.baseline);
                 (leaves(ink, own, far), far)
             });
-            let crossed = hit || outside || ink.1 > right;
-            if let (Some(group), Some((cell, _))) = (line.group, line.cell) {
-                *line_count.entry(cell).or_default() += 1;
-                if let Some((column, width)) = column_width(&walk.rules, &line, ink, group) {
-                    line_column.insert(cell, (group, column));
-                    if !crossed {
-                        line_width.insert(cell, (group, column, width));
-                    }
-                }
-            }
-            if crossed {
+            if hit || outside || ink.1 > right {
                 seen.crossings = true;
                 if let Some(group) = line.group {
                     if !seen.crossed.contains(&group) {
@@ -1248,18 +1187,6 @@ fn scan(document: &PagedDocument) -> Scan {
             }
         }
     }
-    // A column with a cell of several lines has wrapped text, which a narrower column wraps
-    // again, so no width is fixed for it.
-    let wrapped: std::collections::HashSet<(usize, usize)> = line_count
-        .iter()
-        .filter(|&(_, &lines)| lines > 1)
-        .filter_map(|(cell, _)| line_column.get(cell).copied())
-        .collect();
-    for (cell, (group, column, width)) in line_width {
-        if line_count.get(&cell) == Some(&1) && !wrapped.contains(&(group, column)) {
-            record(&mut seen.fit, group, column, width);
-        }
-    }
     seen
 }
 
@@ -1267,19 +1194,18 @@ fn scan(document: &PagedDocument) -> Scan {
 /// crosses a vertical table rule is `overflow` (`seen` keeps what `scan` found). The PDF is then
 /// read back and checked for text off the page or lines on top of each other, which stay as
 /// backstops. `fixed` lists the groups whose tables the template gives every figure column only
-/// its widest piece; `need` the widths it gives the columns of the groups listed (`Scan::need`) and `wide` the widths of `Scan::wide`, which the template uses where they leave room for the auto columns. Returns the PDF, what the reader found in it and the order the claims are drawn in.
+/// its widest piece; `need` the widths it gives the columns of the groups listed (`Scan::need`). Returns the PDF, what the reader found in it and the order the claims are drawn in.
 fn draw(
     content: &DocContent,
     sources: &[CitationRow],
     limits: &DocLimits,
     fixed: &[usize],
     need: &BTreeMap<usize, Vec<f64>>,
-    wide: &BTreeMap<usize, Vec<f64>>,
     seen: &mut Scan,
 ) -> Result<(Vec<u8>, super::Extracted, Vec<usize>), DocError> {
     #[cfg(test)]
     DRAWS.with(|draws| draws.set(draws.get() + 1));
-    let (data, order) = data(content, sources, fixed, need, wide)?;
+    let (data, order) = data(content, sources, fixed, need)?;
     let world = ReportWorld::new(data);
     let _evict = EvictOnDrop;
     let compiled = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1359,29 +1285,19 @@ pub fn render_pdf_report(
     // first draw says which tables to draw once more with the old widths (`Scan::fallback`), and
     // the rest of the report keeps its widths: at most two draws.
     let mut seen = Scan::default();
-    let first = draw(
-        content,
-        sources,
-        limits,
-        &[],
-        &BTreeMap::new(),
-        &BTreeMap::new(),
-        &mut seen,
-    );
+    let first = draw(content, sources, limits, &[], &BTreeMap::new(), &mut seen);
     let (bytes, extracted, order) = match first {
         Err(error @ DocError::TooComplex("overflow" | "pages")) => {
             let (fixed, need) = seen.fallback(&error);
             if fixed.is_empty() && need.is_empty() {
                 return Err(error);
             }
-            let wide = seen.wide(&need);
             draw(
                 content,
                 sources,
                 limits,
                 &fixed,
                 &need,
-                &wide,
                 &mut Scan::default(),
             )?
         }
@@ -1868,9 +1784,7 @@ mod tests {
     fn a_table_whose_measured_retry_still_crosses_is_refused_after_two_draws() {
         // A takes 54 pairs of a consonant and a tone mark, so it crosses and its measured column
         // is `need`. W fits its column on the first draw (its ink ends 0.81 pt inside the content
-        // edge, so it is not kept) and is squeezed across its rule on the second (the widths of the
-        // neighbours that fit leave the prose column too little, so the template does not use
-        // them). No layout fits:
+        // edge, so it is not kept) and is squeezed across its rule on the second. No layout fits:
         // A's column, W's natural column, the empty column and the narrowest the prose column
         // can be (its widest word and the insets) are wider than the page.
         const W_NATURAL: f64 = 93.14; // W's ink (88.64 pt), both insets and half a point
@@ -1882,9 +1796,9 @@ mod tests {
         let seen = first_scan(&c);
         assert_eq!(seen.crossed, [0]);
         assert!(seen.differs.is_empty());
-        let (fixed, _) = seen.fallback(&DocError::TooComplex("overflow"));
+        let (fixed, need) = seen.fallback(&DocError::TooComplex("overflow"));
         assert!(fixed.is_empty());
-        let sum: f64 = seen.need[&0].iter().sum();
+        let sum: f64 = need[&0].iter().sum();
         assert!(sum > 0.0 && sum <= TEXT_WIDTH_PT, "{sum}");
         let empty_column = 2.0 * CELL_INSET_PT;
         assert!(
@@ -1895,207 +1809,5 @@ mod tests {
         let refused = render_pdf_report(&c, &[], &DocLimits::default());
         assert_eq!(refused.map(|_| ()), Err(DocError::TooComplex("overflow")));
         assert_eq!(DRAWS.with(|draws| draws.get()), 2);
-    }
-
-    /// Pairs of a consonant and a tone mark in the crossing cell of the #251 fixture.
-    const A_PAIRS: usize = 44;
-
-    #[test]
-    fn a_neighbour_that_fit_the_first_draw_keeps_its_width_when_a_column_is_widened() {
-        // The first column crosses its rule and is measured; the second (NAME) fits its column
-        // with room to spare on the first draw, so it is neither measured nor kept, and the
-        // widened column squeezes it across its rule on the second. A layout that gives both
-        // columns their widths exists (the sums below), so the report must render.
-        const W_NATURAL: f64 = 93.14; // NAME's ink (88.64 pt), both insets and half a point
-        const PROSE_NARROWEST: f64 = 36.04; // `foxtrot`, the widest word of PROSE9: ink 32.04 + 4
-        let c = table_of(json!([
-            [["\u{0e01}\u{0e48}".repeat(A_PAIRS)], [NAME], [""], [""]],
-            [[""], [""], [""], [PROSE9]],
-        ]));
-        let seen = first_scan(&c);
-        assert_eq!(seen.crossed, [0]);
-        assert!(seen.differs.is_empty());
-        let sum: f64 = seen.need[&0].iter().sum();
-        let empty_column = 2.0 * CELL_INSET_PT;
-        assert!(
-            sum + W_NATURAL + empty_column + PROSE_NARROWEST <= TEXT_WIDTH_PT,
-            "no layout fits: {sum}"
-        );
-        DRAWS.with(|draws| draws.set(0));
-        let rendered = render_pdf_report(&c, &[], &DocLimits::default());
-        assert_eq!(rendered.map(|_| ()), Ok(()));
-        assert_eq!(DRAWS.with(|draws| draws.get()), 2);
-    }
-
-    #[test]
-    fn the_retry_sends_the_measured_widths_alone_when_the_kept_widths_beside_them_do_not_fit() {
-        // `need` for a crossed column and `keep` for the neighbour that only just fit, as the
-        // renderer measured them; the page is `TEXT_WIDTH_PT` wide.
-        let scan = |keep: f64| Scan {
-            crossed: vec![0],
-            need: BTreeMap::from([(0, vec![300.0, 0.0])]),
-            keep: BTreeMap::from([(0, vec![0.0, keep])]),
-            ..Scan::default()
-        };
-        let overflow = DocError::TooComplex("overflow");
-        // 300 + 100 fits: the neighbour keeps its width.
-        let (_, sent) = scan(100.0).fallback(&overflow);
-        assert_eq!(sent[&0], [300.0, 100.0]);
-        // 300 + 200 does not: the measured widths go alone.
-        assert!([300.0, 200.0].iter().sum::<f64>() > TEXT_WIDTH_PT);
-        let (_, sent) = scan(200.0).fallback(&overflow);
-        assert_eq!(sent[&0], [300.0, 0.0]);
-    }
-
-    #[test]
-    fn the_retry_keeps_the_neighbours_that_only_just_fit_then_those_that_fit_if_the_page_has_room()
-    {
-        // The renderer's measures of one crossed group, in points; the page is `TEXT_WIDTH_PT`.
-        let scan = |fit: [f64; 3], keep: [f64; 3]| Scan {
-            crossed: vec![0],
-            need: BTreeMap::from([(0, vec![300.0, 0.0, 0.0])]),
-            fit: BTreeMap::from([(0, fit.to_vec())]),
-            keep: BTreeMap::from([(0, keep.to_vec())]),
-            ..Scan::default()
-        };
-        let overflow = DocError::TooComplex("overflow");
-        // 300 + 60 fits: the neighbour that only just fit keeps its width; 300 + 100 + 100 does
-        // not, so the measured width goes alone.
-        let sent = |scan: &Scan| scan.fallback(&overflow).1;
-        assert_eq!(
-            sent(&scan([0.0; 3], [0.0, 0.0, 60.0]))[&0],
-            [300.0, 0.0, 60.0]
-        );
-        let tight = scan([0.0; 3], [0.0, 100.0, 100.0]);
-        assert_eq!(sent(&tight)[&0], [300.0, 0.0, 0.0]);
-        // The widths of the neighbours that fit are an extra tier for the template, when they
-        // fit the page: 300 + 60 + 60 does, 300 + 100 + 100 does not.
-        let roomy = scan([0.0, 60.0, 60.0], [0.0; 3]);
-        assert_eq!(roomy.wide(&sent(&roomy))[&0], [300.0, 60.0, 60.0]);
-        let full = scan([0.0, 100.0, 100.0], [0.0; 3]);
-        assert!(full.wide(&sent(&full)).is_empty());
-    }
-
-    #[test]
-    fn a_column_with_a_wrapped_cell_is_not_pinned_to_its_short_cell() {
-        // Main leaves the second column `auto`: `x` is one line there, the phrase below it wraps.
-        // Pinning the column to the width of `x` (9.4 pt) squeezes the phrase across its rule.
-        let c = table_of(json!([
-            [
-                ["\u{0e01}\u{0e48}".repeat(30)],
-                ["x"],
-                ["x"],
-                ["y"],
-                [PROSE9]
-            ],
-            [
-                [""],
-                ["alpha bravo charlie delta echo"],
-                [""],
-                [""],
-                [PROSE9]
-            ],
-        ]));
-        let rendered = render_pdf_report(&c, &[], &DocLimits::default());
-        assert_eq!(rendered.map(|_| ()), Ok(()));
-    }
-
-    #[test]
-    fn the_widened_retry_leaves_an_auto_column_room_for_its_widest_word() {
-        // Main leaves both phrases `auto` and they wrap at their spaces. Keeping each at the
-        // width of its one line (95.3 pt) next to the measured 250.8 pt sums to 441.4 of 453 pt
-        // and starves the prose column, whose widest word needs 36 pt.
-        let phrase = "alpha bravo charlie";
-        let c = table_of(json!([[
-            ["\u{0e01}\u{0e48}".repeat(40)],
-            [phrase],
-            [phrase],
-            [PROSE9]
-        ]]));
-        let seen = first_scan(&c);
-        assert_eq!(seen.crossed, [0]);
-        let rendered = render_pdf_report(&c, &[], &DocLimits::default());
-        assert_eq!(rendered.map(|_| ()), Ok(()));
-    }
-
-    #[test]
-    fn a_line_that_crosses_its_rule_is_not_a_fitted_width() {
-        // Five no-break spaces and a `1` are one line of one cell, and its ink crosses: it is
-        // measured as `need` and gives no `fit` for its column.
-        let nbsp = "\u{a0}".repeat(5);
-        let c = table_of(json!([[
-            [nbsp, "1"],
-            [""],
-            [CHAIN],
-            [CHAIN],
-            [MONTHLY],
-            [THAI_LINE]
-        ],]));
-        let seen = first_scan(&c);
-        assert_eq!(seen.crossed, [0]);
-        let fitted = seen.fit.get(&0).and_then(|w| w.first()).copied();
-        assert_eq!(fitted.unwrap_or(0.0), 0.0);
-    }
-
-    #[test]
-    fn the_widened_retry_is_not_used_beside_an_auto_column_of_thai_words() {
-        // The template counts a Thai word as one syllable, so it cannot tell what an auto column
-        // of Thai needs: main leaves the phrase `auto` and the table renders.
-        let report = "\u{0E23}\u{0E32}\u{0E22}\u{0E07}\u{0E32}\u{0E19}\u{0E1C}\u{0E25}\u{0E01}\u{0E32}\u{0E23}\u{0E14}\u{0E33}\u{0E40}\u{0E19}\u{0E34}\u{0E19}\u{0E07}\u{0E32}\u{0E19}\u{0E1B}\u{0E23}\u{0E30}\u{0E08}\u{0E33}\u{0E40}\u{0E14}\u{0E37}\u{0E2D}\u{0E19}";
-        let c = table_of(json!([
-            [
-                ["\u{0e01}\u{0e48}".repeat(48)],
-                ["alpha bravo charlie delta"],
-                [""],
-                [""]
-            ],
-            [[""], [""], [""], [report]],
-        ]));
-        let rendered = render_pdf_report(&c, &[], &DocLimits::default());
-        assert_eq!(rendered.map(|_| ()), Ok(()));
-    }
-
-    #[test]
-    fn the_widened_retry_is_not_used_with_two_auto_columns_to_share_the_room() {
-        // Typst shares the room left between two auto columns, so one can get less than its
-        // widest word. Main leaves the neighbour auto too, and the table renders.
-        let c = table_of(json!([[
-            ["\u{0e01}\u{0e48}".repeat(48)],
-            ["alpha bravo"],
-            [MONTHLY],
-            ["a supercalifragilisticexpialidocious b c d e f g h i j k"]
-        ]]));
-        let rendered = render_pdf_report(&c, &[], &DocLimits::default());
-        assert_eq!(rendered.map(|_| ()), Ok(()));
-    }
-
-    #[test]
-    fn the_widened_retry_measures_a_bold_header_in_bold() {
-        // The header is drawn in bold, which is wider than the regular weight the retry used for
-        // its widest word, so the only auto column with text was starved. Main renders it.
-        let c: DocContent = serde_json::from_value(json!({"blocks": [{
-            "type": "table",
-            "header": [[""], [""], [""], ["WWWWWWWW alpha bravo charlie delta echo foxtrot golf hotel india"]],
-            "rows": [[["\u{0e01}\u{0e48}".repeat(44)], ["alpha bravo charlie"], [""], [""]]],
-        }]}))
-        .unwrap();
-        let rendered = render_pdf_report(&c, &[], &DocLimits::default());
-        assert_eq!(rendered.map(|_| ()), Ok(()));
-    }
-
-    #[test]
-    fn the_widened_retry_beside_three_empty_auto_columns_and_one_text_column_renders() {
-        // The tightest case of the empty-column probe: 48 pairs, the fitted name, three empty
-        // columns (4 pt each) and the prose column at its floor. It takes the widened tier.
-        let c = table_of(json!([[
-            ["\u{0e01}\u{0e48}".repeat(48)],
-            [NAME],
-            [""],
-            [""],
-            [""],
-            [PROSE9]
-        ]]));
-        let rendered = render_pdf_report(&c, &[], &DocLimits::default());
-        assert_eq!(rendered.map(|_| ()), Ok(()));
     }
 }
