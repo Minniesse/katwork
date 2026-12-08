@@ -1323,6 +1323,51 @@ fn a_year_range_with_an_era_and_a_url_are_no_month_date_range() {
 }
 
 #[test]
+fn a_range_touching_a_path_a_host_or_a_word_is_no_month_date_range() {
+    // The characters directly outside the span decide: a path, a host, a file name, an
+    // assignment and a word all touch it, and a break inside them is not the table's to make.
+    for text in [
+        "example.com/1ม.ค.2569\u{2013}31ธ.ค.2569",
+        "example.com/1 ม.ค. 2569\u{2013}31 ธ.ค. 2569",
+        "docs/1ม.ค.2569\u{2013}31ธ.ค.2569.pdf",
+        "/srv/data/1ม.ค.2569\u{2013}31ธ.ค.2569.pdf",
+        "/reports/1ม.ค.2569\u{2013}31ธ.ค.2569",
+        "C:\\reports\\1ม.ค.2569\u{2013}31ธ.ค.2569",
+        "file_1ม.ค.2569\u{2013}31ธ.ค.2569",
+        "name=1ม.ค.2569\u{2013}31ธ.ค.2569",
+        "ช่วง1ม.ค.2569\u{2013}31ธ.ค.2569",
+        "1ม.ค.2569\u{2013}31ธ.ค.2569ครับ",
+    ] {
+        assert_eq!(month_date_ranges(text), [], "{text}");
+    }
+    // Spaces, brackets, quotes and the punctuation of a sentence are no part of an address.
+    for text in [
+        "(1 ม.ค. 2569\u{2013}31 ธ.ค. 2569)",
+        "[1ม.ค.2569\u{2013}31ธ.ค.2569]",
+        "\u{201C}1 ม.ค. 2569\u{2013}31 ธ.ค. 2569\u{201D}",
+        "1ม.ค.2569\u{2013}31ธ.ค.2569, 1ม.ค.2570\u{2013}31ธ.ค.2570;",
+    ] {
+        assert!(!month_date_ranges(text).is_empty(), "{text}");
+    }
+}
+
+#[test]
+fn a_chain_with_another_separator_has_no_month_date_range() {
+    // The scanner reads `a~b` and `a ถึง b` as one date hit, so an endpoint that is one hit may
+    // be a range itself.
+    for text in [
+        "1ม.ค.69~2ม.ค.69\u{2013}3ม.ค.69",
+        "1ม.ค.69\u{2013}2ม.ค.69~3ม.ค.69",
+        "1 ม.ค. 69 ถึง 2 ม.ค. 69\u{2013}3 ม.ค. 69",
+        "1 ม.ค. 69\u{2013}2 ม.ค. 69 ถึง 3 ม.ค. 69",
+        "1ม.ค.69-2ม.ค.69\u{2013}3ม.ค.69",
+        "1ม.ค.69\u{2013}2ม.ค.69-3ม.ค.69",
+    ] {
+        assert_eq!(month_date_ranges(text), [], "{text}");
+    }
+}
+
+#[test]
 fn spaces_around_the_dash_and_a_bare_first_day_are_a_month_date_range() {
     // The offset is after the dash and the spaces that follow it: the first piece ends with the
     // dash, the second starts at its date.

@@ -2227,6 +2227,43 @@ mod tests {
     }
 
     #[test]
+    fn the_tied_cells_of_a_report_are_counted_over_all_its_tables() {
+        // Six tables of 100 rows of 8 ranges each are tied alone; together they are more than the
+        // report may tie, so the later ones are drawn as before.
+        let range = "1ม.ค.2569\u{2013}31ธ.ค.2569";
+        let row: Vec<serde_json::Value> = (0..8).map(|_| json!([range])).collect();
+        let table = json!({"type": "table", "header": [], "rows": vec![row; 100]});
+        let c: DocContent = serde_json::from_value(json!({"blocks": vec![table; 6]})).unwrap();
+        let data: serde_json::Value =
+            serde_json::from_slice(&report_data(&c, &[]).unwrap()).unwrap();
+        let tied: usize = data["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|b| !b["rows_tied"].is_null())
+            .map(|b| b["rows_tied"].as_array().unwrap().len() * 8)
+            .sum();
+        assert!(
+            tied > 0 && tied <= TIE_REPORT_CELLS_MAX,
+            "{tied} cells tied"
+        );
+    }
+
+    #[test]
+    fn a_tied_draw_that_fails_inside_is_drawn_again_without_the_tie() {
+        // The tied template may fail to compile or panic where the old one does not: any refusal
+        // of the tied render but the deadline is redone as before.
+        // Main renders this row, with its dates split at their spaces.
+        let range = "1 ม.ค. 2569\u{2013}31 ธ.ค. 2569";
+        let row: Vec<serde_json::Value> = (0..6).map(|_| json!([range])).collect();
+        let c = table_of(json!([row]));
+        FAIL_TIED_DRAW.with(|fail| fail.set(true));
+        let rendered = render_pdf_report(&c, &[], &DocLimits::default());
+        FAIL_TIED_DRAW.with(|fail| fail.set(false));
+        rendered.expect("the report renders without its tied dates");
+    }
+
+    #[test]
     fn only_the_first_draw_of_a_table_that_cannot_fit_a_line_ties_the_dates_of_a_month_range() {
         // The dates of the range are tied by no-break spaces on the first draw alone.
         let tied = |drawn: &[String]| drawn.iter().any(|t| t.contains('\u{A0}'));

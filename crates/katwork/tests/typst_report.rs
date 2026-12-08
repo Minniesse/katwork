@@ -3419,6 +3419,73 @@ fn a_report_the_output_limit_allows_on_its_old_layout_is_not_refused_for_its_tie
     assert!(rendered.bytes.len() <= 13_369, "{}", rendered.bytes.len());
 }
 
+#[test]
+fn a_date_range_after_a_host_and_a_slash_is_laid_out_as_the_host_was_before() {
+    // Main draws `example.com/1 ม.ค. 2569–31 ธ.ค. 2569` as `example`, `.com/1`, ...; the host is no
+    // date of a table, and its break is cut in more places when the range is tied.
+    let text = "example.com/1 ม.ค. 2569\u{2013}31 ธ.ค. 2569";
+    for width in [6, 8] {
+        let cells: Vec<Value> = (0..width).map(|_| json!([text])).collect();
+        let c = content(json!([{"type": "table", "header": [], "rows": [cells]}]));
+        let rendered = render_pdf_report(&c, &[], &DocLimits::default()).unwrap();
+        let lines = lines_of(&pdf_text(&rendered.bytes));
+        let whole: usize = lines
+            .iter()
+            .flat_map(|l| l.split('\n'))
+            .filter(|l| key(l).contains(&key("example")))
+            .count();
+        assert_eq!(whole, width, "{width}: {lines:?}");
+    }
+}
+
+#[test]
+fn a_word_column_beside_tied_dates_keeps_its_thai_words_whole() {
+    // The columns of the words are `auto` beside the fixed width of the dates: Typst may shrink them
+    // to a syllable (`ราย` over `ได้`) where main keeps the words whole.
+    let date = "27พ.ค.2570 \u{2013} 10พ.ค.2569";
+    let row = [
+        date,
+        "ดำเนินการ รายได้",
+        date,
+        "โครงการ ผู้รับเหมา",
+        date,
+        "ค่าใช้จ่าย ระยะเวลา",
+    ];
+    let cells: Vec<Vec<Value>> = (0..3)
+        .map(|_| row.iter().map(|text| json!([text])).collect())
+        .collect();
+    let c = content(json!([{"type": "table", "header": [], "rows": cells}]));
+    let rendered = render_pdf_report(&c, &[], &DocLimits::default()).unwrap();
+    let lines = lines_of(&pdf_text(&rendered.bytes));
+    for word in ["รายได้", "ผู้รับเหมา", "ระยะเวลา"]
+    {
+        let whole: usize = lines
+            .iter()
+            .flat_map(|l| l.split('\n'))
+            .filter(|l| key(l).contains(&key(word)))
+            .count();
+        assert_eq!(whole, 3, "{word}: {lines:?}");
+    }
+}
+
+#[test]
+fn a_quoted_month_date_range_is_tied_with_its_quotes() {
+    // The quotes touch the range, so they are part of its two pieces: a piece measured without them
+    // is too narrow for its line, and the report is laid out worse than main draws it (`“1` over
+    // `ม.ค.`).
+    let text = "\u{201C}1 ม.ค. 2569\u{2013}31 ธ.ค. 2569\u{201D}";
+    let cells: Vec<Value> = (0..6).map(|_| json!([text])).collect();
+    let c = content(json!([{"type": "table", "header": [], "rows": [cells]}]));
+    let rendered = render_pdf_report(&c, &[], &DocLimits::default()).unwrap();
+    let lines = lines_of(&pdf_text(&rendered.bytes));
+    let together: usize = lines
+        .iter()
+        .flat_map(|l| l.split('\n'))
+        .filter(|l| key(l).contains(&key("\u{201C}1 ม.ค.")))
+        .count();
+    assert_eq!(together, 6, "{lines:?}");
+}
+
 /// A table whose header is `header` (bold) and whose body row starts with `pairs` pairs of a Thai
 /// consonant and tone mark, which cross their rule on the first draw.
 fn bold_header_beside_a_crossing_cell(header: Value, pairs: usize, body: [&str; 3]) {
