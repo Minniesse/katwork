@@ -404,7 +404,12 @@ fn soften_runs(text: &str, fit: usize, keep_figures: bool) -> String {
         run.clear();
     };
     for cluster in text.graphemes(true) {
-        if cluster.chars().next().is_some_and(ends_run) {
+        // In a cell a Thai digit belongs to its figure (`๑/๒/๒๕๖๙–๓๑/๑๒/๒๕๖๙`), not to Thai text.
+        let digit = keep_figures
+            && cluster
+                .chars()
+                .all(|c| ('\u{0E50}'..='\u{0E59}').contains(&c));
+        if !digit && cluster.chars().next().is_some_and(ends_run) {
             flush(&mut run, &mut out);
             out.push_str(cluster);
         } else {
