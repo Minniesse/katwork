@@ -1784,7 +1784,7 @@ mod tests {
 
     #[test]
     fn a_report_with_many_tables_and_one_that_overflows_is_drawn_twice() {
-        let chain = "100,000\u{2192}\u{2013}200,000\u{2192}\u{2013}300,000\u{2192}\u{2013}400,000\u{2192}\u{2013}500,000";
+        let chain = CHAIN;
         let prose = "alpha bravo charlie delta echo foxtrot";
         let mut blocks: Vec<serde_json::Value> = (0..120)
             .map(|_| serde_json::json!({"type": "table", "header": [], "rows": [[["2019\u{2013}2023"], ["alpha bravo"]]]}))
@@ -2062,35 +2062,6 @@ mod tests {
         assert!(!hints_a_range(&drawn_text(&roomy, &[], &BTreeMap::new())));
     }
 
-    /// Each text item of the first page of `c` for the given retry state, with its x in points.
-    fn drawn_with_x(
-        c: &DocContent,
-        fixed: &[usize],
-        need: &BTreeMap<usize, Vec<f64>>,
-    ) -> Vec<(String, f64)> {
-        fn walk(frame: &Frame, ts: Transform, out: &mut Vec<(String, f64)>) {
-            for (pos, item) in frame.items() {
-                match item {
-                    FrameItem::Group(group) => walk(
-                        &group.frame,
-                        ts.pre_concat(Transform::translate(pos.x, pos.y))
-                            .pre_concat(group.transform),
-                        out,
-                    ),
-                    FrameItem::Text(text) => {
-                        out.push((text.text.to_string(), pos.transform(ts).x.to_pt()));
-                    }
-                    _ => {}
-                }
-            }
-        }
-        let world = ReportWorld::new(data(c, &[], fixed, need).unwrap().0);
-        let document = typst::compile::<PagedDocument>(&world).output.unwrap();
-        let mut out = Vec::new();
-        walk(&document.pages()[0].frame, Transform::identity(), &mut out);
-        out
-    }
-
     /// A report of two tables: `first`, a narrow row, and `second`, which needs a retry.
     fn two_tables(first: serde_json::Value, second: serde_json::Value) -> DocContent {
         serde_json::from_value(json!({"blocks": [
@@ -2111,20 +2082,116 @@ mod tests {
         })
     }
 
-    /// The first table is drawn on the retry as on the first draw (its rows, its break and its
-    /// widths), whichever retry the second table needs: that is what `fresh` in the template says
-    /// of a table whose own group is not in the retry.
+    /// What the first table of `c` (a one-row table at the top of the first page) shows for the
+    /// given retry state: its text items with their x, and the x of each of its vertical rules.
+    /// The table is the rules at the page's top (its row's rules all start at one y and run the
+    /// row's height) and the text between them.
+    fn top_row(
+        c: &DocContent,
+        fixed: &[usize],
+        need: &BTreeMap<usize, Vec<f64>>,
+    ) -> (Vec<(String, f64)>, Vec<f64>) {
+        type Texts = Vec<(String, f64, f64)>;
+        type Rules = Vec<(f64, f64, f64)>;
+        fn walk(frame: &Frame, ts: Transform, texts: &mut Texts, rules: &mut Rules) {
+            for (pos, item) in frame.items() {
+                match item {
+                    FrameItem::Group(group) => walk(
+                        &group.frame,
+                        ts.pre_concat(Transform::translate(pos.x, pos.y))
+                            .pre_concat(group.transform),
+                        texts,
+                        rules,
+                    ),
+                    FrameItem::Text(text) => {
+                        let at = pos.transform(ts);
+                        texts.push((text.text.to_string(), at.x.to_pt(), at.y.to_pt()));
+                    }
+                    FrameItem::Shape(shape, _) => {
+                        if let Geometry::Line(line) = &shape.geometry
+                            && line.x.to_pt() == 0.0
+                        {
+                            let at = pos.transform(ts);
+                            rules.push((at.x.to_pt(), at.y.to_pt(), line.y.to_pt()));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let world = ReportWorld::new(data(c, &[], fixed, need).unwrap().0);
+        let document = typst::compile::<PagedDocument>(&world).output.unwrap();
+        let (mut texts, mut rules) = (Vec::new(), Vec::new());
+        walk(
+            &document.pages()[0].frame,
+            Transform::identity(),
+            &mut texts,
+            &mut rules,
+        );
+        let top = rules.iter().map(|r| r.1).fold(f64::INFINITY, f64::min);
+        let height = rules
+            .iter()
+            .find(|r| (r.1 - top).abs() < 0.01)
+            .expect("the first table draws rules")
+            .2;
+        let mut xs: Vec<f64> = rules
+            .iter()
+            .filter(|r| (r.1 - top).abs() < 0.01)
+            .map(|r| r.0)
+            .collect();
+        xs.sort_by(f64::total_cmp);
+        xs.dedup_by(|a, b| (*a - *b).abs() < 0.01);
+        let items = texts
+            .into_iter()
+            .filter(|t| t.2 > top && t.2 < top + height)
+            .map(|t| (t.0, t.1))
+            .collect();
+        (items, xs)
+    }
+
+    /// The first table is drawn on the retry as on the two-table report's own first draw (its
+    /// rows, its break, its widths and every rule), whichever retry the second table needs, and
+    /// the exported PDF holds it: that is what `fresh` in the template says of a table whose
+    /// own group is not in the retry. `fragments` are the date parts of the first table's cells;
+    /// each must be drawn once per cell.
     fn assert_an_untouched_table_keeps_its_first_draw(
         first: serde_json::Value,
         second: serde_json::Value,
         measured: bool,
     ) {
+        let cells = first.as_array().unwrap().len();
+        let fragments: Vec<String> = first
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|cell| {
+                cell[0]
+                    .as_str()
+                    .unwrap()
+                    .split('\u{2013}')
+                    .map(String::from)
+            })
+            .collect();
+        let expected = |fragment: &str| {
+            first
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|cell| cell[0].as_str().unwrap().contains(fragment))
+                .count()
+        };
         let both = two_tables(first.clone(), second);
-        let alone = table_of(json!([first]));
-        let before = drawn_with_x(&alone, &[], &BTreeMap::new());
-        assert!(hints_a_range(
-            &before.iter().map(|t| t.0.clone()).collect::<Vec<_>>()
-        ));
+        let (before, before_rules) = top_row(&both, &[], &BTreeMap::new());
+        assert_eq!(before_rules.len(), cells + 1, "{before_rules:?}");
+        let names: Vec<String> = before.iter().map(|t| t.0.clone()).collect();
+        assert!(hints_a_range(&names), "{names:?}");
+        for fragment in &fragments {
+            let n = names
+                .iter()
+                .filter(|t| t.contains(fragment.as_str()))
+                .count();
+            assert!(n >= expected(fragment), "{fragment} not drawn: {names:?}");
+        }
         // The retry the renderer makes: the second table is group 1, the first is group 0.
         let (fixed, need) = first_scan(&both).fallback(&DocError::TooComplex("overflow"));
         if measured {
@@ -2135,9 +2202,26 @@ mod tests {
         } else {
             assert!(fixed == [1] && need.is_empty(), "{fixed:?} {need:?}");
         }
-        let retry = drawn_with_x(&both, &fixed, &need);
-        assert!(retry.starts_with(&before), "{retry:?}\n{before:?}");
-        render_pdf_report(&both, &[], &DocLimits::default()).expect("the report renders");
+        let (retry, retry_rules) = top_row(&both, &fixed, &need);
+        assert_eq!(retry, before, "the first table's text moved");
+        assert_eq!(retry_rules, before_rules, "a rule of the first table moved");
+        let rendered =
+            render_pdf_report(&both, &[], &DocLimits::default()).expect("the report renders");
+        let read =
+            crate::docs::extract(MediaKind::Pdf, &rendered.bytes, &DocLimits::default()).unwrap();
+        let text: String = read
+            .blocks
+            .iter()
+            .map(|b| b.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        for fragment in &fragments {
+            let drawn = text.matches(fragment.as_str()).count();
+            assert!(
+                drawn >= expected(fragment),
+                "{fragment} is in the PDF {drawn} times: {text}"
+            );
+        }
     }
 
     /// The rows of the first table: four ranges, as in the reproducer of the review, and eight.
@@ -2159,7 +2243,7 @@ mod tests {
     #[test]
     fn an_untouched_narrow_table_keeps_its_first_draw_on_the_piece_width_retry() {
         // The round-2 wide-label case: it crosses with roomy widths, and has no measured need.
-        let chain = "100,000\u{2192}\u{2013}200,000\u{2192}\u{2013}300,000\u{2192}\u{2013}400,000\u{2192}\u{2013}500,000";
+        let chain = CHAIN;
         let prose = "alpha bravo charlie delta echo foxtrot";
         let wide_label = json!({"type": "table", "header": [], "rows": [
             [[chain], ["WWWWWWWWW WWWWWWWWW WWWWWWWWW"], [prose], [prose]]
