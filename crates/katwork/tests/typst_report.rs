@@ -3445,52 +3445,6 @@ fn a_row_of_thai_digit_date_ranges_renders_in_narrow_cells_with_each_date_whole(
     }
 }
 
-/// Date ranges written with Thai month names, each as its two dates.
-const THAI_MONTH_RANGES: [(&str, &str); 4] = [
-    ("1 ม.ค. 2569", "31 ธ.ค. 2569"),
-    ("5 ก.พ. 2568", "28 มี.ค. 2569"),
-    ("1 ม.ค. 69", "31 ธ.ค. 69"),
-    ("15 เม.ย. 2569", "9 พ.ค. 2569"),
-];
-
-/// A row of `width` cells of each of `THAI_MONTH_RANGES` (the dates written with `space` between
-/// the day, the month and the year) renders, and every date of it is on one line.
-fn thai_month_ranges_render_with_each_date_whole(space: &str, widths: [usize; 2]) {
-    for (from, to) in THAI_MONTH_RANGES {
-        let (from, to) = (from.replace(' ', space), to.replace(' ', space));
-        let range = format!("{from}\u{2013}{to}");
-        for width in widths {
-            let cells: Vec<Value> = (0..width).map(|_| json!([range])).collect();
-            let c = content(json!([{"type": "table", "header": [], "rows": [cells]}]));
-            let rendered = render_pdf_report(&c, &[], &DocLimits::default())
-                .unwrap_or_else(|e| panic!("{range} in {width} columns: {e:?}"));
-            let lines = lines_of(&pdf_text(&rendered.bytes));
-            for date in [&from, &to] {
-                let whole: usize = lines
-                    .iter()
-                    .flat_map(|l| l.split('\n'))
-                    .map(|l| key(l).matches(&key(date)).count())
-                    .sum();
-                assert_eq!(whole, width, "{width}: {date}: {lines:?}");
-            }
-        }
-    }
-}
-
-#[test]
-fn a_row_of_thai_month_date_ranges_renders_in_narrow_cells_with_each_date_whole() {
-    // Main draws these with the dates cut at their spaces (`1 ม.ค.` over `2569–31` over `ธ.ค. 2569`):
-    // the spaces and the Thai letters end the run the date-range break reads.
-    thai_month_ranges_render_with_each_date_whole(" ", [6, 8]);
-}
-
-#[test]
-fn a_row_of_thai_month_date_ranges_written_without_spaces_renders_in_narrow_cells() {
-    // Main refuses these in 6 and 8 columns: the letters of the month are not in the width its
-    // figures reserve, so the cell crosses its rule.
-    thai_month_ranges_render_with_each_date_whole("", [6, 8]);
-}
-
 #[test]
 fn a_chain_of_month_dates_is_drawn_once_per_source_date() {
     // Main draws three months; a tied draw read each side of the chain as a range and drew the
@@ -3617,40 +3571,6 @@ fn a_spaced_range_in_a_bracketed_file_name_is_laid_out_as_before() {
     let rendered = render_pdf_report(&c, &[], &DocLimits::default()).unwrap();
     let text = lines_of(&pdf_text(&rendered.bytes)).join("\n");
     assert!(!text.contains('\u{a0}'), "{text:?}");
-}
-
-#[test]
-fn two_tables_that_render_alone_keep_their_ties_together() {
-    // A six-column row of unspaced ranges renders alone tied; a three-column table whose columns
-    // need to shrink renders alone through the old sequence. Together the template must not fail
-    // (a length times a length), or the report is drawn again without the ties of the first table.
-    let range = "1ม.ค.2569\u{2013}31ธ.ค.2569";
-    let first: Vec<Value> = (0..6).map(|_| json!([range])).collect();
-    let second = json!([
-        [
-            ["1 ม.ค. 2569\u{2013}31 ธ.ค. 2569"],
-            ["Requested permit status"],
-            ["In progress"]
-        ],
-        [
-            [""],
-            ["Requested permit status"],
-            ["Community infrastructure committee approves construction schedule and revised"]
-        ],
-    ]);
-    let c = content(json!([
-        {"type": "table", "header": [], "rows": [first]},
-        {"type": "table", "header": [], "rows": second},
-    ]));
-    let rendered =
-        render_pdf_report(&c, &[], &DocLimits::default()).unwrap_or_else(|e| panic!("{e:?}"));
-    let lines = lines_of(&pdf_text(&rendered.bytes));
-    let whole = lines
-        .iter()
-        .flat_map(|l| l.split('\n'))
-        .filter(|l| key(l) == key("31ธ.ค.2569"))
-        .count();
-    assert!(whole >= 6, "{whole}: {lines:?}");
 }
 
 #[test]

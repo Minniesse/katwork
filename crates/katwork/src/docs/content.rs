@@ -1352,6 +1352,8 @@ pub(crate) fn figure_breaks(run: &str, ranges: bool) -> Vec<u32> {
 
 /// The longest date span `range_breaks` looks into (shortcut: a longer one is never split, which
 /// bounds the rescans; raise it when a real date range is longer).
+/// How far from a range the brackets around it are looked for.
+const BRACKET_SPAN_MAX: usize = 200;
 const RANGE_SPAN_MAX: usize = 64;
 
 /// The break after the en or em dash of each date range in `found` (`1/2/2569\u{2013}31/12/2569`),
@@ -1485,22 +1487,64 @@ pub(crate) fn month_date_ranges(text: &str) -> Vec<(usize, usize, usize)> {
         }
         // Brackets and a `?` next to the range do not hide an address: the whole token it is in
         // (up to the spaces around it) is a file name, a path or an address when it holds a mark
-        // of one, or a file extension after the closing bracket.
-        let before: String = chars[..start]
-            .iter()
+        // of one, or a file extension after the closing bracket. The spaces inside a bracketed
+        // span do not end the token: its bracket opens a token (`docs/(`) and closes one (`).pdf`).
+        let token_before = |end: usize| -> String {
+            chars[..end]
+                .iter()
+                .rev()
+                .take_while(|c| !c.is_whitespace())
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect()
+        };
+        let token_after = |from: usize| -> String {
+            chars[from..]
+                .iter()
+                .take_while(|c| !c.is_whitespace())
+                .collect()
+        };
+        let is_open = |c: char| matches!(c, '(' | '[' | '{');
+        let is_close = |c: char| matches!(c, ')' | ']' | '}');
+        let mut depth = 0usize;
+        let open = (start.saturating_sub(BRACKET_SPAN_MAX)..start)
             .rev()
-            .take_while(|c| !c.is_whitespace())
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        let after: String = chars[stop..]
-            .iter()
-            .take_while(|c| !c.is_whitespace())
-            .collect();
+            .find(|&i| {
+                if is_close(chars[i]) {
+                    depth += 1;
+                } else if is_open(chars[i]) {
+                    if depth == 0 {
+                        return true;
+                    }
+                    depth -= 1;
+                }
+                false
+            });
+        depth = 0;
+        let close = (stop..chars.len().min(stop + BRACKET_SPAN_MAX)).find(|&i| {
+            if is_open(chars[i]) {
+                depth += 1;
+            } else if is_close(chars[i]) {
+                if depth == 0 {
+                    return true;
+                }
+                depth -= 1;
+            }
+            false
+        });
+        let mut before = token_before(start);
+        let mut after = token_after(stop);
+        // Where a file extension may follow: the end of the token that closes the brackets.
+        let mut ending = after.clone();
+        if let (Some(open), Some(close)) = (open, close) {
+            before = format!("{} {before}", token_before(open + 1));
+            ending = token_after(close);
+            after = format!("{after} {ending}");
+        }
         let outside = format!("{before} {after}");
         let query = before.contains('?') || after.trim_end_matches('?').contains('?');
-        let extension = after
+        let extension = ending
             .split('.')
             .skip(1)
             .any(|ext| ext.chars().next().is_some_and(char::is_alphanumeric));

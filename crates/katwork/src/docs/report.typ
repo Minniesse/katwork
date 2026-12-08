@@ -89,11 +89,11 @@
       // its dates as a column's width, also where the table has room: its old figures leave the
       // letters of the month out, so the old widths cross. `tied` is that draw's columns, or
       // `none` where the table is drawn as before: on the first draw of the table (not a retry),
-      // when it does not fit on a line, and when the columns fit the page. A column with a date is
-      // as wide as its widest date or word (a Thai word counts as itself here, not as one syllable;
-      // the header is measured bold, as it is drawn; a footnote mark is added), and the other
-      // columns are `auto`, each at least as wide as its widest word. A table that does not fit
-      // would run past the margin. A retry draws the old rows and widths (the marker below says so,
+      // when it does not fit on a line, and when the columns fit the page. It keeps the widths of
+      // the old sequence: it is used only where each column with a date is already as wide as its
+      // widest date or word (a Thai word counts as itself here, not as one syllable; the header is
+      // measured bold, as it is drawn; a footnote mark is added), else the table is drawn as before.
+      // A retry draws the old rows and widths (the marker below says so,
       // unless this is also the fresh draw), and a report whose draw with such a table was refused
       // is drawn again from the start without them (`data.untie`), so they only add successes.
       let tied = if data.untie or need != none or data.fixed.contains(b.group) or fits or b.rows_tied == none { none } else {
@@ -109,27 +109,11 @@
         // The footnote mark of a cited word is in the cell too.
         let cited = range(n).map(j => if b.rows.any(r => r.at(j).any(x => type(x) != str and x.claim.cite.len() > 0)) { mark(true) } else { 0pt })
         let widths = range(n).map(j => calc.max(dates.at(j), whole_word.at(j)) + cited.at(j) + 4pt)
-        // The old sequence draws a column as wide as its length, or as an `auto` column shrunk to
-        // what the lengths leave. A column drawn narrower than that draws more lines than before,
-        // so no column is given less (a column with dates is at least as wide as its dates).
-        let before_rest = size.width - main_columns.filter(c => c != auto).sum(default: 0pt)
-        let before_natural = range(n).filter(j => main_columns.at(j) == auto).map(j => natural.at(j) + 4pt).sum(default: 0pt)
-        let before(j) = if main_columns.at(j) != auto { main_columns.at(j) }
-          else if before_natural <= before_rest { natural.at(j) + 4pt }
-          else { before_rest * ((natural.at(j) + 4pt) / before_natural) }
-        let dated = range(n).map(j => if dates.at(j) > 0pt { calc.max(widths.at(j), before(j)) } else { 0pt })
-        // The other columns are `auto` while they fit beside the dates; else each is given its share of
-        // what the dates leave (the ratio first: Typst does not multiply two lengths), never less
-        // than its widest word, so that a Thai word is not cut in two where the old widths kept it
-        // whole, nor than the old sequence gave it.
-        let rest = size.width - dated.sum()
-        let others = range(n).filter(j => dates.at(j) == 0pt)
-        let others_natural = others.map(j => natural.at(j) + 4pt).sum(default: 0pt)
-        let roomy = others_natural <= rest
-        let given = range(n).map(j => if dates.at(j) > 0pt { dated.at(j) }
-          else if roomy { auto }
-          else { calc.max(widths.at(j), before(j), rest * ((natural.at(j) + 4pt) / others_natural)) })
-        if given.map(w => if w == auto { 0pt } else { w }).sum() <= size.width and dated.sum() + others.map(j => widths.at(j)).sum(default: 0pt) <= size.width { given } else { none }
+        // The table is drawn with the widths of the old sequence or not tied at all: a width of
+        // another computation can draw a column in more lines than before. So the tie is used only
+        // where each column with dates is already as wide as its dates (a length, not `auto`,
+        // whose width would follow its content).
+        if range(n).all(j => dates.at(j) == 0pt or (main_columns.at(j) != auto and main_columns.at(j) >= widths.at(j))) { main_columns } else { none }
       }
       let rows = if tied != none { b.rows_tied } else if fresh { b.rows_new } else { b.rows }
       let columns = if tied != none { tied } else { main_columns }
