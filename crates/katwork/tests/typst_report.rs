@@ -2352,6 +2352,47 @@ fn a_footnote_name_nearly_full_before_a_long_thai_number_renders() {
     }
 }
 
+#[test]
+fn a_footnote_name_main_renders_is_never_refused_by_the_word_aware_breaks() {
+    // The line breaker sees one stretch of about 75 characters (Latin then Thai), the fallback
+    // break counts Thai only and adds none, and the name overflows. Main's breaks (counted across
+    // the whole name) are the last fallback, so what main drew is still drawn.
+    let id = CitationId::new();
+    let thai_claim = claim("ค่าน้ำ 12.5 บาท", "number", &[id]);
+    let shape = |latin: usize, wide: usize| {
+        format!("ผล{}ล่าสุด{}รายงาน", "A".repeat(latin), "ญ".repeat(wide))
+    };
+    let mut names: Vec<String> = [(33, 34), (30, 34), (33, 36), (36, 34), (36, 36)]
+        .iter()
+        .map(|&(latin, wide)| shape(latin, wide))
+        .collect();
+    names.push(format!("รายงานประจำปี{}{}", "W".repeat(20), "ญ".repeat(45)));
+    for display in names {
+        let c = content(json!([para(vec![json!("ผู้ใหญ่ "), thai_claim.clone()])]));
+        let rendered = render_pdf_report(&c, &[row(id, &display)], &DocLimits::default())
+            .unwrap_or_else(|e| panic!("{display}: {e:?}"));
+        assert!(all_pages_ok(&rendered.bytes), "{display}");
+        assert!(widest_line(&pdf_text(&rendered.bytes)) <= RIGHT_MARGIN + 1.0);
+    }
+}
+
+#[test]
+fn a_long_thai_number_after_a_glued_latin_prefix_renders() {
+    // The line breaker sees the Latin and the digits as one stretch; main refuses this too.
+    let id = CitationId::new();
+    let thai_claim = claim("ค่าน้ำ 12.5 บาท", "number", &[id]);
+    let display = format!(
+        "RevenueMeasurementQ4{}{}.pdf",
+        "W".repeat(20),
+        "๘".repeat(39)
+    );
+    let c = content(json!([para(vec![json!("ผู้ใหญ่ "), thai_claim])]));
+    let rendered = render_pdf_report(&c, &[row(id, &display)], &DocLimits::default())
+        .unwrap_or_else(|e| panic!("{display}: {e:?}"));
+    assert!(all_pages_ok(&rendered.bytes));
+    assert!(widest_line(&pdf_text(&rendered.bytes)) <= RIGHT_MARGIN + 1.0);
+}
+
 #[sqlx::test]
 async fn a_word_joiner_in_report_content_is_stripped_not_refused(
     opts: PgPoolOptions,

@@ -1549,6 +1549,30 @@ mod tests {
     }
 
     #[test]
+    fn a_long_thai_number_after_latin_in_one_stretch_gets_a_break_before_it() {
+        let name = format!("{}{}", "W".repeat(20), "๘".repeat(39));
+        let out = thai_breaks(&name, 40);
+        assert_eq!(
+            out.chars().position(|c| c == '\u{200B}'),
+            Some(20),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn a_stretch_of_exactly_fit_characters_is_cut() {
+        // One segment of 40 characters: `ก` and 39 digits, so the cutoff `>= fit` is pinned.
+        let name = format!("ก{}", "๑".repeat(39));
+        assert_eq!(name.chars().count(), 40);
+        let out = thai_breaks(&name, 40);
+        assert_eq!(
+            out.chars().position(|c| c == '\u{200B}'),
+            Some(1),
+            "{out:?}"
+        );
+    }
+
+    #[test]
     fn a_figure_with_a_thai_unit_word_is_reserved_its_width() {
         // The renderer's retry would hide a missing reservation, so check the template's input:
         // the figure, which the cell's column is made as wide as; the Thai unit word may break.
