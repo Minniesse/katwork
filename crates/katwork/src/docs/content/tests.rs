@@ -1393,6 +1393,25 @@ fn a_range_in_brackets_inside_an_address_is_no_month_date_range() {
 }
 
 #[test]
+fn spaces_inside_brackets_do_not_hide_the_address_around_them() {
+    for text in [
+        "docs/(รอบ 1 ม.ค. 2569\u{2013}31 ธ.ค. 2569 ฉบับร่าง).pdf",
+        "(รอบ 1 ม.ค. 2569\u{2013}31 ธ.ค. 2569 ฉบับร่าง).docx",
+        "/srv/data/[1 ม.ค. 2569\u{2013}31 ธ.ค. 2569]",
+    ] {
+        assert_eq!(month_date_ranges(text), [], "{text}");
+    }
+    // A bracketed span of prose is none, nor is an abbreviation with dots inside it.
+    for text in [
+        "(รอบ 1 ม.ค. 2569\u{2013}31 ธ.ค. 2569 ฉบับร่าง)",
+        "(รอบ 1 ม.ค. 2569\u{2013}31 ธ.ค. 2569 ก.ค.)",
+        "รอบ (1 ม.ค. 2569\u{2013}31 ธ.ค. 2569).",
+    ] {
+        assert!(!month_date_ranges(text).is_empty(), "{text}");
+    }
+}
+
+#[test]
 fn a_chain_joined_by_a_slash_has_no_month_date_range() {
     // The scanner reads `1ม.ค.69/2ม.ค.69` as an interval: two dates, not one endpoint.
     for text in [
