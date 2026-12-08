@@ -1368,6 +1368,63 @@ fn a_chain_with_another_separator_has_no_month_date_range() {
 }
 
 #[test]
+fn a_range_in_brackets_inside_an_address_is_no_month_date_range() {
+    // The brackets and the `?` next to the range look like punctuation, but the token they are in
+    // is a file name or an address.
+    for text in [
+        "docs/(1ม.ค.2569\u{2013}31ธ.ค.2569).pdf",
+        "/srv/data/[1ม.ค.2569\u{2013}31ธ.ค.2569].pdf",
+        "https://example.com/?1ม.ค.2569\u{2013}31ธ.ค.2569",
+        "a?(1ม.ค.2569\u{2013}31ธ.ค.2569)",
+        "x=(1ม.ค.2569\u{2013}31ธ.ค.2569)",
+        "(1ม.ค.2569\u{2013}31ธ.ค.2569).pdf",
+        "\\\\server\\(1ม.ค.2569\u{2013}31ธ.ค.2569)",
+    ] {
+        assert_eq!(month_date_ranges(text), [], "{text}");
+    }
+    // A standalone bracket, quote or sentence end is none.
+    for text in [
+        "(1 ม.ค. 2569\u{2013}31 ธ.ค. 2569).",
+        "[1ม.ค.2569\u{2013}31ธ.ค.2569];",
+        "\u{201C}1ม.ค.2569\u{2013}31ธ.ค.2569\u{201D}.",
+    ] {
+        assert!(!month_date_ranges(text).is_empty(), "{text}");
+    }
+}
+
+#[test]
+fn a_chain_joined_by_a_slash_has_no_month_date_range() {
+    // The scanner reads `1ม.ค.69/2ม.ค.69` as an interval: two dates, not one endpoint.
+    for text in [
+        "1ม.ค.69/2ม.ค.69\u{2013}3ม.ค.69",
+        "1ม.ค.69\u{2013}2ม.ค.69/3ม.ค.69",
+    ] {
+        assert_eq!(month_date_ranges(text), [], "{text}");
+    }
+}
+
+#[test]
+fn a_chain_joined_by_an_arrow_or_a_range_word_has_no_month_date_range() {
+    let dates = |between: &str| format!("1 ม.ค. 69{between}2 ม.ค. 69\u{2013}3 ม.ค. 69");
+    for between in [
+        "->",
+        "\u{2192}",
+        " จนถึง ",
+        " จนกระทั่ง ",
+        " ไปจนถึง ",
+        " to ",
+        " through ",
+        " thru ",
+        " till ",
+        " until ",
+        " up to ",
+        " TO ",
+    ] {
+        assert_eq!(month_date_ranges(&dates(between)), [], "{between:?}");
+    }
+}
+
+#[test]
 fn spaces_around_the_dash_and_a_bare_first_day_are_a_month_date_range() {
     // The offset is after the dash and the spaces that follow it: the first piece ends with the
     // dash, the second starts at its date.

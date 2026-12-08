@@ -3588,6 +3588,58 @@ fn a_quoted_month_date_range_is_tied_with_its_quotes() {
     assert_eq!(together, 6, "{lines:?}");
 }
 
+#[test]
+fn two_tables_that_render_alone_keep_their_ties_together() {
+    // A six-column row of unspaced ranges renders alone tied; a three-column table whose columns
+    // need to shrink renders alone through the old sequence. Together the template must not fail
+    // (a length times a length), or the report is drawn again without the ties of the first table.
+    let range = "1ม.ค.2569\u{2013}31ธ.ค.2569";
+    let first: Vec<Value> = (0..6).map(|_| json!([range])).collect();
+    let second = json!([
+        [
+            ["1 ม.ค. 2569\u{2013}31 ธ.ค. 2569"],
+            ["Requested permit status"],
+            ["In progress"]
+        ],
+        [
+            [""],
+            ["Requested permit status"],
+            ["Community infrastructure committee approves construction schedule and revised"]
+        ],
+    ]);
+    let c = content(json!([
+        {"type": "table", "header": [], "rows": [first]},
+        {"type": "table", "header": [], "rows": second},
+    ]));
+    let rendered =
+        render_pdf_report(&c, &[], &DocLimits::default()).unwrap_or_else(|e| panic!("{e:?}"));
+    let lines = lines_of(&pdf_text(&rendered.bytes));
+    let whole = lines
+        .iter()
+        .flat_map(|l| l.split('\n'))
+        .filter(|l| key(l) == key("31ธ.ค.2569"))
+        .count();
+    assert!(whole >= 6, "{whole}: {lines:?}");
+}
+
+#[test]
+fn url_columns_beside_a_range_are_laid_out_in_no_more_lines_than_before() {
+    // Main leaves the URL columns `auto` and draws this row in 9 text lines; a share of the width
+    // computed for them drew 13.
+    let c = content(json!([{"type": "table", "header": [], "rows": [[
+        ["ok"],
+        ["สรุปผลการประเมิน"],
+        ["งบประมาณ"],
+        ["https://example.com/20กุมภาพันธ์2569~7พฤษภาคม2569,"],
+        ["https://example.com/12 มกราคม 2569\u{2013}23 กันยายน 69/x"],
+        ["\"25 ธ.ค. 2569\u{2013}13 ก.ค. 69,"],
+    ]]}]));
+    let rendered = render_pdf_report(&c, &[], &DocLimits::default()).unwrap();
+    let lines = lines_of(&pdf_text(&rendered.bytes));
+    let text_lines = lines.iter().flat_map(|l| l.split('\n')).count();
+    assert!(text_lines <= 9, "{text_lines}: {lines:?}");
+}
+
 /// A table whose header is `header` (bold) and whose body row starts with `pairs` pairs of a Thai
 /// consonant and tone mark, which cross their rule on the first draw.
 fn bold_header_beside_a_crossing_cell(header: Value, pairs: usize, body: [&str; 3]) {

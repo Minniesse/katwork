@@ -394,6 +394,8 @@ thread_local! {
 #[cfg(test)]
 thread_local! {
     static FAIL_TIED_DRAW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    // The same, but the compiler panics.
+    static PANIC_TIED_DRAW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 // Compiles `draw` has made on this thread: a test counts the layouts a report cost.
@@ -1485,6 +1487,10 @@ fn draw(
     let world = ReportWorld::new(data);
     let _evict = EvictOnDrop;
     let compiled = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        #[cfg(test)]
+        if offered && PANIC_TIED_DRAW.with(|panics| panics.get()) {
+            panic!("planted panic of the tied draw");
+        }
         typst::compile::<PagedDocument>(&world)
     })) {
         Ok(compiled) => compiled,
@@ -2470,6 +2476,18 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{cells} cells beside another table: {e:?}"));
             }
         }
+    }
+
+    #[test]
+    fn a_tied_draw_that_panics_inside_is_drawn_again_without_the_tie() {
+        // The same as a compile error, for a panic of the compiler on the tied variant.
+        let range = "1 ม.ค. 2569\u{2013}31 ธ.ค. 2569";
+        let row: Vec<serde_json::Value> = (0..6).map(|_| json!([range])).collect();
+        let c = table_of(json!([row]));
+        PANIC_TIED_DRAW.with(|panics| panics.set(true));
+        let rendered = render_pdf_report(&c, &[], &DocLimits::default());
+        PANIC_TIED_DRAW.with(|panics| panics.set(false));
+        rendered.expect("the report renders without its tied dates");
     }
 
     #[test]
