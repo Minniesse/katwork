@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::{DocError, deadline};
+use super::{DocError, deadline, pdf_layer::StrayMarks};
 use crate::{
     evidence::{
         claim::{ClaimKind, Derive, MAX_CLAIM_CHARS, NewClaim},
@@ -237,16 +237,31 @@ fn put_marks_in_order(text: &mut String) -> Result<(), ContentError> {
     if let std::borrow::Cow::Owned(fixed) = fix_sara_am_order(text) {
         *text = fixed;
     }
+    if tone_after_sara_am(text) {
+        return Err(ContentError("thai_mark_order"));
+    }
+    // The PDF writer drops U+2060 first and so reorders (or refuses) a SARA AM that a joiner
+    // kept apart from its tone. The text here keeps its joiners, so a SARA AM that would need
+    // that is refused rather than written in an order the PDF would not draw.
+    if text.contains(WORD_JOINER) {
+        let bare: String = text.chars().filter(|&c| c != WORD_JOINER).collect();
+        if matches!(fix_sara_am_order(&bare), std::borrow::Cow::Owned(_))
+            || tone_after_sara_am(&bare)
+        {
+            return Err(ContentError("thai_mark_order"));
+        }
+    }
+    Ok(())
+}
+
+/// Whether a tone mark still follows a SARA AM that follows a consonant.
+fn tone_after_sara_am(text: &str) -> bool {
     let chars: Vec<char> = text.chars().collect();
-    let unmoved = chars.windows(3).any(|w| {
+    chars.windows(3).any(|w| {
         ('\u{0E01}'..='\u{0E2E}').contains(&w[0])
             && w[1] == '\u{0E33}'
             && ('\u{0E48}'..='\u{0E4B}').contains(&w[2])
-    });
-    if unmoved {
-        return Err(ContentError("thai_mark_order"));
-    }
-    Ok(())
+    })
 }
 
 /// Counts what content costs against its caps.
@@ -512,12 +527,15 @@ pub fn block_runs(block: &ContentBlock) -> Vec<&[Inline]> {
     }
 }
 
+/// U+2060: the PDF writer drops it before its checks, so every Thai check reads past it.
+const WORD_JOINER: char = '\u{2060}';
+
 fn is_mark(c: char) -> bool {
     super::pdf_layer::is_thai_mark(c)
 }
 
 fn stray_start(text: &str, at: impl FnOnce() -> String) -> Result<(), String> {
-    match text.chars().next() {
+    match text.chars().find(|&c| c != WORD_JOINER) {
         Some(c) if is_mark(c) || c == '\u{0E33}' => {
             Err(format!("stray_thai_mark U+{:04X} {}", c as u32, at()))
         }
@@ -552,6 +570,7 @@ pub fn stray_start_in_doc(content: &DocContent) -> Result<(), String> {
 /// `stray_start_in_doc` for a workbook (`cell:<Sheet>!<A1>`). Run after `check_sheets`.
 pub fn stray_start_in_sheets(sheets: &[SheetSpec]) -> Result<(), String> {
     for sheet in sheets {
+        stray_start(&sheet.name, || format!("sheet:{}", sheet.name))?;
         for (r, row) in sheet.rows.iter().enumerate() {
             for (c, cell) in row.iter().enumerate() {
                 let text = match cell {
@@ -566,12 +585,86 @@ pub fn stray_start_in_sheets(sheets: &[SheetSpec]) -> Result<(), String> {
     Ok(())
 }
 
+/// The first Thai mark with no consonant base in a run, given as its texts and whether each is
+/// a cited claim. The one rule of the PDF, DOCX and XLSX writers: the run is read as one line, and
+/// a cited claim is followed by its footnote marker `[n]`, so a mark right after it stands on `]`.
+pub(crate) fn first_stray_in_run<'a>(
+    parts: impl IntoIterator<Item = (&'a str, bool)>,
+) -> Option<char> {
+    let mut marks = StrayMarks::default();
+    for (text, cited) in parts {
+        if let Some(c) = text
+            .chars()
+            .filter(|&c| c != WORD_JOINER)
+            .find_map(|c| marks.push(c))
+        {
+            return Some(c);
+        }
+        if cited {
+            marks.push(']');
+        }
+    }
+    None
+}
+
+fn stray_in_run(run: &[Inline], at: impl FnOnce() -> String) -> Result<(), String> {
+    let parts = run.iter().map(|inline| match inline {
+        Inline::Text(text) => (text.as_str(), false),
+        Inline::Claim(c) => (c.claim.text.as_str(), !c.claim.cite.is_empty()),
+    });
+    match first_stray_in_run(parts) {
+        Some(c) => Err(format!("stray_thai_mark U+{:04X} {}", c as u32, at())),
+        None => Ok(()),
+    }
+}
+
+fn stray_in_text(text: &str, at: impl FnOnce() -> String) -> Result<(), String> {
+    match first_stray_in_run([(text, false)]) {
+        Some(c) => Err(format!("stray_thai_mark U+{:04X} {}", c as u32, at())),
+        None => Ok(()),
+    }
+}
+
+/// Refuses a Thai mark with no consonant base in a run (a paragraph, list item or cell, its
+/// inlines joined), by the rule the PDF writer applies: `stray_thai_mark U+XXXX <place>`
+/// (`block:<n>`, 0 for the title). Run after `check_doc`, before `stray_start_in_doc`.
+pub fn stray_mark_in_doc(content: &DocContent) -> Result<(), String> {
+    if let Some(title) = &content.title {
+        stray_in_text(title, || "block:0".into())?;
+    }
+    for (n, block) in content.blocks.iter().enumerate() {
+        for run in block_runs(block) {
+            stray_in_run(run, || format!("block:{}", n + 1))?;
+        }
+    }
+    Ok(())
+}
+
+/// `stray_mark_in_doc` for a workbook: the place is `cell:<Sheet>!<A1>` or `sheet:<Sheet>`.
+/// Run after `check_sheets`, before `stray_start_in_sheets`.
+pub fn stray_mark_in_sheets(sheets: &[SheetSpec]) -> Result<(), String> {
+    for sheet in sheets {
+        stray_in_text(&sheet.name, || format!("sheet:{}", sheet.name))?;
+        for (r, row) in sheet.rows.iter().enumerate() {
+            for (c, cell) in row.iter().enumerate() {
+                let text = match cell {
+                    CellSpec::Text(text) => text,
+                    CellSpec::Claim(inline) => &inline.claim.text,
+                    CellSpec::Empty | CellSpec::Number(_) => continue,
+                };
+                stray_in_text(text, || cell_location(&sheet.name, r, c))?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The first Thai mark written twice on one base (`ก้้`, `กิ่ิ`, `ก่ำ่`), if any. SARA AM's
 /// nikhahit stands on the same base, so it does not end the row of marks.
 fn doubled_mark(text: &str) -> Option<char> {
     let mut seen = 0u32;
     for c in text.chars() {
-        if c == '\u{0E33}' {
+        if c == '\u{0E33}' || c == WORD_JOINER {
             continue;
         }
         if !is_mark(c) {
@@ -596,7 +689,7 @@ fn doubled_at(text: &str, at: impl FnOnce() -> String) -> Result<(), String> {
 
 /// Refuses a Thai mark written twice on one base in a run (a paragraph, list item or cell, its
 /// inlines joined): `doubled_thai_mark U+XXXX` and where (`block:<n>`, 0 for the title). Run
-/// after `check_doc` and `stray_start_in_doc`.
+/// after `check_doc` and the two stray checks.
 pub fn doubled_mark_in_doc(content: &DocContent) -> Result<(), String> {
     if let Some(title) = &content.title {
         doubled_at(title, || "block:0".into())?;
@@ -611,7 +704,7 @@ pub fn doubled_mark_in_doc(content: &DocContent) -> Result<(), String> {
 }
 
 /// `doubled_mark_in_doc` for a workbook: the place is `cell:<Sheet>!<A1>` or `sheet:<Sheet>`.
-/// Run after `check_sheets`.
+/// Run after `check_sheets` and the two stray checks.
 pub fn doubled_mark_in_sheets(sheets: &[SheetSpec]) -> Result<(), String> {
     for sheet in sheets {
         doubled_at(&sheet.name, || format!("sheet:{}", sheet.name))?;
@@ -627,6 +720,22 @@ pub fn doubled_mark_in_sheets(sheets: &[SheetSpec]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The Thai mark checks of the DOCX writer, in the order the PDF writer runs them: a mark with
+/// no consonant base in a run, then an inline that starts with a mark or SARA AM, then a doubled
+/// mark. Run after `check_doc`.
+pub fn thai_mark_checks_in_doc(content: &DocContent) -> Result<(), String> {
+    stray_mark_in_doc(content)?;
+    stray_start_in_doc(content)?;
+    doubled_mark_in_doc(content)
+}
+
+/// `thai_mark_checks_in_doc` for a workbook. Run after `check_sheets`.
+pub fn thai_mark_checks_in_sheets(sheets: &[SheetSpec]) -> Result<(), String> {
+    stray_mark_in_sheets(sheets)?;
+    stray_start_in_sheets(sheets)?;
+    doubled_mark_in_sheets(sheets)
 }
 
 /// The A1 name of a 0-based row and column (`(1, 1)` is `B2`).

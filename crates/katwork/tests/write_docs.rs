@@ -3231,7 +3231,198 @@ async fn docx_and_xlsx_refuse_a_sara_am_split_from_its_consonant_as_stray(pool: 
     .unwrap_err();
     assert_eq!(
         error.model_text(),
-        "invalid_args: stray_thai_mark U+0E33 cell:S!B1"
+        "invalid_args: stray_thai_mark U+0E49 cell:S!B1"
     );
+    assert_eq!(env.output_versions().await, 0);
+}
+
+#[sqlx::test]
+async fn docx_refuses_a_mark_after_a_zero_width_space_as_the_pdf_does(pool: PgPool) {
+    let env = Env::new(pool).await;
+    for text in [
+        vec![json!("ก\u{200B}\u{0E33}\u{0E48}")],
+        vec![json!("ก"), json!("\u{200B}\u{0E33}\u{0E48}")],
+    ] {
+        let error = call(&env.docx(), &env.ctx(), doc_args("d", vec![para(text)]))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.model_text(),
+            "invalid_args: stray_thai_mark U+0E48 block:1"
+        );
+    }
+    assert_eq!(env.output_versions().await, 0);
+}
+
+#[sqlx::test]
+async fn xlsx_refuses_a_sheet_name_of_marks_only(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let error = call(
+        &env.xlsx(),
+        &env.ctx(),
+        json!({"name": "x", "sheets": [{"name": "\u{0E33}\u{0E48}", "rows": [["x"]]}]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.model_text(),
+        "invalid_args: stray_thai_mark U+0E48 sheet:\u{0E33}\u{0E48}"
+    );
+    assert_eq!(env.output_versions().await, 0);
+}
+
+#[sqlx::test]
+async fn xlsx_refuses_a_sheet_name_that_starts_with_sara_am(pool: PgPool) {
+    let env = Env::new(pool).await;
+    for (name, mark) in [("\u{0E33}", "U+0E33"), ("\u{0E33}\u{0E48}", "U+0E48")] {
+        let error = call(
+            &env.xlsx(),
+            &env.ctx(),
+            json!({"name": "x", "sheets": [{"name": name, "rows": [["x"]]}]}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error.model_text(),
+            format!("invalid_args: stray_thai_mark {mark} sheet:{name}")
+        );
+    }
+    assert_eq!(env.output_versions().await, 0);
+}
+
+#[sqlx::test]
+async fn docx_and_xlsx_read_a_word_joiner_as_the_pdf_writer_does(pool: PgPool) {
+    let env = Env::new(pool).await;
+    // PDF drops U+2060 before its checks: a joiner inside a cluster is fine, and a joiner
+    // before SARA AM does not hide the missing consonant.
+    call(
+        &env.docx(),
+        &env.ctx(),
+        doc_args("d", vec![para(vec![json!("ก\u{2060}\u{0E34}\u{0E48}")])]),
+    )
+    .await
+    .unwrap();
+    call(
+        &env.xlsx(),
+        &env.ctx(),
+        json!({"name": "x", "sheets": [{"name": "S", "rows": [["ก\u{2060}\u{0E34}\u{0E48}"]]}]}),
+    )
+    .await
+    .unwrap();
+    let error = call(
+        &env.docx(),
+        &env.ctx(),
+        doc_args("d", vec![para(vec![json!("\u{2060}\u{0E33}")])]),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.model_text(),
+        "invalid_args: stray_thai_mark U+0E33 block:1"
+    );
+    let error = call(
+        &env.xlsx(),
+        &env.ctx(),
+        json!({"name": "x", "sheets": [{"name": "S", "rows": [["ก\u{0E49}\u{2060}\u{0E49}"]]}]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.model_text(),
+        "invalid_args: doubled_thai_mark U+0E49 cell:S!A1"
+    );
+}
+
+#[sqlx::test]
+async fn docx_and_xlsx_read_the_text_of_a_cited_claim_for_stray_marks(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (_, a) = env.cited("แหล่ง").await;
+    let error = call(
+        &env.docx(),
+        &env.ctx(),
+        doc_args(
+            "d",
+            vec![para(vec![claim("ก\u{200B}\u{0E33}\u{0E48}", "fact", &[a])])],
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.model_text(),
+        "invalid_args: stray_thai_mark U+0E48 block:1"
+    );
+    // The footnote marker after a cited claim stands between it and the next inline.
+    let error = call(
+        &env.docx(),
+        &env.ctx(),
+        doc_args(
+            "d",
+            vec![para(vec![
+                claim("ก", "fact", &[a]),
+                json!("\u{0E33}\u{0E48}"),
+            ])],
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.model_text(),
+        "invalid_args: stray_thai_mark U+0E48 block:1"
+    );
+    let error = call(
+        &env.xlsx(),
+        &env.ctx(),
+        json!({"name": "x", "sheets": [{"name": "S",
+            "rows": [[claim("ก\u{200B}\u{0E33}\u{0E48}", "fact", &[a])]]}]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.model_text(),
+        "invalid_args: stray_thai_mark U+0E48 cell:S!A1"
+    );
+    assert_eq!(env.output_versions().await, 0);
+}
+
+#[sqlx::test]
+async fn a_word_joiner_does_not_let_a_sara_am_that_needs_a_reorder_through(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let (_, a) = env.cited("แหล่ง").await;
+    for text in [
+        "ข้อ กำ\u{2060}\u{0E48}\u{0E34}",
+        "ก\u{2060}ำ\u{0E48}\u{0E34}",
+    ] {
+        let docx_args = [
+            doc_args("d", vec![para(vec![json!(text)])]),
+            doc_args("d", vec![para(vec![claim(text, "fact", &[a])])]),
+        ];
+        for args in docx_args {
+            let error = call(&env.docx(), &env.ctx(), args).await.unwrap_err();
+            assert_eq!(
+                error.model_text(),
+                "invalid_args: thai_mark_order",
+                "{text:?}"
+            );
+        }
+        let sheets = [
+            json!([{"name": "S", "rows": [[text]]}]),
+            json!([{"name": "S", "rows": [[claim(text, "fact", &[a])]]}]),
+            json!([{"name": text, "rows": [["x"]]}]),
+        ];
+        for sheets in sheets {
+            let error = call(
+                &env.xlsx(),
+                &env.ctx(),
+                json!({"name": "x", "sheets": sheets}),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(
+                error.model_text(),
+                "invalid_args: thai_mark_order",
+                "{text:?}"
+            );
+        }
+    }
     assert_eq!(env.output_versions().await, 0);
 }
