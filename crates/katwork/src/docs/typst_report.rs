@@ -201,7 +201,7 @@ fn soften(text: &str, fit: usize) -> String {
 /// name of real Thai words wraps only between words; a long file name with no break
 /// (`ก่ก่ก่…`) would otherwise run off the page and be refused. A break opportunity is taken only
 /// when the line is full, so words it can break are unchanged. A number of `fit - 1` digits or
-/// more gets a break before it, so it moves to a line of its own.
+/// more gets a break before it (after Thai or Latin), so it moves to a line of its own.
 fn thai_breaks(text: &str, fit: usize) -> String {
     use icu_segmenter::{LineSegmenter, LineSegmenterBorrowed, options::LineBreakOptions};
     static SEGMENTER: std::sync::LazyLock<LineSegmenterBorrowed<'static>> =
@@ -239,13 +239,13 @@ fn cut_thai(stretch: &str, fit: usize, out: &mut String) {
                 || ('\u{0E40}'..='\u{0E44}').contains(&c)
                 || (digit(c) && (run == 0 || run >= fit));
             let leading = before.is_some_and(|b| ('\u{0E40}'..='\u{0E44}').contains(&b));
-            // The first digit of a number about as long as a line: it will not fit beside the
-            // Thai before it (a year does, and is left there).
+            // The first digit of a number about as long as a line: it will not fit beside what
+            // is on the line before it (a year does, and is left there). Not at the start of the
+            // stretch, where there is nothing to break from.
             let long = digit(c)
-                && run == 0
-                && since > 0
+                && before.is_some()
                 && chars[i..].iter().take_while(|&&d| digit(d)).count() >= fit - 1;
-            if starts && (since >= fit || long) && before.is_some_and(thai) && !leading {
+            if starts && !leading && (since >= fit || long) {
                 out.push('\u{200B}');
                 since = 0;
                 run = 0;
@@ -256,6 +256,46 @@ fn cut_thai(stretch: &str, fit: usize, out: &mut String) {
         before = Some(c);
         out.push(c);
     }
+}
+
+/// Main's `thai_breaks`, which `render_pdf_report` falls back to when a draw with the word-aware
+/// breaks overflows (they change where Typst finds its own boundaries, so main's draw is the last
+/// fallback). `text` with a zero-width space before a Thai syllable (a consonant or a leading
+/// vowel) or a number, at least `fit` characters after the last break in a run of Thai script. Never after a
+/// leading vowel (which belongs to the consonant after it), never before a mark, and never inside
+/// a number shorter than `fit`. The line breaker finds the breaks of real Thai words; a long file
+/// name with none (`ก่ก่ก่…`) would otherwise run off the page and be refused. A break
+/// opportunity is taken only when the line is full, so words it can break are unchanged.
+fn thai_breaks_whole(text: &str, fit: usize) -> String {
+    let thai = |c: char| ('\u{0E00}'..='\u{0E7F}').contains(&c);
+    let digit = |c: char| ('\u{0E50}'..='\u{0E59}').contains(&c);
+    let mut out = String::with_capacity(text.len());
+    // Characters since the last break, and Thai digits in a row up to the current character.
+    let (mut since, mut run) = (0usize, 0usize);
+    let mut before: Option<char> = None;
+    for c in text.chars() {
+        if !thai(c) {
+            since = 0;
+            run = 0;
+        } else {
+            // A syllable starts at a consonant or a leading vowel; a number starts at its first
+            // digit and breaks inside only when it is itself as long as a line.
+            let starts = ('\u{0E01}'..='\u{0E2E}').contains(&c)
+                || ('\u{0E40}'..='\u{0E44}').contains(&c)
+                || (digit(c) && (run == 0 || run >= fit));
+            let leading = before.is_some_and(|b| ('\u{0E40}'..='\u{0E44}').contains(&b));
+            if starts && since >= fit && before.is_some_and(thai) && !leading {
+                out.push('\u{200B}');
+                since = 0;
+                run = 0;
+            }
+            since += 1;
+            run = if digit(c) { run + 1 } else { 0 };
+        }
+        before = Some(c);
+        out.push(c);
+    }
+    out
 }
 
 /// Whether `c` may be part of a figure: the characters `uncited_claims` reads as one, and the
@@ -690,6 +730,17 @@ fn data(
     fixed: &[usize],
     need: &BTreeMap<usize, Vec<f64>>,
 ) -> Result<(Vec<u8>, Vec<usize>), DocError> {
+    data_with(content, sources, fixed, need, false)
+}
+
+/// `data`, with `whole` the footnote names are cut as main did (`thai_breaks_whole`).
+fn data_with(
+    content: &DocContent,
+    sources: &[CitationRow],
+    fixed: &[usize],
+    need: &BTreeMap<usize, Vec<f64>>,
+    whole: bool,
+) -> Result<(Vec<u8>, Vec<usize>), DocError> {
     let by_id: HashMap<CitationId, &CitationRow> =
         sources.iter().map(|row| (row.id, row)).collect();
     let written = WrittenContent::Doc(content.clone());
@@ -698,7 +749,7 @@ fn data(
     for id in claim_specs(&written).iter().flat_map(|spec| &spec.cite) {
         if seen.insert(*id) {
             let row = by_id.get(id).ok_or(DocError::Internal)?;
-            let display = thai_breaks(&soften(&display_text(&row.display), BODY_FIT), BODY_FIT);
+            let display = footnote_name(row, whole);
             listed.push(json!({"citation_id": id, "display": display}));
         }
     }
@@ -709,6 +760,16 @@ fn data(
     )
     .map_err(|_| DocError::Internal)?;
     Ok((bytes, order))
+}
+
+/// A footnote's name as drawn: softened, then given its fallback breaks.
+fn footnote_name(row: &CitationRow, whole: bool) -> String {
+    let softened = soften(&display_text(&row.display), BODY_FIT);
+    if whole {
+        thai_breaks_whole(&softened, BODY_FIT)
+    } else {
+        thai_breaks(&softened, BODY_FIT)
+    }
 }
 
 /// `data`'s JSON, for tests that build a World of their own.
@@ -1247,10 +1308,11 @@ fn draw(
     fixed: &[usize],
     need: &BTreeMap<usize, Vec<f64>>,
     seen: &mut Scan,
+    whole: bool,
 ) -> Result<(Vec<u8>, super::Extracted, Vec<usize>), DocError> {
     #[cfg(test)]
     DRAWS.with(|draws| draws.set(draws.get() + 1));
-    let (data, order) = data(content, sources, fixed, need)?;
+    let (data, order) = data_with(content, sources, fixed, need, whole)?;
     let world = ReportWorld::new(data);
     let _evict = EvictOnDrop;
     let compiled = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1329,22 +1391,46 @@ pub fn render_pdf_report(
     // A table gets the width of its whole figures when it has room. If that layout is refused, the
     // first draw says which tables to draw once more with the old widths (`Scan::fallback`), and
     // the rest of the report keeps its widths: at most two draws.
-    let mut seen = Scan::default();
-    let first = draw(content, sources, limits, &[], &BTreeMap::new(), &mut seen);
-    let (bytes, extracted, order) = match first {
-        Err(error @ DocError::TooComplex("overflow" | "pages")) => {
-            let (fixed, need) = seen.fallback(&error);
-            if fixed.is_empty() && need.is_empty() {
-                return Err(error);
+    let attempt = |whole: bool| {
+        let mut seen = Scan::default();
+        let first = draw(
+            content,
+            sources,
+            limits,
+            &[],
+            &BTreeMap::new(),
+            &mut seen,
+            whole,
+        );
+        match first {
+            Err(error @ DocError::TooComplex("overflow" | "pages")) => {
+                let (fixed, need) = seen.fallback(&error);
+                if fixed.is_empty() && need.is_empty() {
+                    return Err(error);
+                }
+                draw(
+                    content,
+                    sources,
+                    limits,
+                    &fixed,
+                    &need,
+                    &mut Scan::default(),
+                    whole,
+                )
             }
-            draw(
-                content,
-                sources,
-                limits,
-                &fixed,
-                &need,
-                &mut Scan::default(),
-            )?
+            drawn => drawn,
+        }
+    };
+    // The word-aware footnote breaks add success where main refused, but they can change where
+    // Typst finds its own boundaries: when a draw with them overflows and a name would be cut
+    // otherwise, main's breaks are the last fallback, so the change only adds successes.
+    let (bytes, extracted, order) = match attempt(false) {
+        Err(DocError::TooComplex("overflow"))
+            if sources
+                .iter()
+                .any(|row| footnote_name(row, false) != footnote_name(row, true)) =>
+        {
+            attempt(true)?
         }
         drawn => drawn?,
     };
