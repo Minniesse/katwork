@@ -2068,4 +2068,34 @@ mod tests {
         let rendered = render_pdf_report(&c, &[], &DocLimits::default());
         assert_eq!(rendered.map(|_| ()), Ok(()));
     }
+
+    #[test]
+    fn the_widened_retry_measures_a_bold_header_in_bold() {
+        // The header is drawn in bold, which is wider than the regular weight the retry used for
+        // its widest word, so the only auto column with text was starved. Main renders it.
+        let c: DocContent = serde_json::from_value(json!({"blocks": [{
+            "type": "table",
+            "header": [[""], [""], [""], ["WWWWWWWW alpha bravo charlie delta echo foxtrot golf hotel india"]],
+            "rows": [[["\u{0e01}\u{0e48}".repeat(44)], ["alpha bravo charlie"], [""], [""]]],
+        }]}))
+        .unwrap();
+        let rendered = render_pdf_report(&c, &[], &DocLimits::default());
+        assert_eq!(rendered.map(|_| ()), Ok(()));
+    }
+
+    #[test]
+    fn the_widened_retry_beside_three_empty_auto_columns_and_one_text_column_renders() {
+        // The tightest case of the empty-column probe: 48 pairs, the fitted name, three empty
+        // columns (4 pt each) and the prose column at its floor. It takes the widened tier.
+        let c = table_of(json!([[
+            ["\u{0e01}\u{0e48}".repeat(48)],
+            [NAME],
+            [""],
+            [""],
+            [""],
+            [PROSE9]
+        ]]));
+        let rendered = render_pdf_report(&c, &[], &DocLimits::default());
+        assert_eq!(rendered.map(|_| ()), Ok(()));
+    }
 }
