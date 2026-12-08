@@ -195,7 +195,7 @@ class TestFirst(unittest.TestCase):
         self.commit("Merge main with hand edits")
         self.write("src/other.rs", "pub fn other() -> u8 { 1 }\n")
         (self.root / TEST_PATH).unlink()
-        self.commit("Undo the hand edits of the merge")
+        self.commit("Undo the hand edits of the merge\n\ntest-removed: checks_value (Fixture: the revert drops it.)")
         self.write(TEST_PATH, TEST)
         self.commit("Add failing test")
         self.write("src/other.rs", "pub fn other() -> u8 { 2 }\n")
@@ -208,7 +208,8 @@ class TestFirst(unittest.TestCase):
         self.write(TEST_PATH, "#[test]\nfn new_one() {}\n")
         self.write(SOURCE, FIX)
         mixed = self.commit("Swap the test and change the code\n\ntest-removed: old_one (Fixture: the swap drops it.)")
-        self.git("revert", "--no-edit", mixed)
+        self.git("revert", "--no-commit", mixed)
+        self.commit("Revert the swap\n\ntest-removed: new_one (Fixture: the revert drops it.)")
         self.expect(0, base=base)
 
     def test_lock_bump_hidden_behind_a_dev_dependency_fails(self):
@@ -403,7 +404,8 @@ class TestFirst(unittest.TestCase):
         context += "pub fn unrelated() {}\n"
         self.write(SOURCE, FIX + context)
         self.commit("Add unrelated function in the same source file")
-        self.git("revert", "--no-edit", mixed)
+        self.git("revert", "--no-commit", mixed)
+        self.commit("Revert the mixed commit\n\ntest-removed: checks_value (Fixture: the revert drops it.)")
         self.write(TEST_PATH, TEST)
         self.commit("Restore failing test")
         self.write(SOURCE, FIX + context)
@@ -416,7 +418,7 @@ class TestFirst(unittest.TestCase):
         self.commit("Revise the fix")
         self.write(SOURCE, PRODUCTION)
         (self.root / TEST_PATH).unlink()
-        self.commit(f"Revert {mixed[:7]} and its follow-up")
+        self.commit(f"Revert {mixed[:7]} and its follow-up\n\ntest-removed: checks_value (Fixture: the revert drops it.)")
         self.write(TEST_PATH, TEST)
         self.commit("Restore failing test")
         self.write(SOURCE, FIX)
