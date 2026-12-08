@@ -1483,6 +1483,45 @@ mod tests {
     }
 
     #[test]
+    fn a_thai_name_the_line_breaker_can_break_gets_no_fallback_break() {
+        // Real words with no space: the line breaker finds every word boundary, so the fallback
+        // break (which would fall between `ค` and `วาม` at the 40th character) is never added.
+        let name = "ผลการดำเนินงานความถูกต้อง".repeat(6);
+        assert_eq!(thai_breaks(&name, 40), name);
+    }
+
+    #[test]
+    fn a_thai_stretch_with_no_break_is_cut_from_where_it_starts() {
+        // After real words, a run with no break point is counted from its own start, and still
+        // gets a break every 40 characters.
+        let lead = "ผลการดำเนินงาน";
+        let name = format!("{lead}{}", "ก".repeat(120));
+        let out = thai_breaks(&name, 40);
+        let first = out.chars().position(|c| c == '\u{200B}').expect("a break");
+        assert!(first >= lead.chars().count() + 30, "first break at {first}");
+        let cuts = out.matches('\u{200B}').count();
+        assert!((2..=4).contains(&cuts), "{cuts} breaks");
+        let long = "ก\u{0E48}".repeat(300);
+        assert!(thai_breaks(&long, 40).matches('\u{200B}').count() >= 10);
+    }
+
+    #[test]
+    fn a_long_thai_number_after_a_nearly_full_line_gets_a_break_before_it() {
+        for digits in [39usize, 40, 60] {
+            let name = format!("{}{}", "ก".repeat(30), "๑".repeat(digits));
+            let out = thai_breaks(&name, 40);
+            let at = out.chars().position(|c| c == '\u{200B}');
+            assert_eq!(at, Some(30), "{digits} digits: {out:?}");
+        }
+        // A number that is not as long as a line (a year) stays on the line with what came
+        // before it.
+        for digits in [4usize, 20, 38] {
+            let short = format!("{}{}", "ก".repeat(37), "๑".repeat(digits));
+            assert_eq!(thai_breaks(&short, 40), short, "{digits} digits");
+        }
+    }
+
+    #[test]
     fn a_figure_with_a_thai_unit_word_is_reserved_its_width() {
         // The renderer's retry would hide a missing reservation, so check the template's input:
         // the figure, which the cell's column is made as wide as; the Thai unit word may break.

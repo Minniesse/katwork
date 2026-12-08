@@ -1346,6 +1346,14 @@ fn a_unit_over_a_unit_after_a_figure_is_never_broken_inside() {
 }
 
 #[test]
+fn a_squared_unit_after_a_slash_is_never_broken_inside() {
+    // A superscript digit after the unit is not the start of the next figure.
+    for run in ["9.8m/s\u{00B2}", "2,000/m\u{00B2}", "12.5mg/m\u{00B2}"] {
+        assert_eq!(pieces(run), [run], "{run}");
+    }
+}
+
+#[test]
 fn a_tilde_between_two_figures_is_a_range_and_never_leads_the_second() {
     // `5~10` is "5 to 10": a break goes after the tilde, never before it, which would show
     // `~10`, "about 10".

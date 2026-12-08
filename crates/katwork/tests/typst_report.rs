@@ -2338,6 +2338,20 @@ fn a_long_footnote_file_name_of_thai_with_no_break_point_renders_instead_of_over
     }
 }
 
+#[test]
+fn a_footnote_name_nearly_full_before_a_long_thai_number_renders() {
+    let id = CitationId::new();
+    let thai_claim = claim("ค่าน้ำ 12.5 บาท", "number", &[id]);
+    for (lead, digits) in [(39, 39), (39, 45), (39, 60)] {
+        let display = format!("{}{}", "ก".repeat(lead), "๑".repeat(digits));
+        let c = content(json!([para(vec![json!("ผู้ใหญ่ "), thai_claim.clone()])]));
+        let rendered = render_pdf_report(&c, &[row(id, &display)], &DocLimits::default())
+            .unwrap_or_else(|e| panic!("{lead}+{digits}: {e:?}"));
+        assert!(all_pages_ok(&rendered.bytes), "{lead}+{digits}");
+        assert!(widest_line(&pdf_text(&rendered.bytes)) <= RIGHT_MARGIN + 1.0);
+    }
+}
+
 #[sqlx::test]
 async fn a_word_joiner_in_report_content_is_stripped_not_refused(
     opts: PgPoolOptions,
