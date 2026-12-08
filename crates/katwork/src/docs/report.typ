@@ -63,6 +63,9 @@
       let syllable = measure("\u{0e01}\u{0e35}\u{0e49}").width
       let words(c) = plain(c).replace("\u{200b}", " ").split(" ")
       let word(c) = words(c).map(w => if thai(w) { syllable } else { measure(w).width })
+      // The same, with each cell measured in the style it is drawn in: the header row is bold.
+      let word_drawn(i, c) = words(c).map(w => if thai(w) { syllable } else if b.head and i == 0 { measure(strong(w)).width } else { measure(w).width })
+      let widest_drawn = range(n).map(j => calc.max(0pt, ..b.rows.enumerate().map(((i, r)) => calc.max(0pt, ..word_drawn(i, r.at(j))))))
       let widest = range(n).map(j => calc.max(0pt, ..b.rows.map(r => calc.max(0pt, ..word(r.at(j))))))
       // Whole tokens only where every column still keeps its widest word, else the pieces.
       let room = range(n).map(j => calc.max(whole.at(j), widest.at(j)) + 4pt).sum() <= size.width
@@ -77,12 +80,12 @@
       let wide = data.wide.at(str(b.group), default: none)
       let roomy = if wide == none { none } else {
         let c = with(wide)
-        let floor = c.enumerate().map(((j, w)) => if w == auto { widest.at(j) + 4pt } else { w })
+        let floor = c.enumerate().map(((j, w)) => if w == auto { widest_drawn.at(j) + 4pt } else { w })
         // The widest word of Thai text is not known here (`widest` counts a word as one syllable).
         let thai_auto = range(n).any(j => c.at(j) == auto and b.rows.any(r => thai(plain(r.at(j)))))
         // Typst shares the room between two auto columns, so one of them may get less than its widest
         // word: only one auto column with text may be left.
-        let autos = c.enumerate().filter(((j, w)) => w == auto and widest.at(j) > 0pt).len()
+        let autos = c.enumerate().filter(((j, w)) => w == auto and widest_drawn.at(j) > 0pt).len()
         if floor.sum() <= size.width and not thai_auto and autos <= 1 { c } else { none }
       }
       let columns = if need == none { pick(room and not data.fixed.contains(b.group)) }
