@@ -394,6 +394,8 @@ thread_local! {
 #[cfg(test)]
 thread_local! {
     static DRAWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The documents `draw` compiled on this thread, in order (a test reads what was exported).
+    static DRAWN: std::cell::RefCell<Vec<PagedDocument>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// `text` with the space between a figure and a listed unit after it (`FIGURE_UNITS`: `12 kg`)
@@ -1327,6 +1329,8 @@ fn draw(
     };
     // Warnings are dropped: they can quote content.
     let document = compiled.output.map_err(|_| DocError::Internal)?;
+    #[cfg(test)]
+    DRAWN.with(|drawn| drawn.borrow_mut().push(document.clone()));
     *seen = scan(&document);
     after_compile(document.pages().len(), limits)?;
     if seen.crossings {
@@ -2091,6 +2095,12 @@ mod tests {
         fixed: &[usize],
         need: &BTreeMap<usize, Vec<f64>>,
     ) -> (Vec<(String, f64)>, Vec<f64>) {
+        let world = ReportWorld::new(data(c, &[], fixed, need).unwrap().0);
+        top_row_of(&typst::compile::<PagedDocument>(&world).output.unwrap())
+    }
+
+    /// `top_row` of a compiled document.
+    fn top_row_of(document: &PagedDocument) -> (Vec<(String, f64)>, Vec<f64>) {
         type Texts = Vec<(String, f64, f64)>;
         type Rules = Vec<(f64, f64, f64)>;
         fn walk(frame: &Frame, ts: Transform, texts: &mut Texts, rules: &mut Rules) {
@@ -2119,8 +2129,6 @@ mod tests {
                 }
             }
         }
-        let world = ReportWorld::new(data(c, &[], fixed, need).unwrap().0);
-        let document = typst::compile::<PagedDocument>(&world).output.unwrap();
         let (mut texts, mut rules) = (Vec::new(), Vec::new());
         walk(
             &document.pages()[0].frame,
@@ -2148,6 +2156,9 @@ mod tests {
             .collect();
         (items, xs)
     }
+
+    /// A word only the second table holds, in both reports (the first holds dates).
+    const SECOND_MARK: &str = "foxtrot";
 
     /// The first table is drawn on the retry as on the two-table report's own first draw (its
     /// rows, its break, its widths and every rule), whichever retry the second table needs, and
@@ -2180,6 +2191,7 @@ mod tests {
                 .filter(|cell| cell[0].as_str().unwrap().contains(fragment))
                 .count()
         };
+        let second_json = second.to_string();
         let both = two_tables(first.clone(), second);
         let (before, before_rules) = top_row(&both, &[], &BTreeMap::new());
         assert_eq!(before_rules.len(), cells + 1, "{before_rules:?}");
@@ -2190,7 +2202,7 @@ mod tests {
                 .iter()
                 .filter(|t| t.contains(fragment.as_str()))
                 .count();
-            assert!(n >= expected(fragment), "{fragment} not drawn: {names:?}");
+            assert_eq!(n, expected(fragment), "{fragment} not drawn: {names:?}");
         }
         // The retry the renderer makes: the second table is group 1, the first is group 0.
         let (fixed, need) = first_scan(&both).fallback(&DocError::TooComplex("overflow"));
@@ -2205,8 +2217,42 @@ mod tests {
         let (retry, retry_rules) = top_row(&both, &fixed, &need);
         assert_eq!(retry, before, "the first table's text moved");
         assert_eq!(retry_rules, before_rules, "a rule of the first table moved");
+        // What the renderer itself drew and exported: two draws, the first one's first table is
+        // the second one's, cell by cell, and the exported PDF holds both tables.
+        DRAWS.with(|draws| draws.set(0));
+        DRAWN.with(|drawn| drawn.borrow_mut().clear());
         let rendered =
             render_pdf_report(&both, &[], &DocLimits::default()).expect("the report renders");
+        assert_eq!(DRAWS.with(|draws| draws.get()), 2, "no retry was made");
+        let drawn = DRAWN.with(|drawn| drawn.borrow().clone());
+        assert_eq!(drawn.len(), 2);
+        let (first_text, first_rules) = top_row_of(&drawn[0]);
+        let (exported, exported_rules) = top_row_of(&drawn[1]);
+        assert_eq!(
+            first_rules, before_rules,
+            "the first draw is not the baseline"
+        );
+        assert_eq!(
+            exported, first_text,
+            "the exported first table's text moved"
+        );
+        assert_eq!(
+            exported_rules, first_rules,
+            "a rule of the exported first table moved"
+        );
+        for (i, cell) in first.as_array().unwrap().iter().enumerate() {
+            let held: Vec<&str> = exported
+                .iter()
+                .filter(|t| t.1 >= exported_rules[i] - 0.01 && t.1 < exported_rules[i + 1] - 0.01)
+                .map(|t| t.0.as_str())
+                .collect();
+            for fragment in cell[0].as_str().unwrap().split('\u{2013}') {
+                assert!(
+                    held.iter().any(|t| t.contains(fragment)),
+                    "cell {i} lost {fragment}: {held:?}"
+                );
+            }
+        }
         let read =
             crate::docs::extract(MediaKind::Pdf, &rendered.bytes, &DocLimits::default()).unwrap();
         let text: String = read
@@ -2215,13 +2261,17 @@ mod tests {
             .map(|b| b.text.as_str())
             .collect::<Vec<_>>()
             .join("\n");
+        let second_json = second_json.as_str();
         for fragment in &fragments {
-            let drawn = text.matches(fragment.as_str()).count();
-            assert!(
-                drawn >= expected(fragment),
-                "{fragment} is in the PDF {drawn} times: {text}"
-            );
+            let in_pdf = text.matches(fragment.as_str()).count();
+            let wanted = expected(fragment) + second_json.matches(fragment.as_str()).count();
+            assert_eq!(in_pdf, wanted, "{fragment} in the PDF: {text}");
         }
+        assert_eq!(
+            text.matches(SECOND_MARK).count(),
+            second_json.matches(SECOND_MARK).count(),
+            "the second table's content is not in the PDF: {text}"
+        );
     }
 
     /// The rows of the first table: four ranges, as in the reproducer of the review, and eight.
@@ -2234,7 +2284,7 @@ mod tests {
 
     #[test]
     fn an_untouched_narrow_table_keeps_its_first_draw_on_the_measured_width_retry() {
-        let adjacent = crossing_table("1/2/2569\u{2013}31/12/2569", 36);
+        let adjacent = crossing_table("5/6/2570\u{2013}30/11/2570", 36);
         for first in narrow_rows() {
             assert_an_untouched_table_keeps_its_first_draw(first, adjacent.clone(), true);
         }
