@@ -200,7 +200,8 @@ fn soften(text: &str, fit: usize) -> String {
 /// The stretches are Typst's own (`LineSegmenter::new_lstm`, as `typst-layout` calls it), so a
 /// name of real Thai words wraps only between words; a long file name with no break
 /// (`ก่ก่ก่…`) would otherwise run off the page and be refused. A break opportunity is taken only
-/// when the line is full, so words it can break are unchanged.
+/// when the line is full, so words it can break are unchanged. A number of `fit - 1` digits or
+/// more gets a break before it, so it moves to a line of its own.
 fn thai_breaks(text: &str, fit: usize) -> String {
     use icu_segmenter::{LineSegmenter, LineSegmenterBorrowed, options::LineBreakOptions};
     static SEGMENTER: std::sync::LazyLock<LineSegmenterBorrowed<'static>> =
@@ -238,7 +239,13 @@ fn cut_thai(stretch: &str, fit: usize, out: &mut String) {
                 || ('\u{0E40}'..='\u{0E44}').contains(&c)
                 || (digit(c) && (run == 0 || run >= fit));
             let leading = before.is_some_and(|b| ('\u{0E40}'..='\u{0E44}').contains(&b));
-            if starts && since >= fit && before.is_some_and(thai) && !leading {
+            // The first digit of a number about as long as a line: it will not fit beside the
+            // Thai before it (a year does, and is left there).
+            let long = digit(c)
+                && run == 0
+                && since > 0
+                && chars[i..].iter().take_while(|&&d| digit(d)).count() >= fit - 1;
+            if starts && (since >= fit || long) && before.is_some_and(thai) && !leading {
                 out.push('\u{200B}');
                 since = 0;
                 run = 0;
