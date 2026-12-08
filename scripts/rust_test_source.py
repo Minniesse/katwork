@@ -33,9 +33,11 @@ def strip(src):
                     j += 1
             blank(i, j)
             i = j
-        elif c == 'r' and re.match(r'r#*"', src[i:i + 40]) and not (i and (src[i - 1].isalnum() or src[i - 1] == '_')):
-            hashes = len(re.match(r'r(#*)"', src[i:i + 40]).group(1))
-            end = src.find('"' + '#' * hashes, i + 2 + hashes)
+        elif c in 'rbc' and re.match(r'(?:br|cr|r)#*"', src[i:i + 40]) and not (
+                i and (src[i - 1].isalnum() or src[i - 1] == '_')):
+            raw = re.match(r'(?:br|cr|r)(#*)"', src[i:i + 40])
+            hashes = len(raw.group(1))
+            end = src.find('"' + '#' * hashes, i + raw.end())
             end = n if end < 0 else end + 1 + hashes
             blank(i, end)
             i = end

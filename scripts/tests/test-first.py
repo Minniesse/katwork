@@ -607,7 +607,7 @@ class TestFirst(unittest.TestCase):
             self.commit(f"Add {name}")
         self.git("switch", "-q", "main")
         base = self.git("rev-parse", "HEAD")
-        self.git("merge", "--no-commit", "one", "two")
+        self.git("merge", "--no-ff", "--no-commit", "one", "two")
         (self.root / TEST_PATH).unlink()
         self.commit("Octopus merge that drops a test")
         output = self.expect(1, base=base)
