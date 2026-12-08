@@ -13,7 +13,7 @@ replay() {
   if ! git cat-file -e "$merge^2" 2>/dev/null; then
     echo "replay $merge: merge commit not in this checkout (fetch-depth 0 needed)"; fail=1; return
   fi
-  out="$(python3 -IB "$guard/check-test-first.py" "$merge^1" "$merge^2" 2>&1)"
+  out="$(python3 -IB -- "$guard/check-test-first.py" "$merge^1" "$merge^2" 2>&1)"
   rc=$?
   if [ "$rc" -eq 0 ]; then
     echo "replay $merge: check exited 0, expected a failure"; fail=1

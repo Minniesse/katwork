@@ -139,16 +139,6 @@ jobs:
             git show HEAD^1:scripts/rust_test_source.py > "$guard/rust_test_source.py"
           fi
           python3 -IB "$guard/check-test-first.py" HEAD^1 HEAD^2
-          # Replay the guard on two merged ranges that dropped tests; each must fail and name the
-          # removing commit and its tests: #279 (aacab18: b170dc1 dropped four tests) and #277
-          # (a11c528: f79947b dropped well_formed_thai_is_never_refused_as_stray) (#288).
-          bash scripts/check-test-first-replay.sh "$guard"
-          # Replay again with the PR's own guard (HEAD^2), so a PR that weakens the guard fails here.
-          own="$RUNNER_TEMP/test-first-own"
-          mkdir -p "$own"
-          git show HEAD^2:scripts/check-test-first.py > "$own/check-test-first.py"
-          git show HEAD^2:scripts/rust_test_source.py > "$own/rust_test_source.py"
-          bash scripts/check-test-first-replay.sh "$own"
       - run: bash scripts/ci-rust.sh
       # Only the test targets whose source files the pull request changes run here (a changed
       # tests/support or manifest selects every target of its crate; a root manifest or lock
@@ -274,6 +264,20 @@ jobs:
       - name: Clean up Docker test resources
         if: always() && contains(fromJSON('["success","failure","cancelled"]'), steps.postgres.outcome)
         run: bash scripts/ci-cleanup.sh
+
+  # The guard of the checkout itself (on a pull request the merge with the base, so what lands on
+  # main; on a push to main, HEAD) must still fail on two merged ranges that dropped tests, and name
+  # the removing commit and its tests (#288). The policy check above stays on the base guard.
+  test-first-replay:
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","agentos"]') || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          clean: true
+          fetch-depth: 0
+      - name: "Replay the test-removed check on the #279 and #277 merges"
+        run: bash scripts/check-test-first-replay.sh
 
   msrv:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","agentos"]') || 'ubuntu-latest' }}
