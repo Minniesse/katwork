@@ -493,6 +493,56 @@ class TestFirst(unittest.TestCase):
         self.commit("Add tests and document the command")
         self.expect(0)
 
+    THREE = "".join(f"#[test]\nfn dropped_{n}() {{}}\n" for n in "abc")
+
+    def three_red_tests(self):
+        self.write(TEST_PATH, self.THREE)
+        return self.commit("Add three failing tests")
+
+    def drop_three(self, trailer):
+        """The real case: a fix waived with test-first: n/a deletes the three tests."""
+        self.write(SOURCE, FIX)
+        (self.root / TEST_PATH).unlink()
+        return self.commit(f"Fix return value\n\n{OPT_OUT}\n{trailer}")
+
+    def test_waiver_does_not_cover_removed_tests(self):
+        base = self.three_red_tests()
+        dropped = self.drop_three("")
+        output = self.expect(1, violation=dropped, path="dropped_a", base=base)
+        for name in ("dropped_b", "dropped_c"):
+            self.assertIn(name, output)
+
+    def test_every_removed_test_named_passes(self):
+        base = self.three_red_tests()
+        self.drop_three("".join(f"test-removed: dropped_{n} (Fixture: duplicate coverage.)\n" for n in "abc"))
+        self.expect(0, base=base)
+
+    def test_one_removal_line_missing_names_that_test(self):
+        base = self.three_red_tests()
+        dropped = self.drop_three("".join(f"test-removed: dropped_{n} (Fixture: duplicate.)\n" for n in "ab"))
+        output = self.expect(1, violation=dropped, path="dropped_c", base=base)
+        self.assertNotIn("dropped_a", output)
+
+    def test_removal_line_needs_a_reason(self):
+        base = self.three_red_tests()
+        dropped = self.drop_three("test-removed: dropped_a ( )\n")
+        self.expect(1, violation=dropped, path="dropped_a", base=base)
+
+    def test_moving_tests_to_another_file_is_not_a_removal(self):
+        base = self.three_red_tests()
+        self.git("mv", TEST_PATH, "tests/moved.rs")
+        self.commit("Move the tests")
+        self.write("tests/moved.rs", self.THREE.replace("{}", "{ assert!(true); }"))
+        self.commit("Edit the moved tests")
+        self.expect(0, base=base)
+
+    def test_removing_an_inline_async_test_fails(self):
+        self.write(SOURCE, PRODUCTION + "#[tokio::test]\nasync fn inline_one() {}\n")
+        base = self.commit("Add inline async test")
+        self.write(SOURCE, PRODUCTION)
+        dropped = self.commit("Drop the async test")
+        self.expect(1, violation=dropped, path="inline_one", base=base)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
