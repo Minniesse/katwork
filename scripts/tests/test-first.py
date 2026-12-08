@@ -702,6 +702,48 @@ class TestFirst(unittest.TestCase):
         dropped = self.commit("Replace the test with a long raw string")
         self.expect(1, violation=dropped, path="shared", base=before)
 
+    def test_a_test_moved_between_two_conflict_hunks_is_not_removed(self):
+        shared = lambda number: f"#[test]\nfn shared() {{ assert_eq!(2 * {number}, 4); }}\n"
+        build = lambda alpha, beta: alpha + self.FILLER + beta
+        self.write("tests/it.rs", build(shared(2), "fn helper() -> i32 { 4 }\n"))
+        self.commit("Add a test and a helper")
+        self.git("branch", "side")
+        self.write("tests/it.rs", build("// moved\n", shared(2)))
+        current_base = self.commit("Main moves the test")
+        self.git("switch", "-q", "side")
+        self.write("tests/it.rs", build(shared(3), "fn helper() -> i32 { 3 }\n"))
+        self.commit("PR edits both")
+        self.conflict("main")
+        self.write("tests/it.rs", build("// moved\n", shared(3)))
+        self.commit("Merge main and keep the moved test")
+        self.expect(0, base=current_base)
+
+    def attribute_and_function_conflict(self):
+        docs = "".join(f"/// doc {n}\n" for n in range(12))
+        build = lambda attribute, name: f"{attribute}\n{docs}fn {name}() {{}}\n"
+        self.write("tests/it.rs", build("#[inline]", "helper"))
+        self.commit("Add helper")
+        self.git("branch", "side")
+        self.write("tests/it.rs", build("#[test]", "main_test"))
+        current_base = self.commit("Main makes a test")
+        self.git("switch", "-q", "side")
+        self.write("tests/it.rs", build("#[allow(dead_code)]", "side_helper"))
+        self.commit("PR renames the helper")
+        self.conflict("main")
+        return build, current_base
+
+    def test_taking_main_whole_after_an_attribute_conflict_keeps_its_test(self):
+        build, current_base = self.attribute_and_function_conflict()
+        self.write("tests/it.rs", build("#[test]", "main_test"))
+        self.commit("Merge main, keep its test")
+        self.expect(0, base=current_base)
+
+    def test_pairing_main_attribute_with_the_other_function_loses_its_test(self):
+        build, current_base = self.attribute_and_function_conflict()
+        self.write("tests/it.rs", build("#[test]", "side_helper"))
+        merge = self.commit("Merge main, mix the two sides")
+        self.expect(1, violation=merge, path="main_test", base=current_base)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
