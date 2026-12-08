@@ -1260,6 +1260,46 @@ fn a_dash_breaks_only_between_two_whole_dates_and_only_in_a_short_span() {
 }
 
 #[test]
+fn a_date_range_with_a_month_name_is_found_whole_with_the_offset_after_its_dash() {
+    let range = |text: &str| {
+        let chars = text.chars().count();
+        let dash = text
+            .chars()
+            .position(|c| matches!(c, '\u{2013}' | '\u{2014}'))
+            .unwrap();
+        (0, chars, dash + 1)
+    };
+    // With spaces, without, with an em dash and in full month names: one range of the whole span.
+    for text in [
+        "1 ม.ค. 2569\u{2013}31 ธ.ค. 2569",
+        "1ม.ค.2569\u{2013}31ธ.ค.2569",
+        "1 ม.ค. 2569\u{2014}31 ธ.ค. 2569",
+        "5 กุมภาพันธ์ 2568\u{2013}28 มีนาคม 2569",
+    ] {
+        assert_eq!(month_date_ranges(text), [range(text)], "{text}");
+    }
+    // A range around which there are words: the offsets are those of the whole text.
+    let text = "ระหว่าง 1 ม.ค. 2569\u{2013}31 ธ.ค. 2569 โดยรวม";
+    let start = "ระหว่าง ".chars().count();
+    let (_, end, dash) = range("1 ม.ค. 2569\u{2013}31 ธ.ค. 2569");
+    assert_eq!(
+        month_date_ranges(text),
+        [(start, start + end, start + dash)]
+    );
+    // Not ranges of a month name: the digits and the dates without letters are `figure_breaks`'s,
+    // a single date and a pair of years have no dash between two dates.
+    for text in [
+        "1/2/2569\u{2013}31/12/2569",
+        "\u{0E51}/\u{0E52}/\u{0E52}\u{0E55}\u{0E56}\u{0E59}\u{2013}\u{0E53}\u{0E51}/\u{0E51}\u{0E52}/\u{0E52}\u{0E55}\u{0E56}\u{0E59}",
+        "1 ม.ค. 2569",
+        "ปี 2019\u{2013}2023",
+        "1 ม.ค.\u{2013}2569",
+    ] {
+        assert_eq!(month_date_ranges(text), [], "{text}");
+    }
+}
+
+#[test]
 fn the_parts_of_a_date_are_no_figures_of_their_own_where_letters_touch_it() {
     // Without the filter the day of the date is a figure too, `-9` stays together and the dash
     // no longer breaks from the day; with it only the date is.

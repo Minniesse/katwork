@@ -1487,7 +1487,7 @@ mod tests {
         // The renderer's retry would hide a missing reservation, so check the template's input:
         // the figure, which the cell's column is made as wide as; the Thai unit word may break.
         for figure in ["1,000บาท", "๑,๒๓๔บาท", "12,345,678บาท"] {
-            let found = cell_figures(&[Inline::Text(figure.to_owned())], 40, false);
+            let found = cell_figures(&[Inline::Text(figure.to_owned())], 40, Draw::Old);
             let pieces: Vec<String> = found
                 .as_array()
                 .unwrap()
@@ -1729,6 +1729,7 @@ mod tests {
                 runs: Vec::new(),
                 current,
                 differs: Vec::new(),
+                tied: false,
                 label: Label::new(PicoStr::intern("kw-table")).expect("a label"),
                 cells: std::mem::take(&mut cells),
                 cell: None,
@@ -1776,6 +1777,16 @@ mod tests {
         fixed: &[usize],
         need: &BTreeMap<usize, Vec<f64>>,
     ) -> Vec<String> {
+        drawn_text_with(c, fixed, need, false)
+    }
+
+    /// `drawn_text`, for the redraw of a report whose draw with tied dates was refused (`untie`).
+    fn drawn_text_with(
+        c: &DocContent,
+        fixed: &[usize],
+        need: &BTreeMap<usize, Vec<f64>>,
+        untie: bool,
+    ) -> Vec<String> {
         fn items(frame: &Frame, out: &mut Vec<String>) {
             for (_, item) in frame.items() {
                 match item {
@@ -1785,7 +1796,7 @@ mod tests {
                 }
             }
         }
-        let world = ReportWorld::new(data(c, &[], fixed, need).unwrap().0);
+        let world = ReportWorld::new(data(c, &[], fixed, need, untie).unwrap().0);
         let document = typst::compile::<PagedDocument>(&world).output.unwrap();
         let mut out = Vec::new();
         for page in document.pages() {
@@ -1823,7 +1834,7 @@ mod tests {
                 }
             }
         }
-        let world = ReportWorld::new(data(c, &[], fixed, need).unwrap().0);
+        let world = ReportWorld::new(data(c, &[], fixed, need, false).unwrap().0);
         let document = typst::compile::<PagedDocument>(&world).output.unwrap();
         let mut out = Vec::new();
         walk(&document.pages()[0].frame, Transform::identity(), &mut out);
@@ -1871,6 +1882,63 @@ mod tests {
         // A table with room for every range whole (long prose wraps beside it) never hints one.
         let roomy = table_of(json!([[[PROSE9.repeat(6)], [RANGE]]]));
         assert!(!hints_a_range(&drawn_text(&roomy, &[], &BTreeMap::new())));
+    }
+
+    #[test]
+    fn only_the_first_draw_of_a_table_that_cannot_fit_a_line_ties_the_dates_of_a_month_range() {
+        // The dates of the range are tied by no-break spaces on the first draw alone.
+        let tied = |drawn: &[String]| drawn.iter().any(|t| t.contains('\u{A0}'));
+        let range = "1 \u{0E21}.\u{0E04}. 2569\u{2013}31 \u{0E18}.\u{0E04}. 2569";
+        let row =
+            |cells: usize| serde_json::Value::Array((0..cells).map(|_| json!([range])).collect());
+        let six = table_of(json!([row(6)]));
+        assert!(tied(&drawn_text(&six, &[], &BTreeMap::new())));
+        assert!(!tied(&drawn_text(&six, &[0], &BTreeMap::new())));
+        let need = BTreeMap::from([(0, vec![50.0; 6])]);
+        assert!(!tied(&drawn_text(&six, &[], &need)));
+        assert!(!tied(&drawn_text(&six, &[0], &need)));
+        // Two ranges fit on one line: drawn as before.
+        let two = table_of(json!([row(2)]));
+        assert!(!tied(&drawn_text(&two, &[], &BTreeMap::new())));
+        // Eight ranges in full month names are wider than the page with each date whole: as before.
+        let full = "1 \u{0E21}\u{0E01}\u{0E23}\u{0E32}\u{0E04}\u{0E21} 2569\u{2013}31 \u{0E18}\u{0E31}\u{0E19}\u{0E27}\u{0E32}\u{0E04}\u{0E21} 2569";
+        let wide: Vec<serde_json::Value> = (0..8).map(|_| json!([full])).collect();
+        assert!(!tied(&drawn_text(
+            &table_of(json!([wide])),
+            &[],
+            &BTreeMap::new()
+        )));
+    }
+
+    #[test]
+    fn a_refused_draw_with_tied_dates_is_drawn_again_as_it_was_before() {
+        let tied = |drawn: &[String]| drawn.iter().any(|t| t.contains('\u{A0}'));
+        let range = "1 \u{0E21}.\u{0E04}. 2569\u{2013}31 \u{0E18}.\u{0E04}. 2569";
+        let ranges: Vec<serde_json::Value> = (0..6).map(|_| json!([range])).collect();
+        // The second table is refused whatever is tried: an unbreakable Thai word.
+        let c: DocContent = serde_json::from_value(json!({"blocks": [
+            {"type": "table", "header": [], "rows": [ranges.clone()]},
+            {"type": "table", "header": [], "rows": [[["\u{0e01}".repeat(200)]]]},
+        ]}))
+        .unwrap();
+        // The first draw ties the dates of the first table; the redraw does not.
+        let narrow = table_of(json!([ranges]));
+        assert!(tied(&drawn_text_with(
+            &narrow,
+            &[],
+            &BTreeMap::new(),
+            false
+        )));
+        assert!(!tied(&drawn_text_with(
+            &narrow,
+            &[],
+            &BTreeMap::new(),
+            true
+        )));
+        DRAWS.with(|draws| draws.set(0));
+        let refused = render_pdf_report(&c, &[], &DocLimits::default());
+        assert_eq!(refused.map(|_| ()), Err(DocError::TooComplex("overflow")));
+        assert_eq!(DRAWS.with(|draws| draws.get()), 2);
     }
 
     #[test]
