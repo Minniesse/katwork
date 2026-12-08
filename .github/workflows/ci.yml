@@ -139,6 +139,10 @@ jobs:
             git show HEAD^1:scripts/rust_test_source.py > "$guard/rust_test_source.py"
           fi
           python3 -IB "$guard/check-test-first.py" HEAD^1 HEAD^2
+          # Replay the guard on two merged ranges that dropped tests; each must fail and name the
+          # removing commit and its tests: #279 (aacab18: b170dc1 dropped four tests) and #277
+          # (a11c528: f79947b dropped well_formed_thai_is_never_refused_as_stray) (#288).
+          bash scripts/check-test-first-replay.sh "$guard"
       - run: bash scripts/ci-rust.sh
       # Only the test targets whose source files the pull request changes run here (a changed
       # tests/support or manifest selects every target of its crate; a root manifest or lock
