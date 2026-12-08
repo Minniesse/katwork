@@ -207,7 +207,7 @@ class TestFirst(unittest.TestCase):
         base = self.commit("Add test")
         self.write(TEST_PATH, "#[test]\nfn new_one() {}\n")
         self.write(SOURCE, FIX)
-        mixed = self.commit("Swap the test and change the code")
+        mixed = self.commit("Swap the test and change the code\n\ntest-removed: old_one (Fixture: the swap drops it.)")
         self.git("revert", "--no-edit", mixed)
         self.expect(0, base=base)
 

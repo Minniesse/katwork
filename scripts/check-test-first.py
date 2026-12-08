@@ -10,7 +10,11 @@ For a conflict the author resolved by hand, code counts only if the result match
 Limits: test names are counted without their module path, so deleting a test and adding another of
 the same name elsewhere looks like a move. The check sees each commit alone, not the order of
 commits: code in one commit followed by its test in the next passes, so a green check does not
-prove that the test failed first (A-070 is still a review rule). To repair a pushed mixed commit,
+prove that the test failed first (A-070 is still a review rule).
+
+A commit that removes a Rust test function (a name that occurs less often after the commit, over
+all files, so a move or rename is no removal) fails unless its message has a line
+`test-removed: <name> (<reason>)` for each removed name. `test-first: n/a` does not cover this. To repair a pushed mixed commit,
 restore its paths (for a merge: to the automatic merge) and replay the tests and the fix
 separately; to waive one, put `test-first: n/a (<reason>)` on a line of its own in the message.
 """
@@ -26,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from rust_test_source import item_end, match_close, strip
 
 WAIVER = re.compile(r"test-first: n/a \((.*)\)")
+REMOVAL = re.compile(r"test-removed: (\w+) \((.*)\)")
 TEST_ATTRIBUTE = re.compile(r"\s*(?:(?:tokio|sqlx)\s*::\s*)?test(?:\s*\(.*\))?\s*", re.S)
 CFG_TEST = re.compile(r"\s*cfg\s*\(\s*test\s*\)\s*")
 ATTR_START = re.compile(r"#(!?)\s*\[")
@@ -250,6 +255,20 @@ def classify(diff, conflicts=None):
     return tests, code
 
 
+def removed_tests(diff, conflicts=None):
+    """Rust test names that occur less often after the commit than before, over all files."""
+    conflicts = conflicts or {}
+    before, after = Counter(), Counter()
+    for path, (old, new, old_path) in diff.items():
+        if path in conflicts:
+            parents = [sections(path, *state)[1] for state in conflicts[path]]
+            before |= parents[0] | parents[1]
+        else:
+            before += sections(old_path, *old)[1]
+        after += sections(path, *new)[1]
+    return sorted(name for name in (before - after) if not name.startswith(("web:", "fixture:")))
+
+
 def blob_text(state):
     return "" if state[0] == "000000" else git("cat-file", "blob", state[1]).decode("utf-8", "surrogateescape")
 
@@ -304,6 +323,7 @@ def check(base, head):
     # This set excludes everything reachable from the base even for criss-cross merges.
     commits = git("rev-list", "--topo-order", "--reverse", f"{base}..{head}").split()
     violations = {}
+    removals = []
     repaired = 0
     for commit in map(bytes.decode, commits):
         diff, merge, base_tree, conflicts = authored(commit)
@@ -314,6 +334,15 @@ def check(base, head):
                 del violations[earlier]
                 repaired += 1
         message = git("show", "-s", "--format=%B", commit).decode("utf-8", "replace")
+        # The n/a waiver below never covers a removal: each one needs its own test-removed line.
+        named = {line[1] for text in message.splitlines()
+                 if (line := REMOVAL.fullmatch(text)) and waived(line[2])}
+        missing = [name for name in removed_tests(
+            {path: states for path, states in diff.items() if path not in restored}, conflicts)
+            if name not in named]
+        if missing:
+            subject = message.splitlines()[0] if message else ""
+            removals.append(f"{commit[:12]} {subject!r} removes tests {missing!r} without a test-removed line")
         if any((waiver := WAIVER.fullmatch(line)) and waived(waiver[1])
                for line in message.splitlines()):
             continue
@@ -324,10 +353,16 @@ def check(base, head):
     for commit, (_, tests, code, _, _) in violations.items():
         subject = git("show", "-s", "--format=%s", commit).decode("utf-8", "replace").strip()
         print(f"{commit[:12]} {subject!r} adds tests {tests!r} and changes non-test code {code!r}")
-    if violations:
-        print(f"test-first: FAIL ({len(violations)} mixed, {repaired} reverted)")
-        print("Commit the failing tests first. To repair a pushed commit, revert it and replay "
-              "the tests and fix separately. For an exception, use test-first: n/a (<reason>).")
+    for removal in removals:
+        print(removal)
+    if violations or removals:
+        print(f"test-first: FAIL ({len(violations)} mixed, {len(removals)} removing, {repaired} reverted)")
+        if violations:
+            print("Commit the failing tests first. To repair a pushed commit, revert it and replay "
+                  "the tests and fix separately. For an exception, use test-first: n/a (<reason>).")
+        if removals:
+            print("Name each removed test on a line of the commit message: "
+                  "test-removed: <name> (<reason>). test-first: n/a does not cover removals.")
         return 1
     print(f"test-first: OK ({len(commits)} commits checked, {repaired} reverted)")
     return 0
