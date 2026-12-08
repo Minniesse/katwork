@@ -394,6 +394,10 @@ thread_local! {
 #[cfg(test)]
 thread_local! {
     static DRAWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The documents `draw` compiled on this thread, in order (a test reads what was exported).
+    static DRAWN: std::cell::RefCell<Vec<PagedDocument>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The documents `draw` handed to the PDF export on this thread, in order.
+    static EXPORTED: std::cell::RefCell<Vec<PagedDocument>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// `text` with the space between a figure and a listed unit after it (`FIGURE_UNITS`: `12 kg`)
@@ -1329,6 +1333,8 @@ fn draw(
     };
     // Warnings are dropped: they can quote content.
     let document = compiled.output.map_err(|_| DocError::Internal)?;
+    #[cfg(test)]
+    DRAWN.with(|drawn| drawn.borrow_mut().push(document.clone()));
     *seen = scan(&document);
     after_compile(document.pages().len(), limits)?;
     if seen.crossings {
@@ -1339,6 +1345,8 @@ fn draw(
         standards: PdfStandards::new(&[PdfStandard::A_2b]).map_err(|_| DocError::Internal)?,
         ..PdfOptions::default()
     };
+    #[cfg(test)]
+    EXPORTED.with(|exported| exported.borrow_mut().push(document.clone()));
     let bytes = typst_pdf::pdf(&document, &options).map_err(|_| DocError::Internal)?;
     if bytes.len() as u64 > limits.max_input_bytes {
         return Err(DocError::TooLarge("output"));
@@ -1805,7 +1813,7 @@ mod tests {
 
     #[test]
     fn a_report_with_many_tables_and_one_that_overflows_is_drawn_twice() {
-        let chain = "100,000\u{2192}\u{2013}200,000\u{2192}\u{2013}300,000\u{2192}\u{2013}400,000\u{2192}\u{2013}500,000";
+        let chain = CHAIN;
         let prose = "alpha bravo charlie delta echo foxtrot";
         let mut blocks: Vec<serde_json::Value> = (0..120)
             .map(|_| serde_json::json!({"type": "table", "header": [], "rows": [[["2019\u{2013}2023"], ["alpha bravo"]]]}))
@@ -2081,6 +2089,312 @@ mod tests {
         // A table with room for every range whole (long prose wraps beside it) never hints one.
         let roomy = table_of(json!([[[PROSE9.repeat(6)], [RANGE]]]));
         assert!(!hints_a_range(&drawn_text(&roomy, &[], &BTreeMap::new())));
+    }
+
+    /// A report of two tables: `first`, a narrow row, and `second`, which needs a retry.
+    fn two_tables(first: serde_json::Value, second: serde_json::Value) -> DocContent {
+        serde_json::from_value(json!({"blocks": [
+            {"type": "table", "header": [], "rows": [first]},
+            second,
+        ]}))
+        .unwrap()
+    }
+
+    /// The second table of a report that needs a retry: Thai pairs that cross their rule on the
+    /// first draw, beside a wide header word and `header` figure (in column 3 of 4).
+    fn crossing_table(figure: &str, pairs: usize) -> serde_json::Value {
+        let wide = "WWWWWWWWWW alpha bravo charlie delta echo foxtrot golf hotel india";
+        json!({
+            "type": "table",
+            "header": [[""], [""], [figure], [wide]],
+            "rows": [[["\u{0e01}\u{0e48}".repeat(pairs)], ["alpha bravo charlie"], [""], [""]]],
+        })
+    }
+
+    /// What the first table of `c` (a one-row table at the top of the first page) shows for the
+    /// given retry state: its text items with their x, and the x of each of its vertical rules.
+    /// The table is the rules at the page's top (its row's rules all start at one y and run the
+    /// row's height) and the text between them.
+    fn top_row(
+        c: &DocContent,
+        fixed: &[usize],
+        need: &BTreeMap<usize, Vec<f64>>,
+    ) -> (Vec<(String, f64)>, Vec<f64>) {
+        let world = ReportWorld::new(data(c, &[], fixed, need).unwrap().0);
+        top_row_of(&typst::compile::<PagedDocument>(&world).output.unwrap())
+    }
+
+    /// The x of the vertical rules of each row of tables on the first page of `document`, top
+    /// to bottom (rules that start at the same y are one row).
+    fn rule_rows(document: &PagedDocument) -> Vec<Vec<f64>> {
+        fn walk(frame: &Frame, ts: Transform, out: &mut Vec<(f64, f64)>) {
+            for (pos, item) in frame.items() {
+                match item {
+                    FrameItem::Group(group) => walk(
+                        &group.frame,
+                        ts.pre_concat(Transform::translate(pos.x, pos.y))
+                            .pre_concat(group.transform),
+                        out,
+                    ),
+                    FrameItem::Shape(shape, _) => {
+                        if let Geometry::Line(line) = &shape.geometry
+                            && line.x.to_pt() == 0.0
+                        {
+                            let at = pos.transform(ts);
+                            out.push((at.y.to_pt(), at.x.to_pt()));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut found = Vec::new();
+        walk(
+            &document.pages()[0].frame,
+            Transform::identity(),
+            &mut found,
+        );
+        found.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        let mut rows: Vec<(f64, Vec<f64>)> = Vec::new();
+        for (y, x) in found {
+            match rows.last_mut() {
+                Some((top, xs)) if (*top - y).abs() < 0.01 => {
+                    if !xs.iter().any(|seen| (seen - x).abs() < 0.01) {
+                        xs.push(x);
+                    }
+                }
+                _ => rows.push((y, vec![x])),
+            }
+        }
+        rows.into_iter().map(|r| r.1).collect()
+    }
+
+    /// `top_row` of a compiled document.
+    fn top_row_of(document: &PagedDocument) -> (Vec<(String, f64)>, Vec<f64>) {
+        type Texts = Vec<(String, f64, f64)>;
+        type Rules = Vec<(f64, f64, f64)>;
+        fn walk(frame: &Frame, ts: Transform, texts: &mut Texts, rules: &mut Rules) {
+            for (pos, item) in frame.items() {
+                match item {
+                    FrameItem::Group(group) => walk(
+                        &group.frame,
+                        ts.pre_concat(Transform::translate(pos.x, pos.y))
+                            .pre_concat(group.transform),
+                        texts,
+                        rules,
+                    ),
+                    FrameItem::Text(text) => {
+                        let at = pos.transform(ts);
+                        texts.push((text.text.to_string(), at.x.to_pt(), at.y.to_pt()));
+                    }
+                    FrameItem::Shape(shape, _) => {
+                        if let Geometry::Line(line) = &shape.geometry
+                            && line.x.to_pt() == 0.0
+                        {
+                            let at = pos.transform(ts);
+                            rules.push((at.x.to_pt(), at.y.to_pt(), line.y.to_pt()));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let (mut texts, mut rules) = (Vec::new(), Vec::new());
+        walk(
+            &document.pages()[0].frame,
+            Transform::identity(),
+            &mut texts,
+            &mut rules,
+        );
+        let top = rules.iter().map(|r| r.1).fold(f64::INFINITY, f64::min);
+        let height = rules
+            .iter()
+            .find(|r| (r.1 - top).abs() < 0.01)
+            .expect("the first table draws rules")
+            .2;
+        let mut xs: Vec<f64> = rules
+            .iter()
+            .filter(|r| (r.1 - top).abs() < 0.01)
+            .map(|r| r.0)
+            .collect();
+        xs.sort_by(f64::total_cmp);
+        xs.dedup_by(|a, b| (*a - *b).abs() < 0.01);
+        let items = texts
+            .into_iter()
+            .filter(|t| t.2 > top && t.2 < top + height)
+            .map(|t| (t.0, t.1))
+            .collect();
+        (items, xs)
+    }
+
+    /// A word only the second table holds, in both reports (the first holds dates).
+    const SECOND_MARK: &str = "foxtrot";
+
+    /// The first table is drawn on the retry as on the two-table report's own first draw (its
+    /// rows, its break, its widths and every rule), whichever retry the second table needs, and
+    /// the exported PDF holds it: that is what `fresh` in the template says of a table whose
+    /// own group is not in the retry. `fragments` are the date parts of the first table's cells;
+    /// each must be drawn once per cell.
+    fn assert_an_untouched_table_keeps_its_first_draw(
+        first: serde_json::Value,
+        second: serde_json::Value,
+        crossing: &str,
+        measured: bool,
+    ) {
+        let cells = first.as_array().unwrap().len();
+        let fragments: Vec<String> = first
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|cell| {
+                cell[0]
+                    .as_str()
+                    .unwrap()
+                    .split('\u{2013}')
+                    .map(String::from)
+            })
+            .collect();
+        let expected = |fragment: &str| {
+            first
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|cell| cell[0].as_str().unwrap().contains(fragment))
+                .count()
+        };
+        let second_json = second.to_string();
+        let both = two_tables(first.clone(), second);
+        let (before, before_rules) = top_row(&both, &[], &BTreeMap::new());
+        assert_eq!(before_rules.len(), cells + 1, "{before_rules:?}");
+        let names: Vec<String> = before.iter().map(|t| t.0.clone()).collect();
+        assert!(hints_a_range(&names), "{names:?}");
+        for fragment in &fragments {
+            let n = names
+                .iter()
+                .filter(|t| t.contains(fragment.as_str()))
+                .count();
+            assert_eq!(n, expected(fragment), "{fragment} not drawn: {names:?}");
+        }
+        // The retry the renderer makes: the second table is group 1, the first is group 0.
+        let (fixed, need) = first_scan(&both).fallback(&DocError::TooComplex("overflow"));
+        if measured {
+            assert!(
+                fixed.is_empty() && need.keys().copied().eq([1usize]),
+                "{fixed:?} {need:?}"
+            );
+        } else {
+            assert!(fixed == [1] && need.is_empty(), "{fixed:?} {need:?}");
+        }
+        let (retry, retry_rules) = top_row(&both, &fixed, &need);
+        assert_eq!(retry, before, "the first table's text moved");
+        assert_eq!(retry_rules, before_rules, "a rule of the first table moved");
+        // What the renderer itself drew and exported: two draws, the first one's first table is
+        // the second one's, cell by cell, and the exported PDF holds both tables.
+        DRAWS.with(|draws| draws.set(0));
+        DRAWN.with(|drawn| drawn.borrow_mut().clear());
+        EXPORTED.with(|exported| exported.borrow_mut().clear());
+        let rendered =
+            render_pdf_report(&both, &[], &DocLimits::default()).expect("the report renders");
+        assert_eq!(DRAWS.with(|draws| draws.get()), 2, "no retry was made");
+        let drawn = DRAWN.with(|drawn| drawn.borrow().clone());
+        assert_eq!(drawn.len(), 2);
+        let (first_text, first_rules) = top_row_of(&drawn[0]);
+        let handed = EXPORTED.with(|exported| exported.borrow().clone());
+        assert_eq!(handed.len(), 1, "one draw reached the export");
+        let (exported, exported_rules) = top_row_of(&handed[0]);
+        // The second table is still a table of its own columns in what was exported.
+        let tables = rule_rows(&handed[0]);
+        assert!(
+            tables.len() >= 2 && tables.last().unwrap().len() == 5,
+            "the second table is not a table of four columns: {tables:?}"
+        );
+        assert_eq!(
+            first_rules, before_rules,
+            "the first draw is not the baseline"
+        );
+        assert_eq!(
+            exported, first_text,
+            "the exported first table's text moved"
+        );
+        assert_eq!(
+            exported_rules, first_rules,
+            "a rule of the exported first table moved"
+        );
+        for (i, cell) in first.as_array().unwrap().iter().enumerate() {
+            let held: Vec<&str> = exported
+                .iter()
+                .filter(|t| t.1 >= exported_rules[i] - 0.01 && t.1 < exported_rules[i + 1] - 0.01)
+                .map(|t| t.0.as_str())
+                .collect();
+            for fragment in cell[0].as_str().unwrap().split('\u{2013}') {
+                assert!(
+                    held.iter().any(|t| t.contains(fragment)),
+                    "cell {i} lost {fragment}: {held:?}"
+                );
+            }
+        }
+        let read =
+            crate::docs::extract(MediaKind::Pdf, &rendered.bytes, &DocLimits::default()).unwrap();
+        let text: String = read
+            .blocks
+            .iter()
+            .map(|b| b.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        for fragment in &fragments {
+            let in_pdf = text.matches(fragment.as_str()).count();
+            let wanted = expected(fragment) + second_json.matches(fragment.as_str()).count();
+            assert_eq!(in_pdf, wanted, "{fragment} in the PDF: {text}");
+        }
+        assert_eq!(
+            text.matches(crossing).count(),
+            second_json.matches(crossing).count(),
+            "the crossing cell of the second table is not in the PDF: {text}"
+        );
+        assert_eq!(
+            text.matches(SECOND_MARK).count(),
+            second_json.matches(SECOND_MARK).count(),
+            "the second table's content is not in the PDF: {text}"
+        );
+    }
+
+    /// The rows of the first table: four ranges, as in the reproducer of the review, and eight.
+    fn narrow_rows() -> [serde_json::Value; 2] {
+        let row = |range: &str, n: usize| {
+            serde_json::Value::Array((0..n).map(|_| json!([range])).collect())
+        };
+        [row("2024-01-01\u{2013}2024-12-31", 4), row(RANGE, 8)]
+    }
+
+    #[test]
+    fn an_untouched_narrow_table_keeps_its_first_draw_on_the_measured_width_retry() {
+        let adjacent = crossing_table("5/6/2570\u{2013}30/11/2570", 36);
+        for first in narrow_rows() {
+            assert_an_untouched_table_keeps_its_first_draw(
+                first,
+                adjacent.clone(),
+                "\u{0e01}\u{0e48}",
+                true,
+            );
+        }
+    }
+
+    #[test]
+    fn an_untouched_narrow_table_keeps_its_first_draw_on_the_piece_width_retry() {
+        // The round-2 wide-label case: it crosses with roomy widths, and has no measured need.
+        let chain = CHAIN;
+        let prose = "alpha bravo charlie delta echo foxtrot";
+        let wide_label = json!({"type": "table", "header": [], "rows": [
+            [[chain], ["WWWWWWWWW WWWWWWWWW WWWWWWWWW"], [prose], [prose]]
+        ]});
+        for first in narrow_rows() {
+            assert_an_untouched_table_keeps_its_first_draw(
+                first,
+                wide_label.clone(),
+                "300,000",
+                false,
+            );
+        }
     }
 
     #[test]
