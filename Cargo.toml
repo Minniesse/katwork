@@ -67,4 +67,6 @@ weezl = "0.2"
 typst = "=0.15.1"
 typst-pdf = "=0.15.1"
 typst-layout = "=0.15.1"
+# The version typst-layout uses: the same line segmenter finds the breaks `thai_breaks` leaves alone.
+icu_segmenter = "=2.4.0"
 comemo = "=0.5.1"

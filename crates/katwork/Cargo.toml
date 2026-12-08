@@ -64,6 +64,7 @@ rust_xlsxwriter = { version = "=0.101.0", default-features = false }
 typst.workspace = true
 typst-pdf.workspace = true
 typst-layout.workspace = true
+icu_segmenter.workspace = true
 comemo.workspace = true
 # Bidi classes, to refuse right-to-left letters in a writer's content (they reorder figures).
 unicode-bidi = { version = "0.3.18", default-features = false, features = ["hardcoded-data"] }

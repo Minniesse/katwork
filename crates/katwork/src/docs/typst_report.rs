@@ -194,12 +194,80 @@ fn soften(text: &str, fit: usize) -> String {
 }
 
 /// `text` with a zero-width space before a Thai syllable (a consonant or a leading vowel) or a
-/// number, at least `fit` characters after the last break in a run of Thai script. Never after a
+/// number, at least `fit` characters after the last break, inside a stretch of `fit` or more
+/// characters that the line breaker cannot break. Never after a leading vowel (which belongs to
+/// the consonant after it), never before a mark, and never inside a number shorter than `fit`.
+/// The stretches are Typst's own (`LineSegmenter::new_lstm`, as `typst-layout` calls it), so a
+/// name of real Thai words wraps only between words; a long file name with no break
+/// (`ก่ก่ก่…`) would otherwise run off the page and be refused. A break opportunity is taken only
+/// when the line is full, so words it can break are unchanged. A number of `fit - 1` digits or
+/// more gets a break before it (after Thai or Latin), so it moves to a line of its own.
+fn thai_breaks(text: &str, fit: usize) -> String {
+    use icu_segmenter::{LineSegmenter, LineSegmenterBorrowed, options::LineBreakOptions};
+    static SEGMENTER: std::sync::LazyLock<LineSegmenterBorrowed<'static>> =
+        std::sync::LazyLock::new(|| LineSegmenter::new_lstm(LineBreakOptions::default()));
+    let mut out = String::with_capacity(text.len());
+    let mut start = 0;
+    for end in SEGMENTER.segment_str(text) {
+        let stretch = &text[start..end];
+        if stretch.chars().count() >= fit {
+            cut_thai(stretch, fit, &mut out);
+        } else {
+            out.push_str(stretch);
+        }
+        start = end;
+    }
+    out
+}
+
+/// `thai_breaks` for one stretch the line breaker cannot break, counted from its start.
+fn cut_thai(stretch: &str, fit: usize, out: &mut String) {
+    let thai = |c: char| ('\u{0E00}'..='\u{0E7F}').contains(&c);
+    let digit = |c: char| ('\u{0E50}'..='\u{0E59}').contains(&c);
+    let chars: Vec<char> = stretch.chars().collect();
+    // Characters since the last break, and Thai digits in a row up to the current character.
+    let (mut since, mut run) = (0usize, 0usize);
+    let mut before: Option<char> = None;
+    for (i, &c) in chars.iter().enumerate() {
+        if !thai(c) {
+            since = 0;
+            run = 0;
+        } else {
+            // A syllable starts at a consonant or a leading vowel; a number starts at its first
+            // digit and breaks inside only when it is itself as long as a line.
+            let starts = ('\u{0E01}'..='\u{0E2E}').contains(&c)
+                || ('\u{0E40}'..='\u{0E44}').contains(&c)
+                || (digit(c) && (run == 0 || run >= fit));
+            let leading = before.is_some_and(|b| ('\u{0E40}'..='\u{0E44}').contains(&b));
+            // The first digit of a number about as long as a line: it will not fit beside what
+            // is on the line before it (a year does, and is left there). Not at the start of the
+            // stretch, where there is nothing to break from, and not after an ASCII digit, which
+            // is one number with it.
+            let long = digit(c)
+                && before.is_some_and(|b| !b.is_ascii_digit())
+                && chars[i..].iter().take_while(|&&d| digit(d)).count() >= fit - 1;
+            if starts && !leading && (since >= fit || long) {
+                out.push('\u{200B}');
+                since = 0;
+                run = 0;
+            }
+            since += 1;
+            run = if digit(c) { run + 1 } else { 0 };
+        }
+        before = Some(c);
+        out.push(c);
+    }
+}
+
+/// Main's `thai_breaks`, which `render_pdf_report` falls back to when a draw with the word-aware
+/// breaks overflows (they change where Typst finds its own boundaries, so main's draw is the last
+/// fallback). `text` with a zero-width space before a Thai syllable (a consonant or a leading
+/// vowel) or a number, at least `fit` characters after the last break in a run of Thai script. Never after a
 /// leading vowel (which belongs to the consonant after it), never before a mark, and never inside
 /// a number shorter than `fit`. The line breaker finds the breaks of real Thai words; a long file
 /// name with none (`ก่ก่ก่…`) would otherwise run off the page and be refused. A break
 /// opportunity is taken only when the line is full, so words it can break are unchanged.
-fn thai_breaks(text: &str, fit: usize) -> String {
+fn thai_breaks_whole(text: &str, fit: usize) -> String {
     let thai = |c: char| ('\u{0E00}'..='\u{0E7F}').contains(&c);
     let digit = |c: char| ('\u{0E50}'..='\u{0E59}').contains(&c);
     let mut out = String::with_capacity(text.len());
@@ -663,6 +731,17 @@ fn data(
     fixed: &[usize],
     need: &BTreeMap<usize, Vec<f64>>,
 ) -> Result<(Vec<u8>, Vec<usize>), DocError> {
+    data_with(content, sources, fixed, need, false)
+}
+
+/// `data`, with `whole` the footnote names are cut as main did (`thai_breaks_whole`).
+fn data_with(
+    content: &DocContent,
+    sources: &[CitationRow],
+    fixed: &[usize],
+    need: &BTreeMap<usize, Vec<f64>>,
+    whole: bool,
+) -> Result<(Vec<u8>, Vec<usize>), DocError> {
     let by_id: HashMap<CitationId, &CitationRow> =
         sources.iter().map(|row| (row.id, row)).collect();
     let written = WrittenContent::Doc(content.clone());
@@ -671,7 +750,7 @@ fn data(
     for id in claim_specs(&written).iter().flat_map(|spec| &spec.cite) {
         if seen.insert(*id) {
             let row = by_id.get(id).ok_or(DocError::Internal)?;
-            let display = thai_breaks(&soften(&display_text(&row.display), BODY_FIT), BODY_FIT);
+            let display = footnote_name(row, whole);
             listed.push(json!({"citation_id": id, "display": display}));
         }
     }
@@ -682,6 +761,16 @@ fn data(
     )
     .map_err(|_| DocError::Internal)?;
     Ok((bytes, order))
+}
+
+/// A footnote's name as drawn: softened, then given its fallback breaks.
+fn footnote_name(row: &CitationRow, whole: bool) -> String {
+    let softened = soften(&display_text(&row.display), BODY_FIT);
+    if whole {
+        thai_breaks_whole(&softened, BODY_FIT)
+    } else {
+        thai_breaks(&softened, BODY_FIT)
+    }
 }
 
 /// `data`'s JSON, for tests that build a World of their own.
@@ -1220,10 +1309,11 @@ fn draw(
     fixed: &[usize],
     need: &BTreeMap<usize, Vec<f64>>,
     seen: &mut Scan,
+    whole: bool,
 ) -> Result<(Vec<u8>, super::Extracted, Vec<usize>), DocError> {
     #[cfg(test)]
     DRAWS.with(|draws| draws.set(draws.get() + 1));
-    let (data, order) = data(content, sources, fixed, need)?;
+    let (data, order) = data_with(content, sources, fixed, need, whole)?;
     let world = ReportWorld::new(data);
     let _evict = EvictOnDrop;
     let compiled = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1302,22 +1392,48 @@ pub fn render_pdf_report(
     // A table gets the width of its whole figures when it has room. If that layout is refused, the
     // first draw says which tables to draw once more with the old widths (`Scan::fallback`), and
     // the rest of the report keeps its widths: at most two draws.
-    let mut seen = Scan::default();
-    let first = draw(content, sources, limits, &[], &BTreeMap::new(), &mut seen);
-    let (bytes, extracted, order) = match first {
-        Err(error @ DocError::TooComplex("overflow" | "pages")) => {
-            let (fixed, need) = seen.fallback(&error);
-            if fixed.is_empty() && need.is_empty() {
-                return Err(error);
+    let attempt = |whole: bool| {
+        let mut seen = Scan::default();
+        let first = draw(
+            content,
+            sources,
+            limits,
+            &[],
+            &BTreeMap::new(),
+            &mut seen,
+            whole,
+        );
+        match first {
+            Err(error @ DocError::TooComplex("overflow" | "pages")) => {
+                let (fixed, need) = seen.fallback(&error);
+                if fixed.is_empty() && need.is_empty() {
+                    return Err(error);
+                }
+                draw(
+                    content,
+                    sources,
+                    limits,
+                    &fixed,
+                    &need,
+                    &mut Scan::default(),
+                    whole,
+                )
             }
-            draw(
-                content,
-                sources,
-                limits,
-                &fixed,
-                &need,
-                &mut Scan::default(),
-            )?
+            drawn => drawn,
+        }
+    };
+    // The word-aware footnote breaks add success where main refused, but they can change where
+    // Typst finds its own boundaries and take a footnote line more. When a draw with them is
+    // refused for a limit main's breaks can pass (a line over a table rule or the page, the page
+    // cap, the output size) and a name would be cut otherwise, main's breaks are the last
+    // fallback, so the change only adds successes. At most four draws: two per attempt.
+    let (bytes, extracted, order) = match attempt(false) {
+        Err(DocError::TooComplex(_) | DocError::TooLarge(_))
+            if sources
+                .iter()
+                .any(|row| footnote_name(row, false) != footnote_name(row, true)) =>
+        {
+            attempt(true)?
         }
         drawn => drawn?,
     };
@@ -1480,6 +1596,79 @@ mod tests {
         assert!(!lines_overlap(&[block_of(&rects)]));
         let pairs = OVERLAP_COMPARISONS.get();
         assert!(pairs <= 10 * 3_000, "{pairs} pairs for 3,000 lines");
+    }
+
+    #[test]
+    fn a_thai_name_the_line_breaker_can_break_gets_no_fallback_break() {
+        // Real words with no space: the line breaker finds every word boundary, so the fallback
+        // break (which would fall between `ค` and `วาม` at the 40th character) is never added.
+        let name = "ผลการดำเนินงานความถูกต้อง".repeat(6);
+        assert_eq!(thai_breaks(&name, 40), name);
+    }
+
+    #[test]
+    fn a_thai_stretch_with_no_break_is_cut_from_where_it_starts() {
+        // After real words, a run with no break point is counted from its own start, and still
+        // gets a break every 40 characters.
+        let lead = "ผลการดำเนินงาน";
+        let name = format!("{lead}{}", "ก".repeat(120));
+        let out = thai_breaks(&name, 40);
+        let first = out.chars().position(|c| c == '\u{200B}').expect("a break");
+        assert!(first >= lead.chars().count() + 30, "first break at {first}");
+        let cuts = out.matches('\u{200B}').count();
+        assert!((2..=4).contains(&cuts), "{cuts} breaks");
+        let long = "ก\u{0E48}".repeat(300);
+        assert!(thai_breaks(&long, 40).matches('\u{200B}').count() >= 10);
+    }
+
+    #[test]
+    fn a_long_thai_number_after_a_nearly_full_line_gets_a_break_before_it() {
+        for digits in [39usize, 40, 60] {
+            let name = format!("{}{}", "ก".repeat(30), "๑".repeat(digits));
+            let out = thai_breaks(&name, 40);
+            let at = out.chars().position(|c| c == '\u{200B}');
+            assert_eq!(at, Some(30), "{digits} digits: {out:?}");
+        }
+        // A number that is not as long as a line (a year) stays on the line with what came
+        // before it.
+        for digits in [4usize, 20, 38] {
+            let short = format!("{}{}", "ก".repeat(37), "๑".repeat(digits));
+            assert_eq!(thai_breaks(&short, 40), short, "{digits} digits");
+        }
+    }
+
+    #[test]
+    fn a_long_thai_number_after_latin_in_one_stretch_gets_a_break_before_it() {
+        let name = format!("{}{}", "W".repeat(20), "๘".repeat(39));
+        let out = thai_breaks(&name, 40);
+        assert_eq!(
+            out.chars().position(|c| c == '\u{200B}'),
+            Some(20),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn a_long_thai_number_gets_no_break_after_an_ascii_digit_or_at_the_start_of_the_stretch() {
+        // ASCII digits and Thai digits are one number to the reader: no break between scripts.
+        let name = format!("{}{}", "1".repeat(39), "๘".repeat(39));
+        assert_eq!(thai_breaks(&name, 40), name);
+        // Nothing to break from at the start of a stretch.
+        let long = "๑".repeat(45);
+        assert!(thai_breaks(&long, 40).starts_with('๑'));
+    }
+
+    #[test]
+    fn a_stretch_of_exactly_fit_characters_is_cut() {
+        // One segment of 40 characters: `ก` and 39 digits, so the cutoff `>= fit` is pinned.
+        let name = format!("ก{}", "๑".repeat(39));
+        assert_eq!(name.chars().count(), 40);
+        let out = thai_breaks(&name, 40);
+        assert_eq!(
+            out.chars().position(|c| c == '\u{200B}'),
+            Some(1),
+            "{out:?}"
+        );
     }
 
     #[test]
