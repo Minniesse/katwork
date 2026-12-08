@@ -3252,7 +3252,9 @@ async fn a_sara_am_split_from_its_consonant_is_refused_as_stray_in_a_pdf_report(
 #[test]
 fn a_thai_unit_word_after_a_figure_in_a_table_cell_renders() {
     // The shape of the first refusal: a cited or plain figure beside wordy cells. The figure
-    // needs its width reserved, so a plant that reserves none for cell figures turns it red.
+    // needs its width reserved, but a plant that reserves none for cell figures does not turn
+    // this red (the renderer's retry hides it); only the `cell_figures` lib test
+    // (`a_figure_with_a_thai_unit_word_is_reserved_its_width`) does.
     let words = "alpha bravo charlie delta echo foxtrot golf hotel india";
     let id = CitationId::new();
     for figure in ["1,000บาท", "๑,๒๓๔บาท", "12,345,678บาท"] {
