@@ -22,8 +22,8 @@ use super::pdf_layer::StrayMarks;
 use super::{
     Block, DocError, DocLimits, Locator, MediaKind, PageInfo, Rendered,
     content::{
-        ContentBlock, DocContent, Inline, PlacedClaim, UNIT_WINDOW, WrittenContent, block_runs,
-        cited_ordinals, claim_specs, clean_text, first_stray_in_run, is_bidi_control,
+        ClaimSpec, ContentBlock, DocContent, Inline, PlacedClaim, UNIT_WINDOW, WrittenContent,
+        block_runs, cited_ordinals, claim_specs, clean_text, first_stray_in_run, is_bidi_control,
         uncited_claims, unit_len,
     },
     deadline,
@@ -408,8 +408,13 @@ fn cell_segments(text: &str, draw: Draw) -> Vec<Segment> {
         if start > from {
             out.push(Segment::Plain(chars[from..start].iter().collect()));
         }
+        // The spaces after the dash stay ordinary spaces, where the line breaks.
+        let dash = (start..after)
+            .rev()
+            .find(|&i| !chars[i].is_whitespace())
+            .map_or(start, |i| i + 1);
         out.push(Segment::Range(
-            tie(&chars[start..after]),
+            tie(&chars[start..dash]) + &chars[dash..after].iter().collect::<String>(),
             tie(&chars[after..stop]),
         ));
         from = stop;
@@ -613,6 +618,11 @@ fn claims_in(inlines: &[Inline]) -> usize {
         .count()
 }
 
+/// The most cells of a table group that is drawn with tied dates (shortcut: a larger table keeps
+/// the first-draw layout of #275; measured, a tied draw of 2,500 rows of 8 cells took 2.3 times a
+/// draw of the old one, so raise it when the template measures less).
+const TIE_CELLS_MAX: usize = 4_000;
+
 /// The blocks as the template reads them, and the claims' indexes (in `claim_specs` order) in
 /// the order the template draws them: a table too wide for its page is split into column
 /// groups, so its cells are drawn group by group, not row by row.
@@ -673,6 +683,7 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
                     let mut figures = Vec::with_capacity(grid.len());
                     let mut shown_new = Vec::with_capacity(grid.len());
                     let mut figures_new = Vec::with_capacity(grid.len());
+                    let tie_cells = grid.len() * (last - first) <= TIE_CELLS_MAX;
                     let mut shown_tied = Vec::with_capacity(grid.len());
                     let mut figures_tied = Vec::with_capacity(grid.len());
                     for (r, row) in grid.iter().enumerate() {
@@ -689,8 +700,10 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
                                     cell_figs.push(cell_figures(cell, fit, Draw::Old));
                                     cells_new.push(inlines_value(cell, fit, true, Draw::New));
                                     cell_new.push(cell_figures(cell, fit, Draw::New));
-                                    cells_tied.push(inlines_value(cell, fit, true, Draw::Tied));
-                                    cell_tied.push(cell_figures(cell, fit, Draw::Tied));
+                                    if tie_cells {
+                                        cells_tied.push(inlines_value(cell, fit, true, Draw::Tied));
+                                        cell_tied.push(cell_figures(cell, fit, Draw::Tied));
+                                    }
                                     order.extend(at..at + claims_in(cell));
                                 }
                                 None => {
@@ -698,8 +711,10 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
                                     cell_figs.push(json!([]));
                                     cells_new.push(json!([]));
                                     cell_new.push(json!([]));
-                                    cells_tied.push(json!([]));
-                                    cell_tied.push(json!([]));
+                                    if tie_cells {
+                                        cells_tied.push(json!([]));
+                                        cell_tied.push(json!([]));
+                                    }
                                 }
                             }
                         }
@@ -707,11 +722,16 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
                         figures.push(Value::Array(cell_figs));
                         shown_new.push(Value::Array(cells_new));
                         figures_new.push(Value::Array(cell_new));
-                        shown_tied.push(Value::Array(cells_tied));
-                        figures_tied.push(Value::Array(cell_tied));
+                        if tie_cells {
+                            shown_tied.push(Value::Array(cells_tied));
+                            figures_tied.push(Value::Array(cell_tied));
+                        }
                     }
                     // The tied variant is sent only for a table with a date range of its own.
-                    let tied = shown_tied != shown_new || figures_tied != figures_new;
+                    // Not for a table of more than `TIE_CELLS_MAX` cells: the template measures every
+                    // cell of a tied table, and the report is drawn again if that draw is refused.
+                    let tied =
+                        tie_cells && (shown_tied != shown_new || figures_tied != figures_new);
                     blocks.push(json!({
                         "type": "table",
                         "block": index,
@@ -1366,36 +1386,25 @@ fn draw(
     Ok((bytes, extracted, order))
 }
 
-/// Renders `content` as an A4 PDF/A-2b report, with each citation a footnote after its claim.
-/// In order: refuses more than `MAX_FOOTNOTES` citation references and an estimate far past
-/// `limits.max_output_pages`; compiles (the World's font hook is the deadline's backstop);
-/// refuses more than `limits.max_output_pages` pages before exporting; exports PDF/A-2b and
-/// refuses a file over `limits.max_input_bytes`; reads the PDF back with the PDF reader and puts
-/// each cited claim on the first page, from the previous claim's, that holds its text and
-/// footnote markers. The result carries the `OwnPdf` witness for those bytes.
-pub fn render_pdf_report(
+/// The PDF of a render and its placed claims.
+type Placed = Result<(Vec<u8>, Vec<PlacedClaim>), DocError>;
+
+/// One render of `content`: the draws (the first, and the retry of the tables it names), then the
+/// claims read back from the PDF. With `untie` no table is drawn with its dates tied (#280). Also
+/// whether the first draw tied a table.
+fn render_once(
     content: &DocContent,
     sources: &[CitationRow],
     limits: &DocLimits,
-) -> Result<Rendered, DocError> {
-    let written = WrittenContent::Doc(content.clone());
-    let specs = claim_specs(&written);
-    let uncited = uncited_claims(&written).map_err(|_| DocError::TooComplex("text"))?;
-    let ordinals = cited_ordinals(specs.len(), &uncited);
-    let footnotes: usize = specs.iter().map(|s| s.cite.len()).sum();
-    if footnotes > MAX_FOOTNOTES {
-        return Err(DocError::TooComplex("footnotes"));
-    }
-    if page_estimate(content) > limits.max_output_pages as usize * 3 / 2 {
-        return Err(DocError::TooComplex("pages"));
-    }
-    check_cell_figures(content)?;
+    specs: &[&ClaimSpec],
+    ordinals: &[u32],
+    untie: bool,
+) -> (Placed, bool) {
     // A table gets the width of its whole figures when it has room. If that layout is refused, the
     // first draw says which tables to draw once more with the old widths (`Scan::fallback`), and
-    // the rest of the report keeps its widths: two draws, three where a table drawn with its dates whole is refused.
+    // the rest of the report keeps its widths, tied dates included: two draws.
     let mut seen = Scan::default();
-    let mut untie = false;
-    let mut first = draw(
+    let first = draw(
         content,
         sources,
         limits,
@@ -1404,48 +1413,49 @@ pub fn render_pdf_report(
         untie,
         &mut seen,
     );
-    // A table with a date range of a Thai month name may be drawn with each date whole (`tied`,
-    // #280). If a draw with such a table is refused, the report is drawn from the start as it was
-    // before: the first draw, then its fallback. So that draw can only add successes.
-    if seen.tied && matches!(first, Err(DocError::TooComplex("overflow" | "pages"))) {
-        untie = true;
-        seen = Scan::default();
-        first = draw(
-            content,
-            sources,
-            limits,
-            &[],
-            &BTreeMap::new(),
-            untie,
-            &mut seen,
-        );
-    }
-    let (bytes, extracted, order) = match first {
+    let tied = seen.tied;
+    let drawn = match first {
         Err(error @ DocError::TooComplex("overflow" | "pages")) => {
             let (fixed, need) = seen.fallback(&error);
             if fixed.is_empty() && need.is_empty() {
-                return Err(error);
+                Err(error)
+            } else {
+                draw(
+                    content,
+                    sources,
+                    limits,
+                    &fixed,
+                    &need,
+                    untie,
+                    &mut Scan::default(),
+                )
             }
-            draw(
-                content,
-                sources,
-                limits,
-                &fixed,
-                &need,
-                untie,
-                &mut Scan::default(),
-            )?
         }
-        drawn => drawn?,
+        drawn => drawn,
     };
-    let pages = PdfPages::new(&extracted, true)?;
+    let placed = drawn.and_then(|(bytes, extracted, order)| {
+        let claims = place_claims(&extracted, &order, specs, ordinals)?;
+        Ok((bytes, claims))
+    });
+    (placed, tied)
+}
+
+/// Each cited claim on the first page, from the previous claim's, that holds its text and
+/// footnote markers, in the order the template draws them.
+fn place_claims(
+    extracted: &super::Extracted,
+    order: &[usize],
+    specs: &[&ClaimSpec],
+    ordinals: &[u32],
+) -> Result<Vec<PlacedClaim>, DocError> {
+    let pages = PdfPages::new(extracted, true)?;
     let last = extracted.pages.len() as u32;
     let mut claims: Vec<Option<PlacedClaim>> = vec![None; specs.len()];
     let mut page = 1u32;
     let mut footnote = 0usize;
     // In the order the template draws the claims: its footnotes are numbered, and its pages
     // run, in that order.
-    for &index in &order {
+    for &index in order {
         deadline::check()?;
         let (spec, ordinal) = (specs[index], ordinals[index]);
         let marks: String = (1..=spec.cite.len())
@@ -1473,6 +1483,43 @@ pub fn render_pdf_report(
         .into_iter()
         .collect::<Option<_>>()
         .ok_or(DocError::Internal)?;
+    Ok(claims)
+}
+
+/// Renders `content` as an A4 PDF/A-2b report, with each citation a footnote after its claim.
+/// In order: refuses more than `MAX_FOOTNOTES` citation references and an estimate far past
+/// `limits.max_output_pages`; compiles (the World's font hook is the deadline's backstop);
+/// refuses more than `limits.max_output_pages` pages before exporting; exports PDF/A-2b and
+/// refuses a file over `limits.max_input_bytes`; reads the PDF back with the PDF reader and puts
+/// each cited claim on the first page, from the previous claim's, that holds its text and
+/// footnote markers. The result carries the `OwnPdf` witness for those bytes.
+pub fn render_pdf_report(
+    content: &DocContent,
+    sources: &[CitationRow],
+    limits: &DocLimits,
+) -> Result<Rendered, DocError> {
+    let written = WrittenContent::Doc(content.clone());
+    let specs = claim_specs(&written);
+    let uncited = uncited_claims(&written).map_err(|_| DocError::TooComplex("text"))?;
+    let ordinals = cited_ordinals(specs.len(), &uncited);
+    let footnotes: usize = specs.iter().map(|s| s.cite.len()).sum();
+    if footnotes > MAX_FOOTNOTES {
+        return Err(DocError::TooComplex("footnotes"));
+    }
+    if page_estimate(content) > limits.max_output_pages as usize * 3 / 2 {
+        return Err(DocError::TooComplex("pages"));
+    }
+    check_cell_figures(content)?;
+    // A table with a date range of a Thai month name may be drawn with each date whole (`tied`,
+    // #280). If the report is refused with such a table in it, for any reason but the deadline, it
+    // is rendered again from the start as it was before: so a tied table can only add successes.
+    let (first, tied) = render_once(content, sources, limits, &specs, &ordinals, false);
+    let (bytes, claims) = match first {
+        Err(error) if tied && error != DocError::Timeout => {
+            render_once(content, sources, limits, &specs, &ordinals, true).0?
+        }
+        done => done?,
+    };
     let own_pdf = Some(OwnPdf::of(&bytes));
     Ok(Rendered {
         bytes,

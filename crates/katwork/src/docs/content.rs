@@ -7,8 +7,8 @@
 use std::{collections::HashSet, ops::Range};
 
 use katwork_thai::{
-    Normalized, NumberRole, TooLong, find_dates, find_numbers, fix_sara_am_order, match_key,
-    normalize_th,
+    DateValue, Normalized, NumberRole, TooLong, find_dates, find_numbers, fix_sara_am_order,
+    match_key, normalize_th,
 };
 use serde::{Deserialize, Serialize};
 use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
@@ -1382,10 +1382,13 @@ fn date_ranges(found: &[(u32, u32, ClaimKind)], chars: &[char]) -> Vec<(usize, u
     out
 }
 
-/// The date ranges of `text` that hold a Thai letter, a month name (`1 \u{0E21}.\u{0E04}. 2569\u{2013}31
-/// \u{0E18}.\u{0E04}. 2569`): each as its code-point span and the offset after its dash. The run
-/// of a table cell ends at each letter and each space, so `figure_breaks` never reads such a
-/// range whole. Empty when the scan is too long.
+/// The date ranges of `text` with a Thai month name (`1 \u{0E21}.\u{0E04}. 2569\u{2013}31
+/// \u{0E18}.\u{0E04}. 2569`) that can be tied (#280): each as its code-point span and the offset
+/// after its dash and the spaces that follow it. The run of a table cell ends at each letter and
+/// each space, so `figure_breaks` never reads such a range whole. A range is a span with one dash
+/// between two single dates (spaces around the dash allowed), or a bare first day and a date
+/// (`1\u{2013}31 \u{0E21}.\u{0E04}. 2569`); a chain of dates, a span in a URL and a pair of years
+/// with an era (`\u{0E1E}.\u{0E28}. 2567\u{2013}\u{0E1E}.\u{0E28}. 2569`) are none. Empty when the scan is too long.
 pub(crate) fn month_date_ranges(text: &str) -> Vec<(usize, usize, usize)> {
     if !text.contains(['\u{2013}', '\u{2014}']) {
         return Vec::new();
@@ -1394,14 +1397,61 @@ pub(crate) fn month_date_ranges(text: &str) -> Vec<(usize, usize, usize)> {
         return Vec::new();
     };
     let chars: Vec<char> = text.chars().collect();
-    date_ranges(&found, &chars)
-        .into_iter()
-        .filter(|&(start, stop, _)| {
-            chars[start..stop].iter().any(|&c| {
-                ('\u{0E01}'..='\u{0E7F}').contains(&c) && !('\u{0E50}'..='\u{0E59}').contains(&c)
-            })
+    let ctx = scan_ctx();
+    let dash = |c: char| matches!(c, '\u{2013}' | '\u{2014}');
+    // One date that names a day or a month: no year alone, no era, no range inside it.
+    let date = |part: &[char]| {
+        let text: String = part.iter().collect();
+        find_dates(&text, &ctx).is_ok_and(|dates| {
+            matches!(dates.as_slice(), [d] if d.start == 0
+                && d.end as usize == part.len()
+                && matches!(d.value, DateValue::Day { .. } | DateValue::Month { .. }))
         })
-        .collect()
+    };
+    let bare_day = |part: &[char]| {
+        (1..=2).contains(&part.len()) && part.iter().all(|&c| katwork_thai::fold_digit(c).is_some())
+    };
+    // A span inside a URL or an address is no date of a table.
+    let in_address = |at: usize| {
+        let from = chars[..at]
+            .iter()
+            .rposition(|c| c.is_whitespace())
+            .map_or(0, |i| i + 1);
+        let to = chars[at..]
+            .iter()
+            .position(|c| c.is_whitespace())
+            .map_or(chars.len(), |i| at + i);
+        let token: String = chars[from..to].iter().collect();
+        token.contains("://") || token.starts_with("www.") || token.contains('@')
+    };
+    let mut out = Vec::new();
+    for &(start, stop, _) in found.iter().filter(|f| f.2 == ClaimKind::Date) {
+        let (start, stop) = (start as usize, stop as usize);
+        if stop - start > RANGE_SPAN_MAX || in_address(start) {
+            continue;
+        }
+        let dashes: Vec<usize> = (start + 1..stop.saturating_sub(1))
+            .filter(|&at| dash(chars[at]))
+            .collect();
+        let &[at] = dashes.as_slice() else {
+            continue;
+        };
+        let left_end = (start..at)
+            .rev()
+            .find(|&i| !chars[i].is_whitespace())
+            .map_or(start, |i| i + 1);
+        let right_start = (at + 1..stop)
+            .find(|&i| !chars[i].is_whitespace())
+            .unwrap_or(stop);
+        let (left, right) = (&chars[start..left_end], &chars[right_start..stop]);
+        let has_letter = chars[start..stop].iter().any(|&c| {
+            ('\u{0E01}'..='\u{0E7F}').contains(&c) && !('\u{0E50}'..='\u{0E59}').contains(&c)
+        });
+        if has_letter && date(right) && (date(left) || bare_day(left)) {
+            out.push((start, stop, right_start));
+        }
+    }
+    out
 }
 
 fn is_currency(c: char) -> bool {
