@@ -384,6 +384,13 @@ fn drop_joined_zero_widths(text: &str) -> String {
     out
 }
 
+thread_local! {
+    /// Set by a render of this thread when its failure points to a table row that Typst broke
+    /// across a page: the PDF writer failed (`export_failed`), or a claim of a table did not read
+    /// back. Only then is the report drawn again with its cited rows kept whole.
+    static SPLIT_ROW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 // Characters `join_figure_units` examined for a unit: a test bounds the work of one call.
 #[cfg(test)]
 thread_local! {
@@ -1303,6 +1310,17 @@ fn scan(document: &PagedDocument) -> Scan {
     seen
 }
 
+/// The kind of a typst-pdf export error for the log: its internal-error text up to the source
+/// location, which names no content, else `other`.
+fn export_kind(message: Option<&str>) -> &str {
+    match message {
+        Some(m) if m.starts_with("internal error") => {
+            m.split(" (occurred at").next().unwrap_or("internal error")
+        }
+        _ => "other",
+    }
+}
+
 /// One compile and export of `content`. The compiled document is checked first: a line of text whose ink
 /// crosses a vertical table rule is `overflow` (`seen` keeps what `scan` found). The PDF is then
 /// read back and checked for text off the page or lines on top of each other, which stay as
@@ -1347,7 +1365,28 @@ fn draw(
     };
     #[cfg(test)]
     EXPORTED.with(|exported| exported.borrow_mut().push(document.clone()));
-    let bytes = typst_pdf::pdf(&document, &options).map_err(|_| DocError::Internal)?;
+    let exported = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        typst_pdf::pdf(&document, &options)
+    }));
+    let bytes = match exported {
+        Ok(Ok(bytes)) => bytes,
+        // typst-pdf cannot tag a footnoted row that a page breaks, and panics for some layouts:
+        // both are the writer's failure, kept apart from the others that end as `Internal`.
+        Ok(Err(errors)) => {
+            let message = errors.first().map(|e| e.message.as_str());
+            tracing::warn!(kind = export_kind(message), "pdf_export_failed");
+            SPLIT_ROW.with(|split| split.set(true));
+            return Err(DocError::Internal);
+        }
+        Err(payload) => {
+            if payload.is::<DeadlineStop>() {
+                std::panic::resume_unwind(payload);
+            }
+            tracing::warn!("pdf_export_panicked");
+            SPLIT_ROW.with(|split| split.set(true));
+            return Err(DocError::Internal);
+        }
+    };
     if bytes.len() as u64 > limits.max_input_bytes {
         return Err(DocError::TooLarge("output"));
     }
@@ -1399,23 +1438,59 @@ pub fn render_pdf_report(
         return Err(DocError::TooComplex("pages"));
     }
     check_cell_figures(content)?;
-    // A PDF the writer cannot tag (`Internal`) or whose claim does not read back follows from a
-    // table row that Typst breaks across a page, each of its cells in two: main's layout is tried
-    // first, and only then one that keeps every row whole.
-    match render_once(content, sources, limits, (&specs, &ordinals), false) {
-        Err(DocError::Internal | DocError::Malformed("claim_unreadable")) => {
-            render_once(content, sources, limits, (&specs, &ordinals), true)
-        }
-        done => done,
+    // A row Typst breaks across a page, with a cited cell in each column, ends as `Internal` (the
+    // writer cannot tag it) or as a claim that does not read back. Main's layout is tried first;
+    // only a failure that points to such a row (`SPLIT_ROW`) in a table with a cited cell draws
+    // the report once more with its cited rows kept whole. If that fails too, in any way that
+    // is not a named limit, the first failure is the answer.
+    let cited_in_table = cited_table_claims(content, &specs);
+    SPLIT_ROW.with(|split| split.set(false));
+    let first = render_once(
+        content,
+        sources,
+        limits,
+        (&specs, &ordinals, &cited_in_table),
+        false,
+    );
+    let retry = matches!(
+        first,
+        Err(DocError::Internal | DocError::Malformed("claim_unreadable"))
+    ) && SPLIT_ROW.with(|split| split.get())
+        && cited_in_table.iter().any(|&cited| cited);
+    if !retry {
+        return first;
+    }
+    match render_once(
+        content,
+        sources,
+        limits,
+        (&specs, &ordinals, &cited_in_table),
+        true,
+    ) {
+        Err(DocError::Internal | DocError::Malformed(_)) => first,
+        second => second,
     }
 }
 
-/// One render of `content` in main's layout, or with `keep` every table row whole on its page.
+/// For each claim of `specs`, in document order: whether it is cited and in a table cell.
+fn cited_table_claims(content: &DocContent, specs: &[&ClaimSpec]) -> Vec<bool> {
+    let mut out = Vec::with_capacity(specs.len());
+    for block in &content.blocks {
+        let claims: usize = block_runs(block).iter().map(|run| claims_in(run)).sum();
+        let table = matches!(block, ContentBlock::Table { .. });
+        let base = out.len();
+        out.extend((0..claims).map(|k| table && !specs[base + k].cite.is_empty()));
+    }
+    out
+}
+
+/// One render of `content` in main's layout, or with `keep` every table row that has a cited
+/// cell whole on its page.
 fn render_once(
     content: &DocContent,
     sources: &[CitationRow],
     limits: &DocLimits,
-    (specs, ordinals): (&[&ClaimSpec], &[u32]),
+    (specs, ordinals, cited_in_table): (&[&ClaimSpec], &[u32], &[bool]),
     keep: bool,
 ) -> Result<Rendered, DocError> {
     // A table gets the width of its whole figures when it has room. If that layout is refused, the
@@ -1455,7 +1530,8 @@ fn render_once(
     // Typst finds its own boundaries and take a footnote line more. When a draw with them is
     // refused for a limit main's breaks can pass (a line over a table rule or the page, the page
     // cap, the output size) and a name would be cut otherwise, main's breaks are the last
-    // fallback, so the change only adds successes. At most four draws: two per attempt.
+    // fallback, so the change only adds successes. At most four draws: two per attempt (eight with
+    // the retry of `render_pdf_report`, which needs a split cited row).
     let (bytes, extracted, order) = match attempt(false) {
         Err(DocError::TooComplex(_) | DocError::TooLarge(_))
             if sources
@@ -1485,7 +1561,10 @@ fn render_once(
             .or_else(|| (page..=last).find(|&p| pages.holds(p, &spec.text)))
             // The drawn text differs from the claim (Thai marks the font stacks into others): the
             // Kat's own text, so a named refusal.
-            .ok_or(DocError::Malformed("claim_unreadable"))?;
+            .ok_or_else(|| {
+                SPLIT_ROW.with(|split| split.set(cited_in_table[index]));
+                DocError::Malformed("claim_unreadable")
+            })?;
         page = found;
         claims[index] = Some(PlacedClaim {
             ordinal,
