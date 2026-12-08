@@ -22,8 +22,8 @@ use super::pdf_layer::StrayMarks;
 use super::{
     Block, DocError, DocLimits, Locator, MediaKind, PageInfo, Rendered,
     content::{
-        ContentBlock, DocContent, Inline, PlacedClaim, UNIT_WINDOW, WrittenContent, block_runs,
-        cited_ordinals, claim_specs, clean_text, first_stray_in_run, is_bidi_control,
+        ClaimSpec, ContentBlock, DocContent, Inline, PlacedClaim, UNIT_WINDOW, WrittenContent,
+        block_runs, cited_ordinals, claim_specs, clean_text, first_stray_in_run, is_bidi_control,
         uncited_claims, unit_len,
     },
     deadline,
@@ -731,16 +731,18 @@ fn data(
     fixed: &[usize],
     need: &BTreeMap<usize, Vec<f64>>,
 ) -> Result<(Vec<u8>, Vec<usize>), DocError> {
-    data_with(content, sources, fixed, need, false)
+    data_with(content, sources, fixed, need, false, false)
 }
 
-/// `data`, with `whole` the footnote names are cut as main did (`thai_breaks_whole`).
+/// `data`, with `whole` the footnote names are cut as main did (`thai_breaks_whole`), and `keep`
+/// the template never breaks a table row across a page.
 fn data_with(
     content: &DocContent,
     sources: &[CitationRow],
     fixed: &[usize],
     need: &BTreeMap<usize, Vec<f64>>,
     whole: bool,
+    keep: bool,
 ) -> Result<(Vec<u8>, Vec<usize>), DocError> {
     let by_id: HashMap<CitationId, &CitationRow> =
         sources.iter().map(|row| (row.id, row)).collect();
@@ -757,7 +759,7 @@ fn data_with(
     let (blocks, order) = lay_out(content);
     let title = content.title.as_deref().map(|t| soften(t, HEADING_FIT));
     let bytes = serde_json::to_vec(
-        &json!({"title": title, "blocks": blocks, "sources": listed, "fixed": fixed, "need": need}),
+        &json!({"title": title, "blocks": blocks, "sources": listed, "fixed": fixed, "need": need, "keep": keep}),
     )
     .map_err(|_| DocError::Internal)?;
     Ok((bytes, order))
@@ -1309,11 +1311,11 @@ fn draw(
     fixed: &[usize],
     need: &BTreeMap<usize, Vec<f64>>,
     seen: &mut Scan,
-    whole: bool,
+    (whole, keep): (bool, bool),
 ) -> Result<(Vec<u8>, super::Extracted, Vec<usize>), DocError> {
     #[cfg(test)]
     DRAWS.with(|draws| draws.set(draws.get() + 1));
-    let (data, order) = data_with(content, sources, fixed, need, whole)?;
+    let (data, order) = data_with(content, sources, fixed, need, whole, keep)?;
     let world = ReportWorld::new(data);
     let _evict = EvictOnDrop;
     let compiled = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1389,6 +1391,25 @@ pub fn render_pdf_report(
         return Err(DocError::TooComplex("pages"));
     }
     check_cell_figures(content)?;
+    // A PDF the writer cannot tag (`Internal`) or whose claim does not read back follows from a
+    // table row that Typst breaks across a page, each of its cells in two: main's layout is tried
+    // first, and only then one that keeps every row whole.
+    match render_once(content, sources, limits, (&specs, &ordinals), false) {
+        Err(DocError::Internal | DocError::Malformed("claim_unreadable")) => {
+            render_once(content, sources, limits, (&specs, &ordinals), true)
+        }
+        done => done,
+    }
+}
+
+/// One render of `content` in main's layout, or with `keep` every table row whole on its page.
+fn render_once(
+    content: &DocContent,
+    sources: &[CitationRow],
+    limits: &DocLimits,
+    (specs, ordinals): (&[&ClaimSpec], &[u32]),
+    keep: bool,
+) -> Result<Rendered, DocError> {
     // A table gets the width of its whole figures when it has room. If that layout is refused, the
     // first draw says which tables to draw once more with the old widths (`Scan::fallback`), and
     // the rest of the report keeps its widths: at most two draws.
@@ -1401,7 +1422,7 @@ pub fn render_pdf_report(
             &[],
             &BTreeMap::new(),
             &mut seen,
-            whole,
+            (whole, keep),
         );
         match first {
             Err(error @ DocError::TooComplex("overflow" | "pages")) => {
@@ -1416,7 +1437,7 @@ pub fn render_pdf_report(
                     &fixed,
                     &need,
                     &mut Scan::default(),
-                    whole,
+                    (whole, keep),
                 )
             }
             drawn => drawn,

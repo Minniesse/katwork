@@ -87,7 +87,7 @@
       } else { columns }
       // The marker tells the renderer which table the text after it belongs to, and whether the
       // old widths would lay it out differently: not the fresh draw, whose retry is the old one.
-      { [#metadata((group: b.group, differs: not fresh and columns != pick(false))) <kw-table>]; table(columns: columns, inset: 2pt,
+      { [#metadata((group: b.group, differs: not fresh and columns != pick(false))) <kw-table>]; set table.cell(breakable: not data.keep); table(columns: columns, inset: 2pt,
         ..rows.enumerate().map(((i, r)) => r.map(c => cell(i, c))).flatten()) }
     }))
   }
