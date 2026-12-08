@@ -2001,6 +2001,113 @@ mod tests {
         assert!(!hints_a_range(&drawn_text(&roomy, &[], &BTreeMap::new())));
     }
 
+    /// Each text item of the first page of `c` for the given retry state, with its x in points.
+    fn drawn_with_x(
+        c: &DocContent,
+        fixed: &[usize],
+        need: &BTreeMap<usize, Vec<f64>>,
+    ) -> Vec<(String, f64)> {
+        fn walk(frame: &Frame, ts: Transform, out: &mut Vec<(String, f64)>) {
+            for (pos, item) in frame.items() {
+                match item {
+                    FrameItem::Group(group) => walk(
+                        &group.frame,
+                        ts.pre_concat(Transform::translate(pos.x, pos.y))
+                            .pre_concat(group.transform),
+                        out,
+                    ),
+                    FrameItem::Text(text) => {
+                        out.push((text.text.to_string(), pos.transform(ts).x.to_pt()));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let world = ReportWorld::new(data(c, &[], fixed, need, false).unwrap().0);
+        let document = typst::compile::<PagedDocument>(&world).output.unwrap();
+        let mut out = Vec::new();
+        walk(&document.pages()[0].frame, Transform::identity(), &mut out);
+        out
+    }
+
+    /// A report of two tables: `first`, a narrow row, and `second`, which needs a retry.
+    fn two_tables(first: serde_json::Value, second: serde_json::Value) -> DocContent {
+        serde_json::from_value(json!({"blocks": [
+            {"type": "table", "header": [], "rows": [first]},
+            second,
+        ]}))
+        .unwrap()
+    }
+
+    /// The second table of a report that needs a retry: Thai pairs that cross their rule on the
+    /// first draw, beside a wide header word and `header` figure (in column 3 of 4).
+    fn crossing_table(figure: &str, pairs: usize) -> serde_json::Value {
+        let wide = "WWWWWWWWWW alpha bravo charlie delta echo foxtrot golf hotel india";
+        json!({
+            "type": "table",
+            "header": [[""], [""], [figure], [wide]],
+            "rows": [[["\u{0e01}\u{0e48}".repeat(pairs)], ["alpha bravo charlie"], [""], [""]]],
+        })
+    }
+
+    /// The first table is drawn on the retry as on the first draw (its rows, its break and its
+    /// widths), whichever retry the second table needs: that is what `fresh` in the template says
+    /// of a table whose own group is not in the retry.
+    fn assert_an_untouched_table_keeps_its_first_draw(
+        first: serde_json::Value,
+        second: serde_json::Value,
+        measured: bool,
+    ) {
+        let both = two_tables(first.clone(), second);
+        let alone = table_of(json!([first]));
+        let before = drawn_with_x(&alone, &[], &BTreeMap::new());
+        assert!(hints_a_range(
+            &before.iter().map(|t| t.0.clone()).collect::<Vec<_>>()
+        ));
+        // The retry the renderer makes: the second table is group 1, the first is group 0.
+        let (fixed, need) = first_scan(&both).fallback(&DocError::TooComplex("overflow"));
+        if measured {
+            assert!(
+                fixed.is_empty() && need.keys().copied().eq([1usize]),
+                "{fixed:?} {need:?}"
+            );
+        } else {
+            assert!(fixed == [1] && need.is_empty(), "{fixed:?} {need:?}");
+        }
+        let retry = drawn_with_x(&both, &fixed, &need);
+        assert!(retry.starts_with(&before), "{retry:?}\n{before:?}");
+        render_pdf_report(&both, &[], &DocLimits::default()).expect("the report renders");
+    }
+
+    /// The rows of the first table: four ranges, as in the reproducer of the review, and eight.
+    fn narrow_rows() -> [serde_json::Value; 2] {
+        let row = |range: &str, n: usize| {
+            serde_json::Value::Array((0..n).map(|_| json!([range])).collect())
+        };
+        [row("2024-01-01\u{2013}2024-12-31", 4), row(RANGE, 8)]
+    }
+
+    #[test]
+    fn an_untouched_narrow_table_keeps_its_first_draw_on_the_measured_width_retry() {
+        let adjacent = crossing_table("1/2/2569\u{2013}31/12/2569", 36);
+        for first in narrow_rows() {
+            assert_an_untouched_table_keeps_its_first_draw(first, adjacent.clone(), true);
+        }
+    }
+
+    #[test]
+    fn an_untouched_narrow_table_keeps_its_first_draw_on_the_piece_width_retry() {
+        // The round-2 wide-label case: it crosses with roomy widths, and has no measured need.
+        let chain = "100,000\u{2192}\u{2013}200,000\u{2192}\u{2013}300,000\u{2192}\u{2013}400,000\u{2192}\u{2013}500,000";
+        let prose = "alpha bravo charlie delta echo foxtrot";
+        let wide_label = json!({"type": "table", "header": [], "rows": [
+            [[chain], ["WWWWWWWWW WWWWWWWWW WWWWWWWWW"], [prose], [prose]]
+        ]});
+        for first in narrow_rows() {
+            assert_an_untouched_table_keeps_its_first_draw(first, wide_label.clone(), false);
+        }
+    }
+
     #[test]
     fn only_the_first_draw_of_a_table_that_cannot_fit_a_line_ties_the_dates_of_a_month_range() {
         // The dates of the range are tied by no-break spaces on the first draw alone.
