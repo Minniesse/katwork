@@ -265,6 +265,20 @@ jobs:
         if: always() && contains(fromJSON('["success","failure","cancelled"]'), steps.postgres.outcome)
         run: bash scripts/ci-cleanup.sh
 
+  # The guard of the checkout itself (on a pull request the merge with the base, so what lands on
+  # main; on a push to main, HEAD) must still fail on two merged ranges that dropped tests, and name
+  # the removing commit and its tests (#288). The policy check above stays on the base guard.
+  test-first-replay:
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","agentos"]') || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          clean: true
+          fetch-depth: 0
+      - name: "Replay the test-removed check on the #279 and #277 merges"
+        run: bash scripts/check-test-first-replay.sh
+
   msrv:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","agentos"]') || 'ubuntu-latest' }}
     timeout-minutes: 40
