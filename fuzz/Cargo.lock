@@ -2212,6 +2212,7 @@ dependencies = [
  "crc32fast",
  "flate2",
  "futures",
+ "icu_segmenter",
  "jsonschema",
  "katwork-docx-builder",
  "katwork-thai",

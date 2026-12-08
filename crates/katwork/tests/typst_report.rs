@@ -2338,6 +2338,106 @@ fn a_long_footnote_file_name_of_thai_with_no_break_point_renders_instead_of_over
     }
 }
 
+#[test]
+fn a_footnote_name_nearly_full_before_a_long_thai_number_renders() {
+    let id = CitationId::new();
+    let thai_claim = claim("ค่าน้ำ 12.5 บาท", "number", &[id]);
+    for (lead, digits) in [(39, 39), (39, 45), (39, 60)] {
+        let display = format!("{}{}", "ก".repeat(lead), "๑".repeat(digits));
+        let c = content(json!([para(vec![json!("ผู้ใหญ่ "), thai_claim.clone()])]));
+        let rendered = render_pdf_report(&c, &[row(id, &display)], &DocLimits::default())
+            .unwrap_or_else(|e| panic!("{lead}+{digits}: {e:?}"));
+        assert!(all_pages_ok(&rendered.bytes), "{lead}+{digits}");
+        assert!(widest_line(&pdf_text(&rendered.bytes)) <= RIGHT_MARGIN + 1.0);
+    }
+}
+
+#[test]
+fn a_footnote_name_main_renders_is_never_refused_by_the_word_aware_breaks() {
+    // The line breaker sees one stretch of about 75 characters (Latin then Thai), the fallback
+    // break counts Thai only and adds none, and the name overflows. Main's breaks (counted across
+    // the whole name) are the last fallback, so what main drew is still drawn.
+    let id = CitationId::new();
+    let thai_claim = claim("ค่าน้ำ 12.5 บาท", "number", &[id]);
+    let shape = |latin: usize, wide: usize| {
+        format!("ผล{}ล่าสุด{}รายงาน", "A".repeat(latin), "ญ".repeat(wide))
+    };
+    let mut names: Vec<String> = [(33, 34), (30, 34), (33, 36), (36, 34), (36, 36)]
+        .iter()
+        .map(|&(latin, wide)| shape(latin, wide))
+        .collect();
+    names.push(format!("รายงานประจำปี{}{}", "W".repeat(20), "ญ".repeat(45)));
+    for display in names {
+        let c = content(json!([para(vec![json!("ผู้ใหญ่ "), thai_claim.clone()])]));
+        let rendered = render_pdf_report(&c, &[row(id, &display)], &DocLimits::default())
+            .unwrap_or_else(|e| panic!("{display}: {e:?}"));
+        assert!(all_pages_ok(&rendered.bytes), "{display}");
+        assert!(widest_line(&pdf_text(&rendered.bytes)) <= RIGHT_MARGIN + 1.0);
+    }
+}
+
+#[test]
+fn a_long_thai_number_after_a_glued_latin_prefix_renders() {
+    // The line breaker sees the Latin and the digits as one stretch; main refuses this too.
+    let id = CitationId::new();
+    let thai_claim = claim("ค่าน้ำ 12.5 บาท", "number", &[id]);
+    let display = format!(
+        "RevenueMeasurementQ4{}{}.pdf",
+        "W".repeat(20),
+        "๘".repeat(39)
+    );
+    let c = content(json!([para(vec![json!("ผู้ใหญ่ "), thai_claim])]));
+    let rendered = render_pdf_report(&c, &[row(id, &display)], &DocLimits::default())
+        .unwrap_or_else(|e| panic!("{display}: {e:?}"));
+    assert!(all_pages_ok(&rendered.bytes));
+    assert!(widest_line(&pdf_text(&rendered.bytes)) <= RIGHT_MARGIN + 1.0);
+}
+
+/// A valid file name that takes one footnote line more with the word-aware breaks than with
+/// main's: `ฉบับส่งมอบ`, 75 and 55 `ก` around a slash, `.pdf · p. 3`.
+fn a_name_that_wraps_longer_with_word_aware_breaks() -> String {
+    format!("ฉบับส่งมอบ{}/{}.pdf · p. 3", "ก".repeat(75), "ก".repeat(55))
+}
+
+#[test]
+fn main_breaks_are_the_fallback_when_the_page_cap_refuses_the_word_aware_layout() {
+    // The extra footnote line pushes the last paragraph onto a second page.
+    let id = CitationId::new();
+    let mut blocks: Vec<Value> = (0..31)
+        .map(|_| para(vec![json!("A short line of ordinary prose.")]))
+        .collect();
+    blocks.push(para(vec![
+        json!("ผู้ใหญ่ "),
+        claim("ค่าน้ำ 12.5 บาท", "number", &[id]),
+    ]));
+    let c = content(Value::Array(blocks));
+    let limits = DocLimits {
+        max_output_pages: 1,
+        ..DocLimits::default()
+    };
+    let display = a_name_that_wraps_longer_with_word_aware_breaks();
+    let rendered =
+        render_pdf_report(&c, &[row(id, &display)], &limits).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(rendered.claims[0].location, "page:1");
+}
+
+#[test]
+fn main_breaks_are_the_fallback_when_the_output_cap_refuses_the_word_aware_layout() {
+    let id = CitationId::new();
+    let c = content(json!([para(vec![
+        json!("ผู้ใหญ่ "),
+        claim("ค่าน้ำ 12.5 บาท", "number", &[id])
+    ])]));
+    let display = a_name_that_wraps_longer_with_word_aware_breaks();
+    let rows = [row(id, &display)];
+    let limits = DocLimits {
+        max_input_bytes: 13_703,
+        ..DocLimits::default()
+    };
+    let rendered = render_pdf_report(&c, &rows, &limits).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(rendered.bytes.len() as u64 <= 13_703);
+}
+
 #[sqlx::test]
 async fn a_word_joiner_in_report_content_is_stripped_not_refused(
     opts: PgPoolOptions,
@@ -3238,7 +3338,9 @@ async fn a_sara_am_split_from_its_consonant_is_refused_as_stray_in_a_pdf_report(
 #[test]
 fn a_thai_unit_word_after_a_figure_in_a_table_cell_renders() {
     // The shape of the first refusal: a cited or plain figure beside wordy cells. The figure
-    // needs its width reserved, so a plant that reserves none for cell figures turns it red.
+    // needs its width reserved, but a plant that reserves none for cell figures does not turn
+    // this red (the renderer's retry hides it); only the `cell_figures` lib test
+    // (`a_figure_with_a_thai_unit_word_is_reserved_its_width`) does.
     let words = "alpha bravo charlie delta echo foxtrot golf hotel india";
     let id = CitationId::new();
     for figure in ["1,000บาท", "๑,๒๓๔บาท", "12,345,678บาท"] {
