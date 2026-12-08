@@ -3343,6 +3343,61 @@ fn a_row_of_thai_digit_date_ranges_renders_in_narrow_cells_with_each_date_whole(
     }
 }
 
+/// A table whose header is `header` (bold) and whose body row starts with `pairs` pairs of a Thai
+/// consonant and tone mark, which cross their rule on the first draw.
+fn bold_header_beside_a_crossing_cell(header: Value, pairs: usize, body: [&str; 3]) {
+    let a = "\u{0e01}\u{0e48}".repeat(pairs);
+    let c = content(json!([{
+        "type": "table",
+        "header": header,
+        "rows": [[[a], [body[0]], [body[1]], [body[2]]]],
+    }]));
+    let rendered = render_pdf_report(&c, &[], &DocLimits::default())
+        .unwrap_or_else(|e| panic!("{header}: {e:?}"));
+    let lines = lines_of(&pdf_text(&rendered.bytes));
+    for date in ["1/2/2569", "31/12/2569"] {
+        assert!(
+            lines
+                .iter()
+                .flat_map(|l| l.split('\n'))
+                .any(|l| key(l).contains(&key(date))),
+            "{date}: {lines:?}"
+        );
+    }
+}
+
+#[test]
+fn a_date_range_in_a_bold_header_beside_a_crossing_cell_renders() {
+    // Main renders this: the range is one piece. Measured in the regular weight the pieces of the
+    // bold header were narrower than drawn, and the retry crossed again.
+    bold_header_beside_a_crossing_cell(
+        json!([
+            [""],
+            [""],
+            [""],
+            [
+                "WWWWWW alpha bravo charlie delta echo foxtrot golf hotel india 1/2/2569\u{2013}31/12/2569"
+            ]
+        ]),
+        39,
+        ["alpha bravo charlie", "", ""],
+    );
+}
+
+#[test]
+fn a_date_range_in_a_bold_header_with_a_wide_header_word_beside_it_renders() {
+    bold_header_beside_a_crossing_cell(
+        json!([
+            [""],
+            [""],
+            ["1/2/2569\u{2013}31/12/2569"],
+            ["WWWWWWWWWW alpha bravo charlie delta echo foxtrot golf hotel india"]
+        ]),
+        36,
+        ["alpha bravo charlie", "", ""],
+    );
+}
+
 #[test]
 fn a_footnote_name_of_a_leading_vowel_and_consonant_repeated_renders() {
     let id = CitationId::new();
