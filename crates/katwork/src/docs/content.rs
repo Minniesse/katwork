@@ -1457,6 +1457,12 @@ pub(crate) fn month_date_ranges(text: &str) -> Vec<(usize, usize, usize)> {
     let joined = |part: &[char]| {
         let text: String = part.iter().collect();
         text.contains(['~', '\u{2192}', '-'])
+            // `1ม.ค.69/2ม.ค.69` is read as one interval: two dates, not one endpoint.
+            || text
+                .split('/')
+                .filter(|piece| find_dates(piece, &ctx).is_ok_and(|dates| !dates.is_empty()))
+                .count()
+                > 1
             || [
                 "\u{0E16}\u{0E36}\u{0E07}",
                 "\u{0E08}\u{0E19}\u{0E01}\u{0E23}\u{0E30}\u{0E17}\u{0E31}\u{0E48}\u{0E07}",
@@ -1475,6 +1481,31 @@ pub(crate) fn month_date_ranges(text: &str) -> Vec<(usize, usize, usize)> {
     for &(start, stop, _) in found.iter().filter(|f| f.2 == ClaimKind::Date) {
         let (start, stop) = (start as usize, stop as usize);
         if stop - start > RANGE_SPAN_MAX || !(start == 0 || apart(start - 1)) || !apart(stop) {
+            continue;
+        }
+        // Brackets and a `?` next to the range do not hide an address: the whole token it is in
+        // (up to the spaces around it) is a file name, a path or an address when it holds a mark
+        // of one, or a file extension after the closing bracket.
+        let before: String = chars[..start]
+            .iter()
+            .rev()
+            .take_while(|c| !c.is_whitespace())
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        let after: String = chars[stop..]
+            .iter()
+            .take_while(|c| !c.is_whitespace())
+            .collect();
+        let outside = format!("{before} {after}");
+        let query = before.contains('?') || after.trim_end_matches('?').contains('?');
+        let extension = after
+            .split('.')
+            .skip(1)
+            .any(|ext| ext.chars().next().is_some_and(char::is_alphanumeric));
+        if outside.contains(['/', '\\', '@', '=']) || outside.contains("www.") || query || extension
+        {
             continue;
         }
         let dashes: Vec<usize> = (start + 1..stop.saturating_sub(1))

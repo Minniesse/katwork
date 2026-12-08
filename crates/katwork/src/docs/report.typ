@@ -78,6 +78,13 @@
       // Thai digit as part of its figure (`rows_new`), with the narrower widths of its pieces.
       // The decisions above (`fits`, `room`) are always made from the old rows.
       let fresh = need == none and not data.fixed.contains(b.group) and not room and not fits
+      // The columns the old sequence draws this table with.
+      let main_columns = if fresh {
+        range(n).map(j => {
+          let w = calc.max(0pt, ..b.figures_new.map(r => figure_width(r.at(j))))
+          if w == 0pt { auto } else { w + 4pt }
+        })
+      } else { columns }
       // A date range with a Thai month name (`rows_tied`) is drawn whole on its line, with each of
       // its dates as a column's width, also where the table has room: its old figures leave the
       // letters of the month out, so the old widths cross. `tied` is that draw's columns, or
@@ -102,25 +109,30 @@
         // The footnote mark of a cited word is in the cell too.
         let cited = range(n).map(j => if b.rows.any(r => r.at(j).any(x => type(x) != str and x.claim.cite.len() > 0)) { mark(true) } else { 0pt })
         let widths = range(n).map(j => calc.max(dates.at(j), whole_word.at(j)) + cited.at(j) + 4pt)
+        // The old sequence draws a column as wide as its length, or as an `auto` column shrunk to
+        // what the lengths leave. A column drawn narrower than that draws more lines than before,
+        // so no column is given less (a column with dates is at least as wide as its dates).
+        let before_rest = size.width - main_columns.filter(c => c != auto).sum(default: 0pt)
+        let before_natural = range(n).filter(j => main_columns.at(j) == auto).map(j => natural.at(j) + 4pt).sum(default: 0pt)
+        let before(j) = if main_columns.at(j) != auto { main_columns.at(j) }
+          else if before_natural <= before_rest { natural.at(j) + 4pt }
+          else { before_rest * ((natural.at(j) + 4pt) / before_natural) }
+        let dated = range(n).map(j => if dates.at(j) > 0pt { calc.max(widths.at(j), before(j)) } else { 0pt })
         // The other columns are `auto` while they fit beside the dates; else each is given its share of
-        // what the dates leave, by its natural width, and never less than its widest word, so that a
-        // Thai word is not cut in two where the old widths kept it whole.
-        let rest = size.width - range(n).filter(j => dates.at(j) > 0pt).map(j => widths.at(j)).sum(default: 0pt)
+        // what the dates leave (the ratio first: Typst does not multiply two lengths), never less
+        // than its widest word, so that a Thai word is not cut in two where the old widths kept it
+        // whole, nor than the old sequence gave it.
+        let rest = size.width - dated.sum()
         let others = range(n).filter(j => dates.at(j) == 0pt)
         let others_natural = others.map(j => natural.at(j) + 4pt).sum(default: 0pt)
         let roomy = others_natural <= rest
-        let given = range(n).map(j => if dates.at(j) > 0pt { widths.at(j) }
+        let given = range(n).map(j => if dates.at(j) > 0pt { dated.at(j) }
           else if roomy { auto }
-          else { calc.max(widths.at(j), rest * (natural.at(j) + 4pt) / others_natural) })
-        if widths.sum() <= size.width and given.map(w => if w == auto { 0pt } else { w }).sum() <= size.width { given } else { none }
+          else { calc.max(widths.at(j), before(j), rest * ((natural.at(j) + 4pt) / others_natural)) })
+        if given.map(w => if w == auto { 0pt } else { w }).sum() <= size.width and dated.sum() + others.map(j => widths.at(j)).sum(default: 0pt) <= size.width { given } else { none }
       }
       let rows = if tied != none { b.rows_tied } else if fresh { b.rows_new } else { b.rows }
-      let columns = if tied != none { tied } else if fresh {
-        range(n).map(j => {
-          let w = calc.max(0pt, ..b.figures_new.map(r => figure_width(r.at(j))))
-          if w == 0pt { auto } else { w + 4pt }
-        })
-      } else { columns }
+      let columns = if tied != none { tied } else { main_columns }
       // The marker tells the renderer which table the text after it belongs to, and whether the
       // old widths would lay it out differently: not the fresh draw, whose retry is the old one.
       { [#metadata((group: b.group, differs: not fresh and columns != pick(false), tied: tied != none)) <kw-table>]; table(columns: columns, inset: 2pt,
