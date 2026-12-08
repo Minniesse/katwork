@@ -143,6 +143,12 @@ jobs:
           # removing commit and its tests: #279 (aacab18: b170dc1 dropped four tests) and #277
           # (a11c528: f79947b dropped well_formed_thai_is_never_refused_as_stray) (#288).
           bash scripts/check-test-first-replay.sh "$guard"
+          # Replay again with the PR's own guard (HEAD^2), so a PR that weakens the guard fails here.
+          own="$RUNNER_TEMP/test-first-own"
+          mkdir -p "$own"
+          git show HEAD^2:scripts/check-test-first.py > "$own/check-test-first.py"
+          git show HEAD^2:scripts/rust_test_source.py > "$own/rust_test_source.py"
+          bash scripts/check-test-first-replay.sh "$own"
       - run: bash scripts/ci-rust.sh
       # Only the test targets whose source files the pull request changes run here (a changed
       # tests/support or manifest selects every target of its crate; a root manifest or lock
