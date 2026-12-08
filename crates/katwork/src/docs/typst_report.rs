@@ -190,7 +190,7 @@ fn ends_run(c: char) -> bool {
 /// unbreakable run wider than its line runs off the page, where the reader hides it. The
 /// zero-width space is invisible to `match_key`, so a claim still reads back whole.
 fn soften(text: &str, fit: usize) -> String {
-    soften_runs(text, fit, false, true)
+    soften_runs(text, fit, false, false)
 }
 
 /// `text` with a zero-width space before a Thai syllable (a consonant or a leading vowel) or a
@@ -348,8 +348,11 @@ fn join_figure_units(text: &str) -> String {
 
 /// `soften`, but with `keep_figures` a figure is never given a break, however long: a table
 /// cell must not split a number into two. A figure wider than the page then runs off it, and
-/// the overflow check after the export refuses the report.
-fn soften_runs(text: &str, fit: usize, keep_figures: bool, ranges: bool) -> String {
+/// the overflow check after the export refuses the report. `new` (with `keep_figures`) is the
+/// text of the first draw of a table without room: a date range may break after its dash and a
+/// Thai digit belongs to its figure (#275). Every other draw uses `new` false, the text as it was
+/// before, so that a table which drew then draws still.
+fn soften_runs(text: &str, fit: usize, keep_figures: bool, new: bool) -> String {
     use unicode_segmentation::UnicodeSegmentation;
     let mut out = String::with_capacity(text.len());
     let mut run: Vec<&str> = Vec::new();
@@ -371,7 +374,7 @@ fn soften_runs(text: &str, fit: usize, keep_figures: bool, ranges: bool) -> Stri
             // with a digit in it breaks at every character. Typst may also break after a dash, so a word joiner
             // (U+2060, which `match_key` drops) ties a leading sign to its digits: `–2,000` is
             // never left as `–` at the end of one line and `2,000` on the next.
-            let breaks = super::content::figure_breaks(&run.concat(), ranges);
+            let breaks = super::content::figure_breaks(&run.concat(), new);
             let mut at = 0u32;
             let mut next = breaks.iter().peekable();
             // Only a piece after a break needs it: the first has nothing before it to be pulled onto.
@@ -401,6 +404,7 @@ fn soften_runs(text: &str, fit: usize, keep_figures: bool, ranges: bool) -> Stri
     for cluster in text.graphemes(true) {
         // In a cell a Thai digit belongs to its figure (`๑/๒/๒๕๖๙–๓๑/๑๒/๒๕๖๙`), not to Thai text.
         let digit = keep_figures
+            && new
             && cluster
                 .chars()
                 .all(|c| ('\u{0E50}'..='\u{0E59}').contains(&c));
@@ -479,13 +483,13 @@ const CELL_INSET_PT: f64 = 2.0;
 /// Average glyph width of a wide-ish Latin character, in ems.
 const GLYPH_EMS: f64 = 1.0;
 
-fn inlines_value(inlines: &[Inline], fit: usize, keep_figures: bool) -> Value {
+fn inlines_value(inlines: &[Inline], fit: usize, keep_figures: bool, new: bool) -> Value {
     inlines
         .iter()
         .map(|inline| match inline {
-            Inline::Text(text) => json!(soften_runs(text, fit, keep_figures, true)),
+            Inline::Text(text) => json!(soften_runs(text, fit, keep_figures, new)),
             Inline::Claim(c) => {
-                json!({"claim": {"text": soften_runs(&c.claim.text, fit, keep_figures, true), "cite": c.claim.cite}})
+                json!({"claim": {"text": soften_runs(&c.claim.text, fit, keep_figures, new), "cite": c.claim.cite}})
             }
         })
         .collect()
@@ -510,10 +514,10 @@ fn tokens(softened: &str) -> impl Iterator<Item = Vec<String>> + '_ {
 /// The figures of a table cell as the template draws them (after `soften_runs`): each token that
 /// holds a numeral as its pieces, the places it may break at removed, with whether it is cited
 /// (a cited one is followed by a footnote mark). The template gives a column the width of its
-/// widest piece, or of its widest whole token where the table has room for that. `ranges` breaks a
-/// date range after its dash (#275); without it the pieces are those of a range kept whole, which
-/// the retry of a table uses.
-fn cell_figures(inlines: &[Inline], fit: usize, ranges: bool) -> Value {
+/// widest piece, or of its widest whole token where the table has room for that. `new` is
+/// `soften_runs`'s: the pieces of the first draw of a table without room, else those of every
+/// other draw.
+fn cell_figures(inlines: &[Inline], fit: usize, new: bool) -> Value {
     inlines
         .iter()
         .flat_map(|inline| {
@@ -521,7 +525,7 @@ fn cell_figures(inlines: &[Inline], fit: usize, ranges: bool) -> Value {
                 Inline::Text(text) => (text, false),
                 Inline::Claim(c) => (&c.claim.text, !c.claim.cite.is_empty()),
             };
-            tokens(&soften_runs(text, fit, true, ranges))
+            tokens(&soften_runs(text, fit, true, new))
                 // A word with a digit in it, cut at every character, reserves no width: it breaks.
                 .filter(|pieces| {
                     pieces.iter().any(|p| p.chars().any(char::is_numeric))
@@ -550,17 +554,17 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
     for (index, block) in content.blocks.iter().enumerate() {
         match block {
             ContentBlock::Heading { level, text } => {
-                blocks.push(json!({"type": "heading", "level": level, "text": inlines_value(text, HEADING_FIT, false)}));
+                blocks.push(json!({"type": "heading", "level": level, "text": inlines_value(text, HEADING_FIT, false, false)}));
             }
             ContentBlock::Paragraph { text } => {
                 blocks.push(
-                    json!({"type": "paragraph", "text": inlines_value(text, BODY_FIT, false)}),
+                    json!({"type": "paragraph", "text": inlines_value(text, BODY_FIT, false, false)}),
                 );
             }
             ContentBlock::List { ordered, items } => {
                 let items: Vec<Value> = items
                     .iter()
-                    .map(|i| inlines_value(i, BODY_FIT, false))
+                    .map(|i| inlines_value(i, BODY_FIT, false, false))
                     .collect();
                 blocks.push(json!({"type": "list", "ordered": ordered, "items": items}));
             }
@@ -598,29 +602,34 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
                     let last = (first + per_group).min(width);
                     let mut shown = Vec::with_capacity(grid.len());
                     let mut figures = Vec::with_capacity(grid.len());
-                    let mut figures_main = Vec::with_capacity(grid.len());
+                    let mut shown_new = Vec::with_capacity(grid.len());
+                    let mut figures_new = Vec::with_capacity(grid.len());
                     for (r, row) in grid.iter().enumerate() {
                         let mut cells = Vec::with_capacity(last - first);
                         let mut cell_figs = Vec::with_capacity(last - first);
-                        let mut cell_main = Vec::with_capacity(last - first);
+                        let mut cells_new = Vec::with_capacity(last - first);
+                        let mut cell_new = Vec::with_capacity(last - first);
                         for c in first..last {
                             match row.get(c).zip(starts[r].get(c)) {
                                 Some((cell, &at)) => {
-                                    cells.push(inlines_value(cell, fit, true));
-                                    cell_figs.push(cell_figures(cell, fit, true));
-                                    cell_main.push(cell_figures(cell, fit, false));
+                                    cells.push(inlines_value(cell, fit, true, false));
+                                    cell_figs.push(cell_figures(cell, fit, false));
+                                    cells_new.push(inlines_value(cell, fit, true, true));
+                                    cell_new.push(cell_figures(cell, fit, true));
                                     order.extend(at..at + claims_in(cell));
                                 }
                                 None => {
                                     cells.push(json!([]));
                                     cell_figs.push(json!([]));
-                                    cell_main.push(json!([]));
+                                    cells_new.push(json!([]));
+                                    cell_new.push(json!([]));
                                 }
                             }
                         }
                         shown.push(Value::Array(cells));
                         figures.push(Value::Array(cell_figs));
-                        figures_main.push(Value::Array(cell_main));
+                        shown_new.push(Value::Array(cells_new));
+                        figures_new.push(Value::Array(cell_new));
                     }
                     blocks.push(json!({
                         "type": "table",
@@ -630,7 +639,8 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
                         "head": !header.is_empty(),
                         "rows": shown,
                         "figures": figures,
-                        "figures_main": figures_main,
+                        "rows_new": shown_new,
+                        "figures_new": figures_new,
                     }));
                 }
                 continue;
@@ -701,7 +711,7 @@ fn check_cell_figures(content: &DocContent) -> Result<(), DocError> {
             if figure_runs(&text)
                 .iter()
                 .any(|run| run.chars().count() > MAX_CELL_FIGURE_CHARS)
-                || tokens(&soften_runs(&text, 1, true, true))
+                || tokens(&soften_runs(&text, 1, true, false))
                     .flatten()
                     .any(|piece| piece.chars().count() > MAX_CELL_FIGURE_CHARS)
             {
@@ -1477,7 +1487,7 @@ mod tests {
         // The renderer's retry would hide a missing reservation, so check the template's input:
         // the figure, which the cell's column is made as wide as; the Thai unit word may break.
         for figure in ["1,000บาท", "๑,๒๓๔บาท", "12,345,678บาท"] {
-            let found = cell_figures(&[Inline::Text(figure.to_owned())], 40, true);
+            let found = cell_figures(&[Inline::Text(figure.to_owned())], 40, false);
             let pieces: Vec<String> = found
                 .as_array()
                 .unwrap()
