@@ -660,6 +660,48 @@ class TestFirst(unittest.TestCase):
         self.git("commit", "-q", "--amend", "-m", f"Fix return value\n\n{OPT_OUT}\n{lines}")
         self.expect(0, base=self.base)
 
+    def test_independent_conflict_hunks_count_each_same_named_test(self):
+        shared = "#[test]\nfn shared() {}\n"
+        build = lambda alpha, beta: alpha + self.FILLER + beta
+        self.write("tests/it.rs", build("pub fn alpha_helper() {}\n", "pub fn beta_helper() {}\n"))
+        self.commit("Add helpers")
+        self.git("branch", "side")
+        self.write("tests/it.rs", build(shared, "pub fn beta_helper() { 1 }\n"))
+        current_base = self.commit("Main adds alpha's test")
+        self.git("switch", "-q", "side")
+        self.write("tests/it.rs", build("pub fn alpha_helper() { 2 }\n", shared))
+        self.commit("PR adds beta's test")
+        self.conflict("main")
+        self.write("tests/it.rs", build("pub fn alpha_helper() { 2 }\n", shared))
+        merge = self.commit("Merge main and keep only beta's test")
+        self.expect(1, violation=merge, path="shared", base=current_base)
+
+    def test_a_conflict_counts_the_tests_of_both_sides(self):
+        for kept, dropped in (("side_t", "main_t"), ("main_t", "side_t")):
+            with self.subTest(dropped=dropped):
+                self.git("reset", "-q", "--hard", self.base)
+                self.write("tests/it.rs", "pub fn helper() {}\n")
+                self.commit("Add helper")
+                self.git("branch", "-qf", "side")
+                self.write("tests/it.rs", "#[test]\nfn main_t() {}\n")
+                current_base = self.commit("Main adds main_t")
+                self.git("switch", "-q", "side")
+                self.write("tests/it.rs", "#[test]\nfn side_t() {}\n")
+                self.commit("PR adds side_t")
+                self.conflict("main")
+                self.write("tests/it.rs", f"#[test]\nfn {kept}() {{}}\n")
+                merge = self.commit(f"Merge main and drop {dropped}")
+                self.expect(1, violation=merge, path=dropped, base=current_base)
+                self.git("switch", "-q", "main")
+
+    def test_a_long_raw_string_delimiter_is_not_a_test(self):
+        self.write(SOURCE, PRODUCTION + self.shared_test(0))
+        before = self.commit("Add test")
+        hashes = "#" * 38
+        self.write(SOURCE, PRODUCTION + f'const S: &[u8] = br{hashes}"quote " #[test] fn shared() {{}} " end"{hashes};\n')
+        dropped = self.commit("Replace the test with a long raw string")
+        self.expect(1, violation=dropped, path="shared", base=before)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
