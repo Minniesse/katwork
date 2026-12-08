@@ -3589,6 +3589,37 @@ fn a_quoted_month_date_range_is_tied_with_its_quotes() {
 }
 
 #[test]
+fn an_uneven_table_beside_a_range_is_laid_out_as_before() {
+    // Main draws the Approval column on two lines in every row (15 text lines in all); a computed
+    // width for it drew four lines per cell.
+    let approval = "Regional planning committee review pending";
+    let c = content(
+        json!([{"type": "table", "header": [["Period"], ["Approval"], ["Status and notes"]], "rows": [
+            [["1 ม.ค. 2569\u{2013}31 ธ.ค. 2569"], [approval], ["The local planning committee reviewed comments from residents and approved a revised construction schedule for the community center"]],
+            [["1234567890123456"], [approval], ["Approved"]],
+            [["Current"], [approval], ["Pending"]],
+        ]}]),
+    );
+    let rendered = render_pdf_report(&c, &[], &DocLimits::default()).unwrap();
+    let lines = lines_of(&pdf_text(&rendered.bytes));
+    let text_lines = lines.iter().flat_map(|l| l.split('\n')).count();
+    assert!(text_lines <= 15, "{text_lines}: {lines:?}");
+}
+
+#[test]
+fn a_spaced_range_in_a_bracketed_file_name_is_laid_out_as_before() {
+    // The brackets and the spaces inside them do not hide the path before and the extension after:
+    // main draws the name with no tie, with plain spaces.
+    let words = "alpha bravo charlie delta echo foxtrot";
+    let c = content(json!([{"type": "table", "header": [], "rows": [[
+        ["docs/(รอบ 1 ม.ค. 2569\u{2013}31 ธ.ค. 2569 ฉบับร่าง).pdf"], [words], [words],
+    ]]}]));
+    let rendered = render_pdf_report(&c, &[], &DocLimits::default()).unwrap();
+    let text = lines_of(&pdf_text(&rendered.bytes)).join("\n");
+    assert!(!text.contains('\u{a0}'), "{text:?}");
+}
+
+#[test]
 fn two_tables_that_render_alone_keep_their_ties_together() {
     // A six-column row of unspaced ranges renders alone tied; a three-column table whose columns
     // need to shrink renders alone through the old sequence. Together the template must not fail
