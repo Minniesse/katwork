@@ -26,8 +26,13 @@ jobs:
       - run: cargo fmt --check
       - name: No new timing-sensitive tests
         run: |
-          bash scripts/check-test-timing.sh --self-test
-          bash scripts/check-test-timing.sh
+          # every check runs; the step fails if any failed
+          rc=0
+          bash scripts/check-test-timing.sh --self-test || rc=1
+          bash scripts/check-test-timing.sh || rc=1
+          python3 -IB scripts/check-support-timers.py --self-test || rc=1
+          python3 -IB scripts/check-support-timers.py || rc=1
+          exit "$rc"
 
   clippy:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","agentos"]') || 'ubuntu-latest' }}
@@ -208,31 +213,32 @@ jobs:
           set -euo pipefail
           export LC_ALL=C
           while read -r package args; do
+            key="$package${args//[^A-Za-z0-9]/_}"
             # The listing command itself must succeed (a build or listing failure fails the step);
             # a package whose successful listing holds no test (a lib crate without tests, selected
             # by a lock change) has nothing to run under load and nothing to skip.
-            listing=$(cargo test --locked -p "$package" $args -- --list 2>/dev/null) || { echo "$package: test listing failed" >&2; exit 1; }
+            listing=$(cargo test --locked -p "$package" $args -- --list 2>/dev/null) || { echo "$package $args: test listing failed" >&2; exit 1; }
             printf '%s\n' "$listing" | grep ': test$' | sort > "$RUNNER_TEMP/all" || true
             if [[ ! -s "$RUNNER_TEMP/all" ]]; then
-              echo "$package: no tests listed, nothing to run under load"
-              : > "$RUNNER_TEMP/skip-$package"
+              echo "$package $args: no tests listed, nothing to run under load"
+              : > "$RUNNER_TEMP/skip-$key"
               continue
             fi
-            python3 -I scripts/ci-load-plan.py skips "$RUNNER_TEMP/all" > "$RUNNER_TEMP/skip-$package"
+            python3 -I scripts/ci-load-plan.py skips "$RUNNER_TEMP/all" "$package" $args > "$RUNNER_TEMP/skip-$key"
             skip=()
-            while read -r path; do skip+=(--skip "$path"); done < "$RUNNER_TEMP/skip-$package"
+            while read -r path; do skip+=(--skip "$path"); done < "$RUNNER_TEMP/skip-$key"
             cargo test --locked -p "$package" $args -- --list --exact "${skip[@]}" 2>/dev/null | grep ': test$' | sort > "$RUNNER_TEMP/listed" || true
-            [[ -s "$RUNNER_TEMP/listed" ]] || { echo "$package: nothing left to run" >&2; exit 1; }
+            [[ -s "$RUNNER_TEMP/listed" ]] || { echo "$package $args: nothing left to run" >&2; exit 1; }
             comm -23 "$RUNNER_TEMP/all" "$RUNNER_TEMP/listed" > "$RUNNER_TEMP/removed"
-            sed 's/$/: test/' "$RUNNER_TEMP/skip-$package" | sort > "$RUNNER_TEMP/expected"
-            [[ -s "$RUNNER_TEMP/skip-$package" ]] || : > "$RUNNER_TEMP/expected"
+            sed 's/$/: test/' "$RUNNER_TEMP/skip-$key" | sort > "$RUNNER_TEMP/expected"
+            [[ -s "$RUNNER_TEMP/skip-$key" ]] || : > "$RUNNER_TEMP/expected"
             if ! cmp -s "$RUNNER_TEMP/removed" "$RUNNER_TEMP/expected"; then
-              echo "$package: the skip list removed other tests than the known debt:" >&2
+              echo "$package $args: the skip list removed other tests than the known debt:" >&2
               diff "$RUNNER_TEMP/expected" "$RUNNER_TEMP/removed" >&2 || true
               exit 1
             fi
-            echo "$package: $(wc -l < "$RUNNER_TEMP/listed") tests run, $(wc -l < "$RUNNER_TEMP/removed") skipped as known debt:"
-            cat "$RUNNER_TEMP/skip-$package"
+            echo "$package $args: $(wc -l < "$RUNNER_TEMP/listed") tests run, $(wc -l < "$RUNNER_TEMP/removed") skipped as known debt:"
+            cat "$RUNNER_TEMP/skip-$key"
           done < "$RUNNER_TEMP/plan"
       - if: steps.crates.outputs.packages != ''
         name: Run them on 2 CPUs
@@ -249,8 +255,9 @@ jobs:
           trap 'kill "${burners[@]}"' EXIT
           status=0
           while read -r package args; do
+            key="$package${args//[^A-Za-z0-9]/_}"
             skip=()
-            while read -r path; do skip+=(--skip "$path"); done < "$RUNNER_TEMP/skip-$package"
+            while read -r path; do skip+=(--skip "$path"); done < "$RUNNER_TEMP/skip-$key"
             taskset -c 0,1 cargo test --locked --no-fail-fast -p "$package" $args -- --exact "${skip[@]}" || status=1
           done < "$RUNNER_TEMP/plan"
           exit $status
