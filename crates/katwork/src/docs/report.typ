@@ -66,16 +66,25 @@
       let widest = range(n).map(j => calc.max(0pt, ..b.rows.map(r => calc.max(0pt, ..word(r.at(j))))))
       // Whole tokens only where every column still keeps its widest word, else the pieces.
       let room = range(n).map(j => calc.max(whole.at(j), widest.at(j)) + 4pt).sum() <= size.width
-      let pick(r) = range(n).map(j => if fits or fixed.at(j) == 0pt { auto }
-        else if r { calc.max(whole.at(j), widest.at(j)) + 4pt } else { fixed.at(j) + 4pt })
+      // The widths of each piece come in two forms: `fixed` may break a date range after its dash
+      // (a narrow cell can then hold it); `fixed_main` keeps a range whole. Only the first draw of
+      // a table without room uses the first. Every retry uses the second, as before the break.
+      let fixed_main = range(n).map(j => calc.max(0pt, ..b.figures_main.map(r => figure_width(r.at(j)))))
+      let pick_with(fx, r) = range(n).map(j => if fits or fx.at(j) == 0pt { auto }
+        else if r { calc.max(whole.at(j), widest.at(j)) + 4pt } else { fx.at(j) + 4pt })
+      let pick(r) = pick_with(fixed, r)
+      let pick_main(r) = pick_with(fixed_main, r)
       // A group crossed with no other widths to try gets, in its retry, the width its crossing
       // line needs, measured by the renderer (`need`, per column, 0 where nothing crossed).
       let need = data.need.at(str(b.group), default: none)
-      let columns = if need == none { pick(room and not data.fixed.contains(b.group)) }
-        else { pick(false).enumerate().map(((j, c)) => if need.at(j, default: 0) > 0 { need.at(j) * 1pt } else { c }) }
+      let listed = data.fixed.contains(b.group)
+      let columns = if need != none { pick_main(false).enumerate().map(((j, c)) => if need.at(j, default: 0) > 0 { need.at(j) * 1pt } else { c }) }
+        else if listed { pick_main(false) }
+        else if room { pick(true) }
+        else { pick(false) }
       // The marker tells the renderer which table the text after it belongs to, and whether the
       // old widths would lay it out differently.
-      { [#metadata((group: b.group, differs: columns != pick(false))) <kw-table>]; table(columns: columns, inset: 2pt,
+      { [#metadata((group: b.group, differs: if need == none and not listed and not room { false } else { columns != pick_main(false) })) <kw-table>]; table(columns: columns, inset: 2pt,
         ..b.rows.enumerate().map(((i, r)) => r.map(c => cell(i, c))).flatten()) }
     }))
   }

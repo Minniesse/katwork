@@ -1156,7 +1156,7 @@ fn figure_atoms(found: &[(u32, u32, ClaimKind)], chars: &[char]) -> Vec<(usize, 
 /// `<`, `\u{2264}`, `\u{2248}`, a currency symbol) and after a currency symbol that is the
 /// previous figure's unit. A stretch of letters outside a figure breaks at every character, like
 /// any word. Empty when the scan is too long.
-pub(crate) fn figure_breaks(run: &str) -> Vec<u32> {
+pub(crate) fn figure_breaks(run: &str, ranges: bool) -> Vec<u32> {
     // The parts of a date are inside the date's own span, not figures of their own.
     let Ok(found) = spans(run, |role, _| role != NumberRole::DatePart) else {
         return Vec::new();
@@ -1221,7 +1221,9 @@ pub(crate) fn figure_breaks(run: &str) -> Vec<u32> {
             }
         }
     }
-    breaks.extend(range_breaks(&found, &chars));
+    if ranges {
+        breaks.extend(range_breaks(&found, &chars));
+    }
     breaks.sort_unstable();
     breaks.dedup();
     breaks

@@ -1145,7 +1145,7 @@ fn pieces(run: &str) -> Vec<String> {
     let chars: Vec<char> = run.chars().collect();
     let mut at = 0usize;
     let mut out = Vec::new();
-    for b in figure_breaks(run) {
+    for b in figure_breaks(run, true) {
         out.push(chars[at..b as usize].iter().collect());
         at = b as usize;
     }
