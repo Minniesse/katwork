@@ -1238,7 +1238,14 @@ fn figure_atoms(found: &[(u32, u32, ClaimKind)], chars: &[char]) -> Vec<(usize, 
             // `/USD200` or `/B2`, which start the next figure or a word) belong to the figure.
             if chars.get(stop) == Some(&'/') {
                 let unit = unit_len(&chars[stop + 1..]);
-                if unit > 0 && !chars.get(stop + 1 + unit).is_some_and(|c| c.is_numeric()) {
+                // Only an ASCII or Thai digit starts the next figure: a superscript (`m/s²`) is the
+                // unit's own power.
+                let next = chars.get(stop + 1 + unit);
+                if unit > 0
+                    && !next.is_some_and(|c| {
+                        c.is_ascii_digit() || ('\u{0E50}'..='\u{0E59}').contains(c)
+                    })
+                {
                     stop += 1 + unit;
                 }
             }
