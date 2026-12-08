@@ -3665,3 +3665,93 @@ fn a_thai_digit_year_in_a_long_footnote_name_is_never_split() {
         );
     }
 }
+
+// ---- Tables in which every cell is cited ----
+
+const CITED_ABBR: [&str; 12] = [
+    "ม.ค.",
+    "ก.พ.",
+    "มี.ค.",
+    "เม.ย.",
+    "พ.ค.",
+    "มิ.ย.",
+    "ก.ค.",
+    "ส.ค.",
+    "ก.ย.",
+    "ต.ค.",
+    "พ.ย.",
+    "ธ.ค.",
+];
+
+/// `rows` x `cols` cells, each a cited date range, each with its own citation named `display`.
+fn every_cell_cited(
+    rows: usize,
+    cols: usize,
+    spaced: bool,
+    display: &str,
+) -> (DocContent, Vec<CitationRow>) {
+    let s = if spaced { " " } else { "" };
+    let mut sources = Vec::new();
+    let mut body = Vec::new();
+    for r in 0..rows {
+        let mut cells = Vec::new();
+        for c in 0..cols {
+            let id = CitationId::new();
+            sources.push(row(id, display));
+            let text = format!(
+                "{}{s}{}{s}2569–{}{s}{}{s}2569",
+                1 + (r + c) % 28,
+                CITED_ABBR[(r + c) % 12],
+                1 + (r * 3 + c) % 28,
+                CITED_ABBR[(r + 2 * c) % 12]
+            );
+            cells.push(json!([claim(&text, "date", &[id])]));
+        }
+        body.push(Value::Array(cells));
+    }
+    (
+        content(json!([{"type": "table", "header": [], "rows": body}])),
+        sources,
+    )
+}
+
+/// A report is rendered with every claim read back, or refused with a named limit: never
+/// `Internal` (which hid a failure of the PDF writer) and never `claim_unreadable`.
+#[test]
+fn a_table_with_every_cell_cited_renders_and_reads_back_or_is_refused_by_name() {
+    const SHORT: &str = "Source document";
+    const THAI60: &str = "รายงานผลการดำเนินงานประจำปีของบริษัทเพิ่มขึ้นจากปีก่อนอย่างมีนัยสำคัญ.pdf";
+    const THAI150: &str = "รายงานผลการดำเนินงานประจำปีของบริษัทเพิ่มขึ้นจากปีก่อนอย่างมีนัยสำคัญตามที่เสนอ รายงานผลการดำเนินงานประจำปีของบริษัทเพิ่มขึ้นจากปีก่อนอย่างมีนัยสำคัญตามที่เสนอ.pdf";
+    // (rows, columns, spaced, footnote name): seven that main refuses as `Internal`, six as
+    // `claim_unreadable`.
+    let shapes: [(usize, usize, bool, &str); 13] = [
+        (40, 4, false, SHORT),
+        (90, 4, false, SHORT),
+        (40, 4, false, THAI60),
+        (90, 4, false, THAI60),
+        (40, 4, false, THAI150),
+        (90, 4, false, THAI150),
+        (40, 4, true, THAI150),
+        (40, 5, true, SHORT),
+        (40, 6, true, SHORT),
+        (40, 7, true, SHORT),
+        (90, 5, true, SHORT),
+        (40, 5, true, THAI60),
+        (40, 6, true, THAI60),
+    ];
+    let mut failed = Vec::new();
+    for (rows, cols, spaced, display) in shapes {
+        let (c, sources) = every_cell_cited(rows, cols, spaced, display);
+        let name = format!("{rows}x{cols} spaced={spaced} {}", display.chars().count());
+        match render_pdf_report(&c, &sources, &DocLimits::default()) {
+            Ok(rendered) => {
+                if rendered.claims.len() != rows * cols || !all_pages_ok(&rendered.bytes) {
+                    failed.push(format!("{name}: rendered but not whole"));
+                }
+            }
+            Err(DocError::TooComplex(limit) | DocError::TooLarge(limit)) if !limit.is_empty() => {}
+            Err(e) => failed.push(format!("{name}: {e:?}")),
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
