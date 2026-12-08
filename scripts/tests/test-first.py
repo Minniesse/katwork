@@ -195,7 +195,7 @@ class TestFirst(unittest.TestCase):
         self.commit("Merge main with hand edits")
         self.write("src/other.rs", "pub fn other() -> u8 { 1 }\n")
         (self.root / TEST_PATH).unlink()
-        self.commit("Undo the hand edits of the merge")
+        self.commit("Undo the hand edits of the merge\n\ntest-removed: checks_value (Fixture: the revert drops it.)")
         self.write(TEST_PATH, TEST)
         self.commit("Add failing test")
         self.write("src/other.rs", "pub fn other() -> u8 { 2 }\n")
@@ -207,8 +207,9 @@ class TestFirst(unittest.TestCase):
         base = self.commit("Add test")
         self.write(TEST_PATH, "#[test]\nfn new_one() {}\n")
         self.write(SOURCE, FIX)
-        mixed = self.commit("Swap the test and change the code")
-        self.git("revert", "--no-edit", mixed)
+        mixed = self.commit("Swap the test and change the code\n\ntest-removed: old_one (Fixture: the swap drops it.)")
+        self.git("revert", "--no-commit", mixed)
+        self.commit("Revert the swap\n\ntest-removed: new_one (Fixture: the revert drops it.)")
         self.expect(0, base=base)
 
     def test_lock_bump_hidden_behind_a_dev_dependency_fails(self):
@@ -403,7 +404,8 @@ class TestFirst(unittest.TestCase):
         context += "pub fn unrelated() {}\n"
         self.write(SOURCE, FIX + context)
         self.commit("Add unrelated function in the same source file")
-        self.git("revert", "--no-edit", mixed)
+        self.git("revert", "--no-commit", mixed)
+        self.commit("Revert the mixed commit\n\ntest-removed: checks_value (Fixture: the revert drops it.)")
         self.write(TEST_PATH, TEST)
         self.commit("Restore failing test")
         self.write(SOURCE, FIX + context)
@@ -416,7 +418,7 @@ class TestFirst(unittest.TestCase):
         self.commit("Revise the fix")
         self.write(SOURCE, PRODUCTION)
         (self.root / TEST_PATH).unlink()
-        self.commit(f"Revert {mixed[:7]} and its follow-up")
+        self.commit(f"Revert {mixed[:7]} and its follow-up\n\ntest-removed: checks_value (Fixture: the revert drops it.)")
         self.write(TEST_PATH, TEST)
         self.commit("Restore failing test")
         self.write(SOURCE, FIX)
@@ -492,6 +494,257 @@ class TestFirst(unittest.TestCase):
         self.write("README.md", "How to run the tests\n")
         self.commit("Add tests and document the command")
         self.expect(0)
+
+    THREE = "".join(f"#[test]\nfn dropped_{n}() {{}}\n" for n in "abc")
+
+    def three_red_tests(self):
+        self.write(TEST_PATH, self.THREE)
+        return self.commit("Add three failing tests")
+
+    def drop_three(self, trailer):
+        """The real case: a fix waived with test-first: n/a deletes the three tests."""
+        self.write(SOURCE, FIX)
+        (self.root / TEST_PATH).unlink()
+        return self.commit(f"Fix return value\n\n{OPT_OUT}\n{trailer}")
+
+    def test_waiver_does_not_cover_removed_tests(self):
+        base = self.three_red_tests()
+        dropped = self.drop_three("")
+        output = self.expect(1, violation=dropped, path="dropped_a", base=base)
+        for name in ("dropped_b", "dropped_c"):
+            self.assertIn(name, output)
+
+    def test_every_removed_test_named_passes(self):
+        base = self.three_red_tests()
+        self.drop_three("".join(f"test-removed: dropped_{n} (Fixture: duplicate coverage.)\n" for n in "abc"))
+        self.expect(0, base=base)
+
+    def test_one_removal_line_missing_names_that_test(self):
+        base = self.three_red_tests()
+        dropped = self.drop_three("".join(f"test-removed: dropped_{n} (Fixture: duplicate.)\n" for n in "ab"))
+        output = self.expect(1, violation=dropped, path="dropped_c", base=base)
+        self.assertNotIn("dropped_a", output)
+
+    def test_removal_line_needs_a_reason(self):
+        base = self.three_red_tests()
+        dropped = self.drop_three("test-removed: dropped_a ( )\n")
+        self.expect(1, violation=dropped, path="dropped_a", base=base)
+
+    def test_moving_tests_to_another_file_is_not_a_removal(self):
+        base = self.three_red_tests()
+        self.git("mv", TEST_PATH, "tests/moved.rs")
+        self.commit("Move the tests")
+        self.write("tests/moved.rs", self.THREE.replace("{}", "{ assert!(true); }"))
+        self.commit("Edit the moved tests")
+        self.expect(0, base=base)
+
+    def test_removing_an_inline_async_test_fails(self):
+        self.write(SOURCE, PRODUCTION + "#[tokio::test]\nasync fn inline_one() {}\n")
+        base = self.commit("Add inline async test")
+        self.write(SOURCE, PRODUCTION)
+        dropped = self.commit("Drop the async test")
+        self.expect(1, violation=dropped, path="inline_one", base=base)
+
+    def shared_test(self, number):
+        return f"#[test]\nfn shared() {{ let _ = {number}; }}\n"
+
+    def test_conflicted_merge_dropping_a_duplicate_name_fails(self):
+        self.write("tests/a.rs", self.shared_test(0))
+        self.write("tests/b.rs", self.shared_test(0))
+        self.commit("Add two files with the same test name")
+        self.git("branch", "side")
+        self.write("tests/a.rs", self.shared_test(1))
+        self.write("tests/b.rs", self.shared_test(1))
+        current_base = self.commit("Main edits both bodies")
+        self.git("switch", "-q", "side")
+        self.write("tests/a.rs", self.shared_test(2))
+        self.write("tests/b.rs", self.shared_test(2))
+        self.commit("PR edits both bodies")
+        self.conflict("main")
+        self.write("tests/a.rs", self.shared_test(3))
+        (self.root / "tests/b.rs").unlink()
+        merge = self.commit("Merge main and keep one copy")
+        self.expect(1, violation=merge, path="shared", base=current_base)
+
+    FILLER = "".join(f"// filler line {n}\n" for n in range(30))
+
+    def test_moving_a_test_while_resolving_a_conflict_is_not_a_removal(self):
+        self.write("tests/a.rs", self.FILLER + self.shared_test(0))
+        self.commit("Add test")
+        self.git("branch", "side")
+        self.write("tests/a.rs", self.FILLER + self.shared_test(1))
+        current_base = self.commit("Main edits the body")
+        self.git("switch", "-q", "side")
+        self.write("tests/a.rs", self.FILLER + self.shared_test(2))
+        self.commit("PR edits the body")
+        self.conflict("main")
+        (self.root / "tests/a.rs").unlink()
+        self.write("tests/moved.rs", self.FILLER + self.shared_test(1))
+        self.commit("Merge main and move the test")
+        self.expect(0, base=current_base)
+
+    def test_unrelated_conflict_does_not_ask_again_for_an_applied_removal(self):
+        filler = "".join(f"// filler {n}\n" for n in range(8))
+        body = lambda number: ("#[test]\nfn gone() {}\n" + filler +
+                               f"#[test]\nfn keep() {{ let _ = {number}; }}\n")
+        self.write("tests/a.rs", body(0))
+        self.commit("Add two tests")
+        self.git("branch", "side")
+        self.write("tests/a.rs", body(1).replace("#[test]\nfn gone() {}\n", ""))
+        current_base = self.commit("Main drops a test and edits another\n\ntest-removed: gone (Fixture: obsolete.)")
+        self.git("switch", "-q", "side")
+        self.write("tests/a.rs", body(2))
+        self.commit("PR edits the other test")
+        self.conflict("main")
+        self.write("tests/a.rs", body(9).replace("#[test]\nfn gone() {}\n", ""))
+        self.commit("Merge main")
+        self.expect(0, base=current_base)
+
+    def test_octopus_merge_is_rejected(self):
+        self.write(TEST_PATH, TEST)
+        self.commit("Add test")
+        for name in ("one", "two"):
+            self.git("switch", "-qc", name, "main")
+            self.write(f"{name}.md", name)
+            self.commit(f"Add {name}")
+        self.git("switch", "-q", "main")
+        base = self.git("rev-parse", "HEAD")
+        self.git("merge", "--no-ff", "--no-commit", "one", "two")
+        (self.root / TEST_PATH).unlink()
+        self.commit("Octopus merge that drops a test")
+        output = self.expect(1, base=base)
+        self.assertIn("octopus", output)
+
+    def test_removing_a_qualified_test_function_fails(self):
+        for qualifier in ("const fn", "unsafe fn", 'extern "C" fn', "pub(crate) async fn"):
+            with self.subTest(qualifier=qualifier):
+                self.write(SOURCE, PRODUCTION + f"#[test]\n{qualifier} probe() {{}}\n")
+                before = self.commit(f"Add a {qualifier} test")
+                self.write(SOURCE, PRODUCTION)
+                dropped = self.commit(f"Drop the {qualifier} test")
+                self.expect(1, violation=dropped, path="probe", base=before)
+
+    def test_raw_string_text_does_not_stand_in_for_a_removed_test(self):
+        self.write(SOURCE, PRODUCTION + self.shared_test(0))
+        before = self.commit("Add test")
+        self.write(SOURCE, PRODUCTION + 'const S: &[u8] = br#"quote " #[test] fn shared() {} " end"#;\n')
+        dropped = self.commit("Replace the test with a raw string")
+        self.expect(1, violation=dropped, path="shared", base=before)
+
+    def test_failure_text_shows_the_line_to_add_and_names_renames(self):
+        base = self.three_red_tests()
+        self.drop_three("")
+        output = self.expect(1, base=base)
+        self.assertIn("test-removed: dropped_a (<reason>)", output)
+        self.assertIn("renamed", output)
+
+    def test_reverting_a_test_added_in_the_same_range_needs_its_line(self):
+        self.write("tests/one.rs", "#[test]\nfn t_one() {}\n")
+        self.commit("Add test")
+        (self.root / "tests/one.rs").unlink()
+        reverted = self.commit("Revert the test")
+        self.expect(1, violation=reverted, path="t_one", base=self.base)
+        self.git("commit", "-q", "--amend", "-m", "Revert the test\n\ntest-removed: t_one (Fixture: reverted.)")
+        self.expect(0, base=self.base)
+
+    def test_tests_added_in_the_range_and_dropped_by_a_waived_commit_fail(self):
+        self.write(TEST_PATH, self.THREE)
+        self.commit("Add three failing tests")
+        self.write(SOURCE, FIX)
+        (self.root / TEST_PATH).unlink()
+        dropped = self.commit(f"Fix return value\n\n{OPT_OUT}")
+        output = self.expect(1, violation=dropped, path="dropped_a", base=self.base)
+        for name in ("dropped_b", "dropped_c"):
+            self.assertIn(name, output)
+        lines = "".join(f"test-removed: dropped_{n} (Fixture: obsolete.)\n" for n in "abc")
+        self.git("commit", "-q", "--amend", "-m", f"Fix return value\n\n{OPT_OUT}\n{lines}")
+        self.expect(0, base=self.base)
+
+    def test_independent_conflict_hunks_with_same_named_tests_are_a_known_limit(self):
+        # Known limit (docstring): the check reads a conflicted file as two whole-file views, so
+        # keeping one of two same-named tests added on opposite sides in separate hunks passes.
+        shared = "#[test]\nfn shared() {}\n"
+        build = lambda alpha, beta: alpha + self.FILLER + beta
+        self.write("tests/it.rs", build("pub fn alpha_helper() {}\n", "pub fn beta_helper() {}\n"))
+        self.commit("Add helpers")
+        self.git("branch", "side")
+        self.write("tests/it.rs", build(shared, "pub fn beta_helper() { 1 }\n"))
+        current_base = self.commit("Main adds alpha's test")
+        self.git("switch", "-q", "side")
+        self.write("tests/it.rs", build("pub fn alpha_helper() { 2 }\n", shared))
+        self.commit("PR adds beta's test")
+        self.conflict("main")
+        self.write("tests/it.rs", build("pub fn alpha_helper() { 2 }\n", shared))
+        self.commit("Merge main and keep only beta's test")
+        self.expect(0, base=current_base)
+
+    def test_a_conflict_counts_the_tests_of_both_sides(self):
+        for kept, dropped in (("side_t", "main_t"), ("main_t", "side_t")):
+            with self.subTest(dropped=dropped):
+                self.git("reset", "-q", "--hard", self.base)
+                self.write("tests/it.rs", "pub fn helper() {}\n")
+                self.commit("Add helper")
+                self.git("branch", "-qf", "side")
+                self.write("tests/it.rs", "#[test]\nfn main_t() {}\n")
+                current_base = self.commit("Main adds main_t")
+                self.git("switch", "-q", "side")
+                self.write("tests/it.rs", "#[test]\nfn side_t() {}\n")
+                self.commit("PR adds side_t")
+                self.conflict("main")
+                self.write("tests/it.rs", f"#[test]\nfn {kept}() {{}}\n")
+                merge = self.commit(f"Merge main and drop {dropped}")
+                self.expect(1, violation=merge, path=dropped, base=current_base)
+                self.git("switch", "-q", "main")
+
+    def test_a_long_raw_string_delimiter_is_not_a_test(self):
+        self.write(SOURCE, PRODUCTION + self.shared_test(0))
+        before = self.commit("Add test")
+        hashes = "#" * 38
+        self.write(SOURCE, PRODUCTION + f'const S: &[u8] = br{hashes}"quote " #[test] fn shared() {{}} " end"{hashes};\n')
+        dropped = self.commit("Replace the test with a long raw string")
+        self.expect(1, violation=dropped, path="shared", base=before)
+
+    def test_a_test_moved_between_two_conflict_hunks_is_not_removed(self):
+        shared = lambda number: f"#[test]\nfn shared() {{ assert_eq!(2 * {number}, 4); }}\n"
+        build = lambda alpha, beta: alpha + self.FILLER + beta
+        self.write("tests/it.rs", build(shared(2), "fn helper() -> i32 { 4 }\n"))
+        self.commit("Add a test and a helper")
+        self.git("branch", "side")
+        self.write("tests/it.rs", build("// moved\n", shared(2)))
+        current_base = self.commit("Main moves the test")
+        self.git("switch", "-q", "side")
+        self.write("tests/it.rs", build(shared(3), "fn helper() -> i32 { 3 }\n"))
+        self.commit("PR edits both")
+        self.conflict("main")
+        self.write("tests/it.rs", build("// moved\n", shared(3)))
+        self.commit("Merge main and keep the moved test")
+        self.expect(0, base=current_base)
+
+    def attribute_and_function_conflict(self):
+        docs = "".join(f"/// doc {n}\n" for n in range(12))
+        build = lambda attribute, name: f"{attribute}\n{docs}fn {name}() {{}}\n"
+        self.write("tests/it.rs", build("#[inline]", "helper"))
+        self.commit("Add helper")
+        self.git("branch", "side")
+        self.write("tests/it.rs", build("#[test]", "main_test"))
+        current_base = self.commit("Main makes a test")
+        self.git("switch", "-q", "side")
+        self.write("tests/it.rs", build("#[allow(dead_code)]", "side_helper"))
+        self.commit("PR renames the helper")
+        self.conflict("main")
+        return build, current_base
+
+    def test_taking_main_whole_after_an_attribute_conflict_keeps_its_test(self):
+        build, current_base = self.attribute_and_function_conflict()
+        self.write("tests/it.rs", build("#[test]", "main_test"))
+        self.commit("Merge main, keep its test")
+        self.expect(0, base=current_base)
+
+    def test_pairing_main_attribute_with_the_other_function_loses_its_test(self):
+        build, current_base = self.attribute_and_function_conflict()
+        self.write("tests/it.rs", build("#[test]", "side_helper"))
+        merge = self.commit("Merge main, mix the two sides")
+        self.expect(1, violation=merge, path="main_test", base=current_base)
 
 
 if __name__ == "__main__":
