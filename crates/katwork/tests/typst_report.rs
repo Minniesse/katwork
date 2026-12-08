@@ -3398,6 +3398,126 @@ fn a_date_range_in_a_bold_header_with_a_wide_header_word_beside_it_renders() {
     );
 }
 
+/// Header figures in Thai digits, one for each shape the retry of a table must keep drawing:
+/// percentages and amounts chained with a dash, amounts with commas, a baht sign or a unit.
+const THAI_FIGURE_HEADERS: [&str; 7] = [
+    "\u{0E51}\u{0E52}.\u{0E55}%\u{2013}\u{0E51}\u{0E55}.\u{0E50}%\u{2013}\u{0E51}\u{0E57}.\u{0E55}%",
+    "\u{0E51}\u{0E52}.\u{0E55}%\u{2013}\u{0E51}\u{0E55}.\u{0E50}%",
+    "\u{0E51}\u{0E50}\u{0E50},\u{0E50}\u{0E50}\u{0E50}\u{2013}\u{0E52}\u{0E50}\u{0E50},\u{0E50}\u{0E50}\u{0E50}\u{2013}\u{0E53}\u{0E50}\u{0E50},\u{0E50}\u{0E50}\u{0E50}",
+    "\u{0E3F}\u{0E51},\u{0E52}\u{0E50}\u{0E50}\u{2013}\u{0E3F}\u{0E51},\u{0E55}\u{0E50}\u{0E50}\u{2013}\u{0E3F}\u{0E51},\u{0E58}\u{0E50}\u{0E50}",
+    "\u{0E51},\u{0E52}\u{0E53}\u{0E54},\u{0E55}\u{0E56}\u{0E57}.\u{0E58}\u{0E59}",
+    "\u{0E51},\u{0E52}\u{0E50}\u{0E50}\u{0E1A}\u{0E32}\u{0E17}\u{2013}\u{0E51},\u{0E55}\u{0E50}\u{0E50}\u{0E1A}\u{0E32}\u{0E17}",
+    "\u{0E51}/\u{0E52}/\u{0E52}\u{0E55}\u{0E56}\u{0E59}\u{2013}\u{0E53}\u{0E51}/\u{0E51}\u{0E52}/\u{0E52}\u{0E55}\u{0E56}\u{0E59}",
+];
+
+/// A four-column table whose header holds `figure` (column `at`) beside a wide header word, over
+/// a row whose first cell crosses its rule on the first draw.
+fn thai_figure_header_beside_a_crossing_cell(
+    figure: &str,
+    at: usize,
+    pairs: usize,
+) -> Result<(), String> {
+    let wide = "WWWWWWWWWW alpha bravo charlie delta echo foxtrot golf hotel india";
+    let mut header = [json!([""]), json!([""]), json!([""]), json!([wide])];
+    header[at] = json!([figure]);
+    let c = content(json!([{
+        "type": "table",
+        "header": header,
+        "rows": [[["\u{0e01}\u{0e48}".repeat(pairs)], ["alpha bravo charlie"], [""], [""]]],
+    }]));
+    let rendered =
+        render_pdf_report(&c, &[], &DocLimits::default()).map_err(|e| format!("{e:?}"))?;
+    assert!(all_pages_ok(&rendered.bytes), "{figure}");
+    Ok(())
+}
+
+#[test]
+fn a_bold_header_of_date_ranges_over_a_row_of_ranges_renders_in_six_columns() {
+    // Main refuses this: the ranges have no break a narrow cell could use. The first draw breaks
+    // them and is drawn as it is; the old widths a retry would use (and the bold header would
+    // cross) are never tried for a table that did not cross.
+    let range = "1/2/2569\u{2013}31/12/2569";
+    let c = content(json!([{
+        "type": "table",
+        "header": [[range], [range], [range], [range], [range], [range]],
+        "rows": [[["short"], ["1/1/2024\u{2013}31/12/2024"], ["1/1/2024\u{2013}31/12/2024"],
+            ["1/1/2024\u{2013}31/12/2024"], ["1/1/2024\u{2013}31/12/2024"], ["1/1/2024\u{2013}31/12/2024"]]],
+    }]));
+    let rendered = render_pdf_report(&c, &[], &DocLimits::default()).unwrap();
+    assert!(all_pages_ok(&rendered.bytes));
+}
+
+#[test]
+fn a_thai_percentage_chain_in_a_header_beside_a_crossing_cell_renders() {
+    // Main renders this: its retry gives the crossing column the width it measured. Joining the
+    // Thai digits into a figure made the retry's piece widths differ, and it crossed again.
+    thai_figure_header_beside_a_crossing_cell(THAI_FIGURE_HEADERS[0], 2, 36).unwrap();
+}
+
+#[test]
+fn a_thai_figure_in_a_header_beside_a_crossing_cell_renders_wherever_main_does() {
+    // (pairs in the crossing cell, header figure, header column): every one of these renders on
+    // main, which is what this pins; main refuses the rest of the grid.
+    const MAIN_RENDERS: [(usize, usize, usize); 47] = [
+        (30, 0, 2),
+        (30, 0, 1),
+        (30, 1, 2),
+        (30, 1, 1),
+        (30, 2, 2),
+        (30, 2, 1),
+        (30, 3, 2),
+        (30, 3, 1),
+        (30, 4, 2),
+        (30, 4, 1),
+        (30, 5, 2),
+        (30, 5, 1),
+        (30, 6, 2),
+        (30, 6, 1),
+        (36, 0, 2),
+        (36, 0, 1),
+        (36, 1, 2),
+        (36, 1, 1),
+        (36, 2, 1),
+        (36, 3, 2),
+        (36, 3, 1),
+        (36, 4, 2),
+        (36, 4, 1),
+        (36, 5, 2),
+        (36, 5, 1),
+        (36, 6, 2),
+        (36, 6, 1),
+        (40, 0, 2),
+        (40, 0, 1),
+        (40, 1, 2),
+        (40, 1, 1),
+        (40, 2, 1),
+        (40, 3, 1),
+        (40, 4, 2),
+        (40, 4, 1),
+        (40, 5, 2),
+        (40, 5, 1),
+        (40, 6, 1),
+        (44, 0, 1),
+        (44, 1, 2),
+        (44, 1, 1),
+        (44, 3, 1),
+        (44, 4, 2),
+        (44, 4, 1),
+        (44, 5, 2),
+        (44, 5, 1),
+        (44, 6, 1),
+    ];
+    let mut refused = Vec::new();
+    for (pairs, figure, at) in MAIN_RENDERS {
+        if let Err(e) =
+            thai_figure_header_beside_a_crossing_cell(THAI_FIGURE_HEADERS[figure], at, pairs)
+        {
+            refused.push(format!("{pairs} {figure} {at}: {e}"));
+        }
+    }
+    assert_eq!(refused, Vec::<String>::new());
+}
+
 #[test]
 fn a_footnote_name_of_a_leading_vowel_and_consonant_repeated_renders() {
     let id = CitationId::new();

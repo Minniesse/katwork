@@ -1760,6 +1760,109 @@ mod tests {
         scan(&document)
     }
 
+    /// The text items `c` is drawn with for the given retry state (`fixed`, `need`).
+    fn drawn_text(
+        c: &DocContent,
+        fixed: &[usize],
+        need: &BTreeMap<usize, Vec<f64>>,
+    ) -> Vec<String> {
+        fn items(frame: &Frame, out: &mut Vec<String>) {
+            for (_, item) in frame.items() {
+                match item {
+                    FrameItem::Group(group) => items(&group.frame, out),
+                    FrameItem::Text(text) => out.push(text.text.to_string()),
+                    _ => {}
+                }
+            }
+        }
+        let world = ReportWorld::new(data(c, &[], fixed, need).unwrap().0);
+        let document = typst::compile::<PagedDocument>(&world).output.unwrap();
+        let mut out = Vec::new();
+        for page in document.pages() {
+            items(&page.frame, &mut out);
+        }
+        out
+    }
+
+    /// Whether a draw lets a date range break after its dash (a zero-width space there).
+    fn hints_a_range(drawn: &[String]) -> bool {
+        drawn.iter().any(|t| t.contains("\u{2013}\u{200B}"))
+    }
+
+    const RANGE: &str = "1/2/2569\u{2013}31/12/2569";
+
+    /// The x of each vertical rule of the first page of `c` for the given retry state, left to right.
+    fn rule_xs(c: &DocContent, fixed: &[usize], need: &BTreeMap<usize, Vec<f64>>) -> Vec<f64> {
+        fn walk(frame: &Frame, ts: Transform, out: &mut Vec<f64>) {
+            for (pos, item) in frame.items() {
+                match item {
+                    FrameItem::Group(group) => walk(
+                        &group.frame,
+                        ts.pre_concat(Transform::translate(pos.x, pos.y))
+                            .pre_concat(group.transform),
+                        out,
+                    ),
+                    FrameItem::Shape(shape, _) => {
+                        if let Geometry::Line(line) = &shape.geometry
+                            && line.x.to_pt() == 0.0
+                        {
+                            out.push(pos.transform(ts).x.to_pt());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let world = ReportWorld::new(data(c, &[], fixed, need).unwrap().0);
+        let document = typst::compile::<PagedDocument>(&world).output.unwrap();
+        let mut out = Vec::new();
+        walk(&document.pages()[0].frame, Transform::identity(), &mut out);
+        out.sort_by(f64::total_cmp);
+        out.dedup_by(|a, b| (*a - *b).abs() < 0.01);
+        out
+    }
+
+    #[test]
+    fn a_retry_with_the_old_widths_gives_a_thai_figure_column_the_width_of_its_old_pieces() {
+        // A chain of Thai percentages: with its digits joined into one figure its pieces are
+        // narrower (about 45 pt) than the old ones (about 122 pt). The retry is main's: the old
+        // pieces, whatever the first draw broke.
+        let wide = "WWWWWWWWWW alpha bravo charlie delta echo foxtrot golf hotel india";
+        let c: DocContent = serde_json::from_value(json!({"blocks": [{
+            "type": "table",
+            "header": [[""], [""], ["\u{0E51}\u{0E52}.\u{0E55}%\u{2013}\u{0E51}\u{0E55}.\u{0E50}%\u{2013}\u{0E51}\u{0E57}.\u{0E55}%"], [wide]],
+            "rows": [[["\u{0e01}\u{0e48}".repeat(36)], ["alpha bravo charlie"], [""], [""]]],
+        }]}))
+        .unwrap();
+        let xs = rule_xs(&c, &[0], &BTreeMap::new());
+        assert_eq!(xs.len(), 5, "{xs:?}");
+        assert!(xs[3] - xs[2] > 100.0, "{xs:?}");
+    }
+
+    #[test]
+    fn only_the_first_draw_of_a_table_without_room_lets_a_date_range_break() {
+        // Eight narrow columns of ranges: no room, so the first draw breaks the range after its
+        // dash. A retry (the old widths or the measured ones) draws the range as before.
+        let narrow = table_of(json!([[
+            [RANGE],
+            [RANGE],
+            [RANGE],
+            [RANGE],
+            [RANGE],
+            [RANGE],
+            [RANGE],
+            [RANGE]
+        ]]));
+        assert!(hints_a_range(&drawn_text(&narrow, &[], &BTreeMap::new())));
+        assert!(!hints_a_range(&drawn_text(&narrow, &[0], &BTreeMap::new())));
+        let need = BTreeMap::from([(0, vec![50.0; 8])]);
+        assert!(!hints_a_range(&drawn_text(&narrow, &[], &need)));
+        assert!(!hints_a_range(&drawn_text(&narrow, &[0], &need)));
+        // A table with room for every range whole (long prose wraps beside it) never hints one.
+        let roomy = table_of(json!([[[PROSE9.repeat(6)], [RANGE]]]));
+        assert!(!hints_a_range(&drawn_text(&roomy, &[], &BTreeMap::new())));
+    }
+
     #[test]
     fn a_figure_pushed_past_its_cell_by_leading_spaces_fails_the_check() {
         // Five no-break spaces and a `1` are one run: its advance starts inside the first cell,
