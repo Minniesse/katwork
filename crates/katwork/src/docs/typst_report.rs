@@ -241,9 +241,10 @@ fn cut_thai(stretch: &str, fit: usize, out: &mut String) {
             let leading = before.is_some_and(|b| ('\u{0E40}'..='\u{0E44}').contains(&b));
             // The first digit of a number about as long as a line: it will not fit beside what
             // is on the line before it (a year does, and is left there). Not at the start of the
-            // stretch, where there is nothing to break from.
+            // stretch, where there is nothing to break from, and not after an ASCII digit, which
+            // is one number with it.
             let long = digit(c)
-                && before.is_some()
+                && before.is_some_and(|b| !b.is_ascii_digit())
                 && chars[i..].iter().take_while(|&&d| digit(d)).count() >= fit - 1;
             if starts && !leading && (since >= fit || long) {
                 out.push('\u{200B}');
@@ -1422,10 +1423,12 @@ pub fn render_pdf_report(
         }
     };
     // The word-aware footnote breaks add success where main refused, but they can change where
-    // Typst finds its own boundaries: when a draw with them overflows and a name would be cut
-    // otherwise, main's breaks are the last fallback, so the change only adds successes.
+    // Typst finds its own boundaries and take a footnote line more. When a draw with them is
+    // refused for a limit main's breaks can pass (a line over a table rule or the page, the page
+    // cap, the output size) and a name would be cut otherwise, main's breaks are the last
+    // fallback, so the change only adds successes. At most four draws: two per attempt.
     let (bytes, extracted, order) = match attempt(false) {
-        Err(DocError::TooComplex("overflow"))
+        Err(DocError::TooComplex(_) | DocError::TooLarge(_))
             if sources
                 .iter()
                 .any(|row| footnote_name(row, false) != footnote_name(row, true)) =>
