@@ -23,7 +23,8 @@ use super::{
     Block, DocError, DocLimits, Locator, MediaKind, PageInfo, Rendered,
     content::{
         ContentBlock, DocContent, Inline, PlacedClaim, UNIT_WINDOW, WrittenContent, block_runs,
-        cited_ordinals, claim_specs, clean_text, is_bidi_control, uncited_claims, unit_len,
+        cited_ordinals, claim_specs, clean_text, first_stray_in_run, is_bidi_control,
+        uncited_claims, unit_len,
     },
     deadline,
     tools::PdfPages,
@@ -168,14 +169,8 @@ pub fn check_pdf_content(content: &DocContent) -> Result<(), String> {
     // paragraph, a list item or a cell), whose inlines the reader joins. A cited claim is
     // followed by its footnote marker `[n]`, so a mark right after it stands on `]`.
     for (at, run) in &runs {
-        let mut marks = StrayMarks::default();
-        for (text, cited) in run {
-            if let Some(c) = text.chars().find_map(|c| marks.push(c)) {
-                return Err(format!("stray_thai_mark U+{:04X} block:{at}", c as u32));
-            }
-            if *cited {
-                marks.push(']');
-            }
+        if let Some(c) = first_stray_in_run(run.iter().copied()) {
+            return Err(format!("stray_thai_mark U+{:04X} block:{at}", c as u32));
         }
     }
     Ok(())
