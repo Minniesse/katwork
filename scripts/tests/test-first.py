@@ -636,11 +636,26 @@ class TestFirst(unittest.TestCase):
         self.assertIn("test-removed: dropped_a (<reason>)", output)
         self.assertIn("renamed", output)
 
-    def test_reverting_a_test_added_in_the_same_range_is_not_a_removal(self):
+    def test_reverting_a_test_added_in_the_same_range_needs_its_line(self):
         self.write("tests/one.rs", "#[test]\nfn t_one() {}\n")
         self.commit("Add test")
         (self.root / "tests/one.rs").unlink()
-        self.commit("Revert the test")
+        reverted = self.commit("Revert the test")
+        self.expect(1, violation=reverted, path="t_one", base=self.base)
+        self.git("commit", "-q", "--amend", "-m", "Revert the test\n\ntest-removed: t_one (Fixture: reverted.)")
+        self.expect(0, base=self.base)
+
+    def test_tests_added_in_the_range_and_dropped_by_a_waived_commit_fail(self):
+        self.write(TEST_PATH, self.THREE)
+        self.commit("Add three failing tests")
+        self.write(SOURCE, FIX)
+        (self.root / TEST_PATH).unlink()
+        dropped = self.commit(f"Fix return value\n\n{OPT_OUT}")
+        output = self.expect(1, violation=dropped, path="dropped_a", base=self.base)
+        for name in ("dropped_b", "dropped_c"):
+            self.assertIn(name, output)
+        lines = "".join(f"test-removed: dropped_{n} (Fixture: obsolete.)\n" for n in "abc")
+        self.git("commit", "-q", "--amend", "-m", f"Fix return value\n\n{OPT_OUT}\n{lines}")
         self.expect(0, base=self.base)
 
 
