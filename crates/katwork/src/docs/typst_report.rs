@@ -194,19 +194,40 @@ fn soften(text: &str, fit: usize) -> String {
 }
 
 /// `text` with a zero-width space before a Thai syllable (a consonant or a leading vowel) or a
-/// number, at least `fit` characters after the last break in a run of Thai script. Never after a
-/// leading vowel (which belongs to the consonant after it), never before a mark, and never inside
-/// a number shorter than `fit`. The line breaker finds the breaks of real Thai words; a long file
-/// name with none (`ก่ก่ก่…`) would otherwise run off the page and be refused. A break
-/// opportunity is taken only when the line is full, so words it can break are unchanged.
+/// number, at least `fit` characters after the last break, inside a stretch of `fit` or more
+/// characters that the line breaker cannot break. Never after a leading vowel (which belongs to
+/// the consonant after it), never before a mark, and never inside a number shorter than `fit`.
+/// The stretches are Typst's own (`LineSegmenter::new_lstm`, as `typst-layout` calls it), so a
+/// name of real Thai words wraps only between words; a long file name with no break
+/// (`ก่ก่ก่…`) would otherwise run off the page and be refused. A break opportunity is taken only
+/// when the line is full, so words it can break are unchanged.
 fn thai_breaks(text: &str, fit: usize) -> String {
+    use icu_segmenter::{LineSegmenter, LineSegmenterBorrowed, options::LineBreakOptions};
+    static SEGMENTER: std::sync::LazyLock<LineSegmenterBorrowed<'static>> =
+        std::sync::LazyLock::new(|| LineSegmenter::new_lstm(LineBreakOptions::default()));
+    let mut out = String::with_capacity(text.len());
+    let mut start = 0;
+    for end in SEGMENTER.segment_str(text) {
+        let stretch = &text[start..end];
+        if stretch.chars().count() >= fit {
+            cut_thai(stretch, fit, &mut out);
+        } else {
+            out.push_str(stretch);
+        }
+        start = end;
+    }
+    out
+}
+
+/// `thai_breaks` for one stretch the line breaker cannot break, counted from its start.
+fn cut_thai(stretch: &str, fit: usize, out: &mut String) {
     let thai = |c: char| ('\u{0E00}'..='\u{0E7F}').contains(&c);
     let digit = |c: char| ('\u{0E50}'..='\u{0E59}').contains(&c);
-    let mut out = String::with_capacity(text.len());
+    let chars: Vec<char> = stretch.chars().collect();
     // Characters since the last break, and Thai digits in a row up to the current character.
     let (mut since, mut run) = (0usize, 0usize);
     let mut before: Option<char> = None;
-    for c in text.chars() {
+    for (i, &c) in chars.iter().enumerate() {
         if !thai(c) {
             since = 0;
             run = 0;
@@ -228,7 +249,6 @@ fn thai_breaks(text: &str, fit: usize) -> String {
         before = Some(c);
         out.push(c);
     }
-    out
 }
 
 /// Whether `c` may be part of a figure: the characters `uncited_claims` reads as one, and the
