@@ -1468,6 +1468,40 @@ fn a_unit_over_a_unit_after_a_figure_is_never_broken_inside() {
 }
 
 #[test]
+fn a_squared_unit_after_a_slash_is_never_broken_inside() {
+    // A superscript digit after the unit is not the start of the next figure.
+    for run in ["9.8m/s\u{00B2}", "2,000/m\u{00B2}", "12.5mg/m\u{00B2}"] {
+        assert_eq!(pieces(run), [run], "{run}");
+    }
+}
+
+#[test]
+fn a_numeral_after_a_slash_unit_that_is_no_superscript_keeps_the_break() {
+    // Only a superscript digit is the unit's power. Every other numeral starts the next figure
+    // or a word, as before: the slash still ends the piece.
+    for (run, expected) in [
+        (
+            "12.5mg/kg\u{0E51}\u{0E52}",
+            ["12.5mg/", "kg\u{0E51}\u{0E52}"],
+        ),
+        ("12.5mg/kg12", ["12.5mg/", "kg12"]),
+        ("5kg/m\u{00BD}", ["5kg/", "m\u{00BD}"]),
+        ("10USD/m\u{2460}", ["10USD/", "m\u{2460}"]),
+        ("2mg/L\u{2082}", ["2mg/", "L\u{2082}"]),
+        (
+            "5kg/m\u{FF12}\u{FF10}\u{FF10}",
+            ["5kg/", "m\u{FF12}\u{FF10}\u{FF10}"],
+        ),
+        (
+            "5kg/m\u{096B}\u{0966}\u{0966}",
+            ["5kg/", "m\u{096B}\u{0966}\u{0966}"],
+        ),
+    ] {
+        assert_eq!(pieces(run), expected, "{run}");
+    }
+}
+
+#[test]
 fn a_tilde_between_two_figures_is_a_range_and_never_leads_the_second() {
     // `5~10` is "5 to 10": a break goes after the tilde, never before it, which would show
     // `~10`, "about 10".
