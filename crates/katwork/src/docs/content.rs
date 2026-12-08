@@ -1411,23 +1411,58 @@ pub(crate) fn month_date_ranges(text: &str) -> Vec<(usize, usize, usize)> {
     let bare_day = |part: &[char]| {
         (1..=2).contains(&part.len()) && part.iter().all(|&c| katwork_thai::fold_digit(c).is_some())
     };
-    // A span inside a URL or an address is no date of a table.
-    let in_address = |at: usize| {
-        let from = chars[..at]
+    // A span that a letter, a digit or a mark of an address (`/`, `\`, `.`, `_`, `-`, `:`, `=`)
+    // touches is part of a word, a host, a path or a file name, not a date of a table: only
+    // spaces, brackets, quotes and sentence punctuation may be next to it.
+    let apart = |at: usize| {
+        at >= chars.len() || {
+            let c = chars[at];
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '(' | ')'
+                        | '['
+                        | ']'
+                        | '{'
+                        | '}'
+                        | ','
+                        | ';'
+                        | '!'
+                        | '?'
+                        | '"'
+                        | '\''
+                        | '\u{201C}'
+                        | '\u{201D}'
+                        | '\u{2018}'
+                        | '\u{2019}'
+                        | '\u{00AB}'
+                        | '\u{00BB}'
+                )
+        }
+    };
+    // The scanner reads `a~b` and `a ถึง b` as one date hit, so an endpoint that holds such a
+    // connector is a range itself: a chain.
+    let joined = |part: &[char]| {
+        let text: String = part.iter().collect();
+        text.contains(['~', '\u{2192}', '-'])
+            || [
+                "\u{0E16}\u{0E36}\u{0E07}",
+                "\u{0E08}\u{0E19}\u{0E01}\u{0E23}\u{0E30}\u{0E17}\u{0E31}\u{0E48}\u{0E07}",
+            ]
             .iter()
-            .rposition(|c| c.is_whitespace())
-            .map_or(0, |i| i + 1);
-        let to = chars[at..]
-            .iter()
-            .position(|c| c.is_whitespace())
-            .map_or(chars.len(), |i| at + i);
-        let token: String = chars[from..to].iter().collect();
-        token.contains("://") || token.starts_with("www.") || token.contains('@')
+            .any(|word| text.contains(word))
+            || text
+                .split(|c: char| !c.is_alphabetic() || ('\u{0E01}'..='\u{0E7F}').contains(&c))
+                .any(|word| {
+                    ["to", "through", "thru", "till", "until", "up"]
+                        .iter()
+                        .any(|w| word.eq_ignore_ascii_case(w))
+                })
     };
     let mut out = Vec::new();
     for &(start, stop, _) in found.iter().filter(|f| f.2 == ClaimKind::Date) {
         let (start, stop) = (start as usize, stop as usize);
-        if stop - start > RANGE_SPAN_MAX || in_address(start) {
+        if stop - start > RANGE_SPAN_MAX || !(start == 0 || apart(start - 1)) || !apart(stop) {
             continue;
         }
         let dashes: Vec<usize> = (start + 1..stop.saturating_sub(1))
@@ -1447,7 +1482,12 @@ pub(crate) fn month_date_ranges(text: &str) -> Vec<(usize, usize, usize)> {
         let has_letter = chars[start..stop].iter().any(|&c| {
             ('\u{0E01}'..='\u{0E7F}').contains(&c) && !('\u{0E50}'..='\u{0E59}').contains(&c)
         });
-        if has_letter && date(right) && (date(left) || bare_day(left)) {
+        if has_letter
+            && !joined(left)
+            && !joined(right)
+            && date(right)
+            && (date(left) || bare_day(left))
+        {
             out.push((start, stop, right_start));
         }
     }

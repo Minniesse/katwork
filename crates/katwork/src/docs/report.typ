@@ -102,7 +102,17 @@
         // The footnote mark of a cited word is in the cell too.
         let cited = range(n).map(j => if b.rows.any(r => r.at(j).any(x => type(x) != str and x.claim.cite.len() > 0)) { mark(true) } else { 0pt })
         let widths = range(n).map(j => calc.max(dates.at(j), whole_word.at(j)) + cited.at(j) + 4pt)
-        if widths.sum() <= size.width { range(n).map(j => if dates.at(j) == 0pt { auto } else { widths.at(j) }) } else { none }
+        // The other columns are `auto` while they fit beside the dates; else each is given its share of
+        // what the dates leave, by its natural width, and never less than its widest word, so that a
+        // Thai word is not cut in two where the old widths kept it whole.
+        let rest = size.width - range(n).filter(j => dates.at(j) > 0pt).map(j => widths.at(j)).sum(default: 0pt)
+        let others = range(n).filter(j => dates.at(j) == 0pt)
+        let others_natural = others.map(j => natural.at(j) + 4pt).sum(default: 0pt)
+        let roomy = others_natural <= rest
+        let given = range(n).map(j => if dates.at(j) > 0pt { widths.at(j) }
+          else if roomy { auto }
+          else { calc.max(widths.at(j), rest * (natural.at(j) + 4pt) / others_natural) })
+        if widths.sum() <= size.width and given.map(w => if w == auto { 0pt } else { w }).sum() <= size.width { given } else { none }
       }
       let rows = if tied != none { b.rows_tied } else if fresh { b.rows_new } else { b.rows }
       let columns = if tied != none { tied } else if fresh {

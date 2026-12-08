@@ -322,6 +322,12 @@ thread_local! {
     static UNIT_SCAN_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+// Makes the next draw that is given a tied variant fail inside, as a compile error would.
+#[cfg(test)]
+thread_local! {
+    static FAIL_TIED_DRAW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 // Compiles `draw` has made on this thread: a test counts the layouts a report cost.
 #[cfg(test)]
 thread_local! {
@@ -404,7 +410,22 @@ fn cell_segments(text: &str, draw: Draw) -> Vec<Segment> {
     };
     let mut out = Vec::new();
     let mut from = 0;
-    for (start, stop, after) in ranges {
+    let limits: Vec<usize> = ranges
+        .iter()
+        .map(|r| r.0)
+        .skip(1)
+        .chain([chars.len()])
+        .collect();
+    for ((start, stop, after), limit) in ranges.into_iter().zip(limits) {
+        // What touches the range (a bracket, a quote, a comma) goes with its date.
+        let mut start = start;
+        while start > from && !chars[start - 1].is_whitespace() {
+            start -= 1;
+        }
+        let mut stop = stop;
+        while stop < limit && !chars[stop].is_whitespace() {
+            stop += 1;
+        }
         if start > from {
             out.push(Segment::Plain(chars[from..start].iter().collect()));
         }
@@ -623,12 +644,18 @@ fn claims_in(inlines: &[Inline]) -> usize {
 /// draw of the old one, so raise it when the template measures less).
 const TIE_CELLS_MAX: usize = 4_000;
 
+/// The most cells of all the tables of a report that are drawn with tied dates (shortcut: later
+/// tables keep the first-draw layout of #275; measured, six tables of 3,200 cells each cost 1.65
+/// times a report without ties, so raise it when the template measures less).
+const TIE_REPORT_CELLS_MAX: usize = 4_000;
+
 /// The blocks as the template reads them, and the claims' indexes (in `claim_specs` order) in
 /// the order the template draws them: a table too wide for its page is split into column
 /// groups, so its cells are drawn group by group, not row by row.
 fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
     let mut blocks = Vec::with_capacity(content.blocks.len());
     let mut order = Vec::new();
+    let mut tie_budget = TIE_REPORT_CELLS_MAX;
     let mut next = 0usize;
     for (index, block) in content.blocks.iter().enumerate() {
         match block {
@@ -683,7 +710,7 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
                     let mut figures = Vec::with_capacity(grid.len());
                     let mut shown_new = Vec::with_capacity(grid.len());
                     let mut figures_new = Vec::with_capacity(grid.len());
-                    let tie_cells = grid.len() * (last - first) <= TIE_CELLS_MAX;
+                    let tie_cells = grid.len() * (last - first) <= TIE_CELLS_MAX.min(tie_budget);
                     let mut shown_tied = Vec::with_capacity(grid.len());
                     let mut figures_tied = Vec::with_capacity(grid.len());
                     for (r, row) in grid.iter().enumerate() {
@@ -730,8 +757,13 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
                     // The tied variant is sent only for a table with a date range of its own.
                     // Not for a table of more than `TIE_CELLS_MAX` cells: the template measures every
                     // cell of a tied table, and the report is drawn again if that draw is refused.
+                    // Nor once the tables before it have used the report's budget of tied cells.
+                    let cells = grid.len() * (last - first);
                     let tied =
                         tie_cells && (shown_tied != shown_new || figures_tied != figures_new);
+                    if tied {
+                        tie_budget -= cells;
+                    }
                     blocks.push(json!({
                         "type": "table",
                         "block": index,
@@ -920,6 +952,9 @@ struct Scan {
     crossings: bool,
     /// Whether a table was drawn with the dates of its month ranges whole.
     tied: bool,
+    /// Whether the draw was given a tied variant of a table, drawn or not: if it failed before
+    /// `scan` could say (`tied`), the tied template may be what failed.
+    offered: bool,
 }
 
 impl Scan {
@@ -1335,6 +1370,12 @@ fn draw(
     #[cfg(test)]
     DRAWS.with(|draws| draws.set(draws.get() + 1));
     let (data, order) = data(content, sources, fixed, need, untie)?;
+    let offered = !untie && data.windows(13).any(|w| w == b"\"rows_tied\":[");
+    seen.offered = offered;
+    #[cfg(test)]
+    if offered && FAIL_TIED_DRAW.with(|fail| fail.get()) {
+        return Err(DocError::Internal);
+    }
     let world = ReportWorld::new(data);
     let _evict = EvictOnDrop;
     let compiled = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1343,12 +1384,15 @@ fn draw(
         Ok(compiled) => compiled,
         Err(payload) => match world.failed() {
             Some(error) if payload.is::<DeadlineStop>() => return Err(error),
+            // The report is drawn again without the tied variant; if that panics, it propagates.
+            _ if offered => return Err(DocError::Internal),
             _ => std::panic::resume_unwind(payload),
         },
     };
     // Warnings are dropped: they can quote content.
     let document = compiled.output.map_err(|_| DocError::Internal)?;
     *seen = scan(&document);
+    seen.offered = offered;
     after_compile(document.pages().len(), limits)?;
     if seen.crossings {
         return Err(DocError::TooComplex("overflow"));
@@ -1413,7 +1457,6 @@ fn render_once(
         untie,
         &mut seen,
     );
-    let tied = seen.tied;
     let drawn = match first {
         Err(error @ DocError::TooComplex("overflow" | "pages")) => {
             let (fixed, need) = seen.fallback(&error);
@@ -1437,6 +1480,10 @@ fn render_once(
         let claims = place_claims(&extracted, &order, specs, ordinals)?;
         Ok((bytes, claims))
     });
+    // A failure inside the draw (a compile error, a panic) says nothing of what was drawn: with a
+    // tied variant given, it is drawn again without.
+    let tied =
+        seen.tied || (seen.offered && placed.as_ref().is_err_and(|e| *e == DocError::Internal));
     (placed, tied)
 }
 
