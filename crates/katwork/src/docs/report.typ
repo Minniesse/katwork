@@ -78,8 +78,34 @@
       // Thai digit as part of its figure (`rows_new`), with the narrower widths of its pieces.
       // The decisions above (`fits`, `room`) are always made from the old rows.
       let fresh = need == none and not data.fixed.contains(b.group) and not room and not fits
-      let rows = if fresh { b.rows_new } else { b.rows }
-      let columns = if fresh {
+      // A date range with a Thai month name (`rows_tied`) is drawn whole on its line, with each of
+      // its dates as a column's width, also where the table has room: its old figures leave the
+      // letters of the month out, so the old widths cross. `tied` is that draw's columns, or
+      // `none` where the table is drawn as before: on the first draw of the table (not a retry),
+      // when it does not fit on a line, and when the columns fit the page. A column with a date is
+      // as wide as its widest date or word (a Thai word counts as itself here, not as one syllable;
+      // the header is measured bold, as it is drawn; a footnote mark is added), and the other
+      // columns are `auto`, each at least as wide as its widest word. A table that does not fit
+      // would run past the margin. A retry draws the old rows and widths (the marker below says so,
+      // unless this is also the fresh draw), and a report whose draw with such a table was refused
+      // is drawn again from the start without them (`data.untie`), so they only add successes.
+      let tied = if data.untie or need != none or data.fixed.contains(b.group) or fits or b.rows_tied == none { none } else {
+        let bold(i, x) = if b.head and i == 0 { strong(x) } else { x }
+        let whole_word = range(n).map(j => calc.max(0pt, ..b.rows.enumerate().map(((i, r)) =>
+          calc.max(0pt, ..words(r.at(j)).map(w => measure(bold(i, w)).width)))))
+        let date_width(i, c) = {
+          let w = 0pt
+          for (pieces, cited) in c { for piece in pieces { w = calc.max(w, measure(bold(i, piece)).width + mark(cited)) } }
+          w
+        }
+        let dates = range(n).map(j => calc.max(0pt, ..b.figures_tied.enumerate().map(((i, r)) => date_width(i, r.at(j)))))
+        // The footnote mark of a cited word is in the cell too.
+        let cited = range(n).map(j => if b.rows.any(r => r.at(j).any(x => type(x) != str and x.claim.cite.len() > 0)) { mark(true) } else { 0pt })
+        let widths = range(n).map(j => calc.max(dates.at(j), whole_word.at(j)) + cited.at(j) + 4pt)
+        if widths.sum() <= size.width { range(n).map(j => if dates.at(j) == 0pt { auto } else { widths.at(j) }) } else { none }
+      }
+      let rows = if tied != none { b.rows_tied } else if fresh { b.rows_new } else { b.rows }
+      let columns = if tied != none { tied } else if fresh {
         range(n).map(j => {
           let w = calc.max(0pt, ..b.figures_new.map(r => figure_width(r.at(j))))
           if w == 0pt { auto } else { w + 4pt }
@@ -87,7 +113,7 @@
       } else { columns }
       // The marker tells the renderer which table the text after it belongs to, and whether the
       // old widths would lay it out differently: not the fresh draw, whose retry is the old one.
-      { [#metadata((group: b.group, differs: not fresh and columns != pick(false))) <kw-table>]; table(columns: columns, inset: 2pt,
+      { [#metadata((group: b.group, differs: not fresh and columns != pick(false), tied: tied != none)) <kw-table>]; table(columns: columns, inset: 2pt,
         ..rows.enumerate().map(((i, r)) => r.map(c => cell(i, c))).flatten()) }
     }))
   }

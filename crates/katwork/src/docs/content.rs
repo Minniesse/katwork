@@ -1348,6 +1348,15 @@ const RANGE_SPAN_MAX: usize = 64;
 /// second part holds no date (`FY2024\u{2013}26`) stays whole. The dash ends the first piece (a line
 /// breaks after a dash); the slash and hyphen of a date are no break.
 fn range_breaks(found: &[(u32, u32, ClaimKind)], chars: &[char]) -> Vec<u32> {
+    date_ranges(found, chars)
+        .into_iter()
+        .map(|(_, _, after)| after as u32)
+        .collect()
+}
+
+/// Each date range in `found` as its span and the offset after its dash: both sides of the dash
+/// one whole date, which a stretch longer than `RANGE_SPAN_MAX` never is.
+fn date_ranges(found: &[(u32, u32, ClaimKind)], chars: &[char]) -> Vec<(usize, usize, usize)> {
     let ctx = scan_ctx();
     let one_date = |part: &[char]| {
         let text: String = part.iter().collect();
@@ -1366,11 +1375,33 @@ fn range_breaks(found: &[(u32, u32, ClaimKind)], chars: &[char]) -> Vec<u32> {
                 && one_date(&chars[start..at])
                 && one_date(&chars[at + 1..stop])
             {
-                out.push(at as u32 + 1);
+                out.push((start, stop, at + 1));
             }
         }
     }
     out
+}
+
+/// The date ranges of `text` that hold a Thai letter, a month name (`1 \u{0E21}.\u{0E04}. 2569\u{2013}31
+/// \u{0E18}.\u{0E04}. 2569`): each as its code-point span and the offset after its dash. The run
+/// of a table cell ends at each letter and each space, so `figure_breaks` never reads such a
+/// range whole. Empty when the scan is too long.
+pub(crate) fn month_date_ranges(text: &str) -> Vec<(usize, usize, usize)> {
+    if !text.contains(['\u{2013}', '\u{2014}']) {
+        return Vec::new();
+    }
+    let Ok(found) = spans(text, |_, _| false) else {
+        return Vec::new();
+    };
+    let chars: Vec<char> = text.chars().collect();
+    date_ranges(&found, &chars)
+        .into_iter()
+        .filter(|&(start, stop, _)| {
+            chars[start..stop].iter().any(|&c| {
+                ('\u{0E01}'..='\u{0E7F}').contains(&c) && !('\u{0E50}'..='\u{0E59}').contains(&c)
+            })
+        })
+        .collect()
 }
 
 fn is_currency(c: char) -> bool {

@@ -190,7 +190,7 @@ fn ends_run(c: char) -> bool {
 /// unbreakable run wider than its line runs off the page, where the reader hides it. The
 /// zero-width space is invisible to `match_key`, so a claim still reads back whole.
 fn soften(text: &str, fit: usize) -> String {
-    soften_runs(text, fit, false, false)
+    soften_runs(text, fit, false, Draw::Old)
 }
 
 /// `text` with a zero-width space before a Thai syllable (a consonant or a leading vowel) or a
@@ -346,25 +346,86 @@ fn join_figure_units(text: &str) -> String {
     out
 }
 
+/// Which text of a table cell a draw of its table uses (`soften_runs`, `cell_figures`): `Old` is
+/// what every draw used before #275, the only one a retry uses; `New` is the first draw of a
+/// table without room (#275): a date range may break after its dash and a Thai digit belongs to
+/// its figure; `Tied` is `New` and also each date range with a Thai month name, as two dates
+/// that never break inside (#280), which the template draws only where their widths fit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Draw {
+    Old,
+    New,
+    Tied,
+}
+
 /// `soften`, but with `keep_figures` a figure is never given a break, however long: a table
 /// cell must not split a number into two. A figure wider than the page then runs off it, and
-/// the overflow check after the export refuses the report. `new` (with `keep_figures`) is the
-/// text of the first draw of a table without room: a date range may break after its dash and a
-/// Thai digit belongs to its figure (#275). Every other draw uses `new` false, the text as it was
-/// before, so that a table which drew then draws still.
-fn soften_runs(text: &str, fit: usize, keep_figures: bool, new: bool) -> String {
+/// the overflow check after the export refuses the report. `draw` says which text of the cell.
+fn soften_runs(text: &str, fit: usize, keep_figures: bool, draw: Draw) -> String {
+    if !keep_figures {
+        return soften_clusters(text, fit, false, Draw::Old);
+    }
+    cell_segments(text, draw)
+        .into_iter()
+        .map(|segment| match segment {
+            Segment::Plain(plain) => soften_clusters(&plain, fit, true, draw),
+            Segment::Range(first, second) => format!("{first}\u{200B}{second}"),
+        })
+        .collect()
+}
+
+/// A stretch of the text of a table cell: text the break rules read run by run, or a date range
+/// with a Thai month name in it, as its two dates (the first ends with the dash).
+enum Segment {
+    Plain(String),
+    Range(String, String),
+}
+
+/// The stretches of a table cell. A zero-width character inside a figure is a place Typst may
+/// break it, and the scanner reads the figure through it (`1<ZWSP>234`): in a cell it is dropped,
+/// which `match_key` ignores. With `Draw::Tied` each date range written with a Thai month name
+/// (`1 \u{0E21}.\u{0E04}. 2569\u{2013}31 \u{0E18}.\u{0E04}. 2569`) is a stretch of its own: its spaces are no-break spaces, so each date
+/// stays on one line.
+fn cell_segments(text: &str, draw: Draw) -> Vec<Segment> {
+    let joined = join_figure_units(&drop_joined_zero_widths(text));
+    let ranges = if draw == Draw::Tied {
+        super::content::month_date_ranges(&joined)
+    } else {
+        Vec::new()
+    };
+    if ranges.is_empty() {
+        return vec![Segment::Plain(joined)];
+    }
+    let chars: Vec<char> = joined.chars().collect();
+    let tie = |part: &[char]| -> String {
+        part.iter()
+            .map(|&c| if c.is_whitespace() { '\u{A0}' } else { c })
+            .collect()
+    };
+    let mut out = Vec::new();
+    let mut from = 0;
+    for (start, stop, after) in ranges {
+        if start > from {
+            out.push(Segment::Plain(chars[from..start].iter().collect()));
+        }
+        out.push(Segment::Range(
+            tie(&chars[start..after]),
+            tie(&chars[after..stop]),
+        ));
+        from = stop;
+    }
+    if from < chars.len() {
+        out.push(Segment::Plain(chars[from..].iter().collect()));
+    }
+    out
+}
+
+/// `soften_runs` over text that `cell_segments` has already prepared.
+fn soften_clusters(text: &str, fit: usize, keep_figures: bool, draw: Draw) -> String {
     use unicode_segmentation::UnicodeSegmentation;
+    let new = draw != Draw::Old;
     let mut out = String::with_capacity(text.len());
     let mut run: Vec<&str> = Vec::new();
-    // A zero-width character inside a figure is a place Typst may break it, and the scanner reads
-    // the figure through it (`1<ZWSP>234`): in a cell it is dropped, which `match_key` ignores.
-    let joined;
-    let text = if keep_figures {
-        joined = join_figure_units(&drop_joined_zero_widths(text));
-        joined.as_str()
-    } else {
-        text
-    };
     let flush = |run: &mut Vec<&str>, out: &mut String| {
         if run.len() > fit && keep_figures && run.iter().any(|c| c.chars().any(|c| c.is_numeric()))
         {
@@ -483,13 +544,13 @@ const CELL_INSET_PT: f64 = 2.0;
 /// Average glyph width of a wide-ish Latin character, in ems.
 const GLYPH_EMS: f64 = 1.0;
 
-fn inlines_value(inlines: &[Inline], fit: usize, keep_figures: bool, new: bool) -> Value {
+fn inlines_value(inlines: &[Inline], fit: usize, keep_figures: bool, draw: Draw) -> Value {
     inlines
         .iter()
         .map(|inline| match inline {
-            Inline::Text(text) => json!(soften_runs(text, fit, keep_figures, new)),
+            Inline::Text(text) => json!(soften_runs(text, fit, keep_figures, draw)),
             Inline::Claim(c) => {
-                json!({"claim": {"text": soften_runs(&c.claim.text, fit, keep_figures, new), "cite": c.claim.cite}})
+                json!({"claim": {"text": soften_runs(&c.claim.text, fit, keep_figures, draw), "cite": c.claim.cite}})
             }
         })
         .collect()
@@ -517,7 +578,7 @@ fn tokens(softened: &str) -> impl Iterator<Item = Vec<String>> + '_ {
 /// widest piece, or of its widest whole token where the table has room for that. `new` is
 /// `soften_runs`'s: the pieces of the first draw of a table without room, else those of every
 /// other draw.
-fn cell_figures(inlines: &[Inline], fit: usize, new: bool) -> Value {
+fn cell_figures(inlines: &[Inline], fit: usize, draw: Draw) -> Value {
     inlines
         .iter()
         .flat_map(|inline| {
@@ -525,13 +586,21 @@ fn cell_figures(inlines: &[Inline], fit: usize, new: bool) -> Value {
                 Inline::Text(text) => (text, false),
                 Inline::Claim(c) => (&c.claim.text, !c.claim.cite.is_empty()),
             };
-            tokens(&soften_runs(text, fit, true, new))
-                // A word with a digit in it, cut at every character, reserves no width: it breaks.
-                .filter(|pieces| {
-                    pieces.iter().any(|p| p.chars().any(char::is_numeric))
-                        && (pieces.len() == 1 || pieces.iter().any(|p| p.chars().count() > 1))
+            cell_segments(text, draw)
+                .into_iter()
+                .flat_map(move |segment| match segment {
+                    // A date range with spaces or Thai letters: its two dates, each whole.
+                    Segment::Range(first, second) => vec![json!([[first, second], cited])],
+                    Segment::Plain(plain) => tokens(&soften_clusters(&plain, fit, true, draw))
+                        // A word with a digit in it, cut at every character, reserves no width: it breaks.
+                        .filter(|pieces| {
+                            pieces.iter().any(|p| p.chars().any(char::is_numeric))
+                                && (pieces.len() == 1
+                                    || pieces.iter().any(|p| p.chars().count() > 1))
+                        })
+                        .map(move |pieces| json!([pieces, cited]))
+                        .collect::<Vec<_>>(),
                 })
-                .map(move |pieces| json!([pieces, cited]))
                 .collect::<Vec<_>>()
         })
         .collect()
@@ -554,17 +623,17 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
     for (index, block) in content.blocks.iter().enumerate() {
         match block {
             ContentBlock::Heading { level, text } => {
-                blocks.push(json!({"type": "heading", "level": level, "text": inlines_value(text, HEADING_FIT, false, false)}));
+                blocks.push(json!({"type": "heading", "level": level, "text": inlines_value(text, HEADING_FIT, false, Draw::Old)}));
             }
             ContentBlock::Paragraph { text } => {
                 blocks.push(
-                    json!({"type": "paragraph", "text": inlines_value(text, BODY_FIT, false, false)}),
+                    json!({"type": "paragraph", "text": inlines_value(text, BODY_FIT, false, Draw::Old)}),
                 );
             }
             ContentBlock::List { ordered, items } => {
                 let items: Vec<Value> = items
                     .iter()
-                    .map(|i| inlines_value(i, BODY_FIT, false, false))
+                    .map(|i| inlines_value(i, BODY_FIT, false, Draw::Old))
                     .collect();
                 blocks.push(json!({"type": "list", "ordered": ordered, "items": items}));
             }
@@ -604,18 +673,24 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
                     let mut figures = Vec::with_capacity(grid.len());
                     let mut shown_new = Vec::with_capacity(grid.len());
                     let mut figures_new = Vec::with_capacity(grid.len());
+                    let mut shown_tied = Vec::with_capacity(grid.len());
+                    let mut figures_tied = Vec::with_capacity(grid.len());
                     for (r, row) in grid.iter().enumerate() {
                         let mut cells = Vec::with_capacity(last - first);
                         let mut cell_figs = Vec::with_capacity(last - first);
                         let mut cells_new = Vec::with_capacity(last - first);
                         let mut cell_new = Vec::with_capacity(last - first);
+                        let mut cells_tied = Vec::with_capacity(last - first);
+                        let mut cell_tied = Vec::with_capacity(last - first);
                         for c in first..last {
                             match row.get(c).zip(starts[r].get(c)) {
                                 Some((cell, &at)) => {
-                                    cells.push(inlines_value(cell, fit, true, false));
-                                    cell_figs.push(cell_figures(cell, fit, false));
-                                    cells_new.push(inlines_value(cell, fit, true, true));
-                                    cell_new.push(cell_figures(cell, fit, true));
+                                    cells.push(inlines_value(cell, fit, true, Draw::Old));
+                                    cell_figs.push(cell_figures(cell, fit, Draw::Old));
+                                    cells_new.push(inlines_value(cell, fit, true, Draw::New));
+                                    cell_new.push(cell_figures(cell, fit, Draw::New));
+                                    cells_tied.push(inlines_value(cell, fit, true, Draw::Tied));
+                                    cell_tied.push(cell_figures(cell, fit, Draw::Tied));
                                     order.extend(at..at + claims_in(cell));
                                 }
                                 None => {
@@ -623,6 +698,8 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
                                     cell_figs.push(json!([]));
                                     cells_new.push(json!([]));
                                     cell_new.push(json!([]));
+                                    cells_tied.push(json!([]));
+                                    cell_tied.push(json!([]));
                                 }
                             }
                         }
@@ -630,7 +707,11 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
                         figures.push(Value::Array(cell_figs));
                         shown_new.push(Value::Array(cells_new));
                         figures_new.push(Value::Array(cell_new));
+                        shown_tied.push(Value::Array(cells_tied));
+                        figures_tied.push(Value::Array(cell_tied));
                     }
+                    // The tied variant is sent only for a table with a date range of its own.
+                    let tied = shown_tied != shown_new || figures_tied != figures_new;
                     blocks.push(json!({
                         "type": "table",
                         "block": index,
@@ -641,6 +722,8 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
                         "figures": figures,
                         "rows_new": shown_new,
                         "figures_new": figures_new,
+                        "rows_tied": tied.then_some(shown_tied),
+                        "figures_tied": tied.then_some(figures_tied),
                     }));
                 }
                 continue;
@@ -662,6 +745,7 @@ fn data(
     sources: &[CitationRow],
     fixed: &[usize],
     need: &BTreeMap<usize, Vec<f64>>,
+    untie: bool,
 ) -> Result<(Vec<u8>, Vec<usize>), DocError> {
     let by_id: HashMap<CitationId, &CitationRow> =
         sources.iter().map(|row| (row.id, row)).collect();
@@ -678,7 +762,7 @@ fn data(
     let (blocks, order) = lay_out(content);
     let title = content.title.as_deref().map(|t| soften(t, HEADING_FIT));
     let bytes = serde_json::to_vec(
-        &json!({"title": title, "blocks": blocks, "sources": listed, "fixed": fixed, "need": need}),
+        &json!({"title": title, "blocks": blocks, "sources": listed, "fixed": fixed, "need": need, "untie": untie}),
     )
     .map_err(|_| DocError::Internal)?;
     Ok((bytes, order))
@@ -687,7 +771,7 @@ fn data(
 /// `data`'s JSON, for tests that build a World of their own.
 #[doc(hidden)]
 pub fn report_data(content: &DocContent, sources: &[CitationRow]) -> Result<Vec<u8>, DocError> {
-    data(content, sources, &[], &BTreeMap::new()).map(|(bytes, _)| bytes)
+    data(content, sources, &[], &BTreeMap::new(), false).map(|(bytes, _)| bytes)
 }
 
 /// Refuses a table cell that holds a run of figures, or a piece the template cannot break (a
@@ -711,7 +795,7 @@ fn check_cell_figures(content: &DocContent) -> Result<(), DocError> {
             if figure_runs(&text)
                 .iter()
                 .any(|run| run.chars().count() > MAX_CELL_FIGURE_CHARS)
-                || tokens(&soften_runs(&text, 1, true, false))
+                || tokens(&soften_runs(&text, 1, true, Draw::Old))
                     .flatten()
                     .any(|piece| piece.chars().count() > MAX_CELL_FIGURE_CHARS)
             {
@@ -814,6 +898,8 @@ struct Scan {
     need: BTreeMap<usize, Vec<f64>>,
     keep: BTreeMap<usize, Vec<f64>>,
     crossings: bool,
+    /// Whether a table was drawn with the dates of its month ranges whole.
+    tied: bool,
 }
 
 impl Scan {
@@ -997,6 +1083,7 @@ struct Walk {
     runs: Vec<Run>,
     current: Option<usize>,
     differs: Vec<usize>,
+    tied: bool,
     label: Label,
     cells: HashMap<Location, usize>,
     cell: Option<(usize, f64)>,
@@ -1085,6 +1172,7 @@ impl Walk {
                     self.current = field("group")
                         .and_then(|group| group.cast::<i64>().ok())
                         .and_then(|group| usize::try_from(group).ok());
+                    self.tied |= field("tied").and_then(|d| d.cast::<bool>().ok()) == Some(true);
                     let differs = field("differs").and_then(|d| d.cast::<bool>().ok());
                     if let (Some(group), Some(true)) = (self.current, differs)
                         && !self.differs.contains(&group)
@@ -1163,6 +1251,7 @@ fn scan(document: &PagedDocument) -> Scan {
             runs: Vec::new(),
             current,
             differs: std::mem::take(&mut seen.differs),
+            tied: seen.tied,
             label: Label::new(PicoStr::intern("kw-table")).expect("a label"),
             cells: std::mem::take(&mut cells),
             cell: None,
@@ -1172,6 +1261,7 @@ fn scan(document: &PagedDocument) -> Scan {
         current = walk.current;
         cells = std::mem::take(&mut walk.cells);
         seen.differs = std::mem::take(&mut walk.differs);
+        seen.tied = walk.tied;
         let right = page.frame.width().to_pt() - f64::from(PAGE_MARGIN_PT) + 2.0;
         walk.rules.sort_by(|a, b| a.0.total_cmp(&b.0));
         let widest = walk.rules.iter().map(|rule| rule.3).fold(0.0, f64::max);
@@ -1219,11 +1309,12 @@ fn draw(
     limits: &DocLimits,
     fixed: &[usize],
     need: &BTreeMap<usize, Vec<f64>>,
+    untie: bool,
     seen: &mut Scan,
 ) -> Result<(Vec<u8>, super::Extracted, Vec<usize>), DocError> {
     #[cfg(test)]
     DRAWS.with(|draws| draws.set(draws.get() + 1));
-    let (data, order) = data(content, sources, fixed, need)?;
+    let (data, order) = data(content, sources, fixed, need, untie)?;
     let world = ReportWorld::new(data);
     let _evict = EvictOnDrop;
     let compiled = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1301,9 +1392,34 @@ pub fn render_pdf_report(
     check_cell_figures(content)?;
     // A table gets the width of its whole figures when it has room. If that layout is refused, the
     // first draw says which tables to draw once more with the old widths (`Scan::fallback`), and
-    // the rest of the report keeps its widths: at most two draws.
+    // the rest of the report keeps its widths: two draws, three where a table drawn with its dates whole is refused.
     let mut seen = Scan::default();
-    let first = draw(content, sources, limits, &[], &BTreeMap::new(), &mut seen);
+    let mut untie = false;
+    let mut first = draw(
+        content,
+        sources,
+        limits,
+        &[],
+        &BTreeMap::new(),
+        untie,
+        &mut seen,
+    );
+    // A table with a date range of a Thai month name may be drawn with each date whole (`tied`,
+    // #280). If a draw with such a table is refused, the report is drawn from the start as it was
+    // before: the first draw, then its fallback. So that draw can only add successes.
+    if seen.tied && matches!(first, Err(DocError::TooComplex("overflow" | "pages"))) {
+        untie = true;
+        seen = Scan::default();
+        first = draw(
+            content,
+            sources,
+            limits,
+            &[],
+            &BTreeMap::new(),
+            untie,
+            &mut seen,
+        );
+    }
     let (bytes, extracted, order) = match first {
         Err(error @ DocError::TooComplex("overflow" | "pages")) => {
             let (fixed, need) = seen.fallback(&error);
@@ -1316,6 +1432,7 @@ pub fn render_pdf_report(
                 limits,
                 &fixed,
                 &need,
+                untie,
                 &mut Scan::default(),
             )?
         }
