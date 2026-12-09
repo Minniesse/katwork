@@ -3822,7 +3822,7 @@ fn a_retry_that_typst_pdf_cannot_export_returns_the_first_error() {
     );
     // The long cell holds a cited claim: main's first attempt ends as `claim_unreadable`. Kept
     // whole with the rows after it, the claims still do not read back: the limit that remains,
-    // tracked in #296.
+    // tracked in #297.
     let mut sources = Vec::new();
     let id = CitationId::new();
     sources.push(row(id, SHORT_NAME));

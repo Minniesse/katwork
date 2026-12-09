@@ -2348,10 +2348,10 @@ mod tests {
     }
 
     #[test]
-    fn a_last_resort_that_would_repeat_the_last_retry_is_not_drawn() {
-        // A tall cell with a cited claim in it, and one cited row after it: the retry keeps both
-        // rows whole and still ends as main does. They are every cited row of the table, the set
-        // just tried, so the last resort draws nothing more.
+    fn a_retry_that_fails_on_a_row_it_kept_whole_returns_the_first_error() {
+        // A tall cell with a cited claim in it, and one cited row after it: the retry keeps the row
+        // of the claim that failed whole, and the same claim fails again. A row already kept whole
+        // is no cause any more: nothing more is kept or drawn, and the first error is the answer.
         let mut sources = Vec::new();
         let (id, id2) = (CitationId::new(), CitationId::new());
         sources.push(cited_row(id));
@@ -2390,7 +2390,7 @@ mod tests {
         ]);
         let (result, draws, kept) = render_counted(&content, &sources);
         assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
-        assert_eq!(kept, [BTreeSet::from([(0, 0), (0, 1)])]);
+        assert_eq!(kept, [BTreeSet::from([(0, 0)])]);
         assert_eq!(draws, 4, "main's layout and the retry, two draws each");
     }
 
@@ -2421,6 +2421,65 @@ mod tests {
         assert!(draws <= 4 * (MAX_KEEP_RETRIES + 2), "{draws} draws");
         let all: BTreeSet<(usize, usize)> = (0..60).map(|row| (0, row)).collect();
         assert_eq!(kept.last(), Some(&all));
+    }
+
+    #[test]
+    fn a_claim_failure_seeds_the_retry_with_its_own_row_only() {
+        // The Thai claim of row (0, 11) fails; the 1,500-word cited row of the next table is split
+        // by a page and tagged, and reads back. Keeping it whole too would end as `overflow`.
+        let (mut content, mut sources) = cited_grid(12, 5, true);
+        let long = long_cited_row(1500, &mut sources);
+        content.blocks.extend(report(vec![long]).blocks);
+        let (result, _, kept) = render_counted(&content, &sources);
+        assert_eq!(result, Ok(()));
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(
+            kept[0].len(),
+            1,
+            "only the failing claim's row: {:?}",
+            kept[0]
+        );
+        assert!(kept[0].iter().all(|&(group, _)| group == 0));
+        let rendered = render_pdf_report(&content, &sources, &DocLimits::default()).unwrap();
+        assert_eq!(rendered.claims.len(), 12 * 5 + 1);
+    }
+
+    /// A 24x4 cited table (its rows the writer cannot tag), then `paragraph`.
+    fn cited_table_then(paragraph: serde_json::Value) -> (DocContent, Vec<CitationRow>) {
+        let (mut content, mut sources) = cited_table(24);
+        let id = CitationId::new();
+        sources.push(cited_row(id));
+        let paragraph = serde_json::json!({"type": "paragraph", "text": paragraph});
+        let mut paragraph = paragraph;
+        if let Some(text) = paragraph["text"].as_array_mut()
+            && let Some(claim) = text.iter_mut().find(|t| t["claim"].is_object())
+        {
+            claim["claim"]["cite"] = serde_json::json!([id]);
+        }
+        content.blocks.extend(report(vec![paragraph]).blocks);
+        (content, sources)
+    }
+
+    #[test]
+    fn a_retry_that_exposes_an_unreadable_paragraph_is_not_drawn_again() {
+        // The first retry fixes the tagging failure and exposes the paragraph's claim, which no
+        // row explains: the first error is returned, not a growing keep set or a last resort.
+        let (content, sources) = cited_table_then(serde_json::json!([
+            {"claim": {"text": UNREADABLE, "kind": "number", "cite": []}}
+        ]));
+        let (result, draws, kept) = render_counted(&content, &sources);
+        assert_eq!(result, Err(DocError::Internal));
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert!(draws <= 4, "{draws} draws");
+    }
+
+    #[test]
+    fn a_retry_that_exposes_a_missing_glyph_is_not_drawn_again() {
+        let (content, sources) = cited_table_then(serde_json::json!(["alpha \u{20000} beta"]));
+        let (result, draws, kept) = render_counted(&content, &sources);
+        assert_eq!(result, Err(DocError::Internal));
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert!(draws <= 4, "{draws} draws");
     }
 
     #[test]
