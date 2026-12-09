@@ -409,6 +409,8 @@ thread_local! {
 #[cfg(test)]
 thread_local! {
     static DRAWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The table rows each retry of `render_pdf_report` on this thread kept whole, in order.
+    static KEPT: std::cell::RefCell<Vec<BTreeSet<(usize, usize)>>> = const { std::cell::RefCell::new(Vec::new()) };
     /// The documents `draw` compiled on this thread, in order (a test reads what was exported).
     static DRAWN: std::cell::RefCell<Vec<PagedDocument>> = const { std::cell::RefCell::new(Vec::new()) };
     /// The documents `draw` handed to the PDF export on this thread, in order.
@@ -1530,6 +1532,8 @@ pub fn render_pdf_report(
     if keep.is_empty() {
         return first;
     }
+    #[cfg(test)]
+    KEPT.with(|kept| kept.borrow_mut().push(keep.clone()));
     match render_once(
         content,
         sources,
@@ -2049,6 +2053,28 @@ mod tests {
         // Measured: each render of the table is two draws (its widths, then the old ones), and
         // the retry is one render: never a third.
         assert_eq!(DRAWS.with(|draws| draws.get()), 4);
+    }
+
+    #[test]
+    fn the_retry_keeps_whole_only_the_split_rows_of_the_table_that_needs_it() {
+        // Two cited tables: only the first has a row a page splits, so only its rows may be kept
+        // whole and the second is drawn as main draws it.
+        let (mut content, mut sources) = cited_table(24);
+        let (second, more) = cited_table(3);
+        content.blocks.extend(second.blocks);
+        sources.extend(more);
+        KEPT.with(|kept| kept.borrow_mut().clear());
+        render_pdf_report(&content, &sources, &DocLimits::default()).expect("the report renders");
+        let kept = KEPT.with(|kept| kept.borrow().clone());
+        assert_eq!(kept.len(), 1, "one retry");
+        assert!(!kept[0].is_empty());
+        assert!(
+            kept[0].iter().all(|&(group, row)| group == 0 && row < 24),
+            "{:?}",
+            kept[0]
+        );
+        // Not every cited row of the first table: only the split one.
+        assert!(kept[0].len() < 24, "{:?}", kept[0]);
     }
 
     #[test]
