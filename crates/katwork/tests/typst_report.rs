@@ -3849,6 +3849,20 @@ fn a_retry_that_typst_pdf_cannot_export_returns_the_first_error() {
     );
 }
 
+/// Two cited tables, only the first with a row a page splits: the retry keeps that row whole and
+/// draws the second table as main does. Its cited rows around a tall plain cell make typst-pdf
+/// panic when kept whole, so a retry that changed them would fail the whole report.
+#[test]
+fn the_retry_keeps_only_the_split_row_whole_and_draws_a_later_cited_table_as_main_does() {
+    let mut sources = Vec::new();
+    let first = every_cell_cited(24, 4, false, SHORT_NAME, &mut sources);
+    let second = cited_rows_around_a_long_cell(5, 100, &mut sources);
+    let c = content(json!([first, second]));
+    let rendered = render_pdf_report(&c, &sources, &DocLimits::default())
+        .expect("only the split rows of the first table are kept whole");
+    assert!(all_pages_ok(&rendered.bytes));
+}
+
 /// Only the rows with a cited cell are kept whole by the retry: a plain table after a cited one
 /// that needs it still breaks its tall row across pages, as it does alone.
 #[test]

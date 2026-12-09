@@ -1953,10 +1953,27 @@ mod tests {
         let (content, sources) = cited_table(24);
         DRAWS.with(|draws| draws.set(0));
         render_pdf_report(&content, &sources, &DocLimits::default()).expect("the report renders");
-        // Each render of the table is at most two draws (its widths, then the old ones), and the
-        // retry is one render: never a third.
-        let draws = DRAWS.with(|draws| draws.get());
-        assert!((2..=4).contains(&draws), "{draws} draws");
+        // Measured: each render of the table is two draws (its widths, then the old ones), and
+        // the retry is one render: never a third.
+        assert_eq!(DRAWS.with(|draws| draws.get()), 4);
+    }
+
+    #[test]
+    fn a_one_page_table_whose_cited_cell_cannot_read_back_is_drawn_once() {
+        // The same claim in a one-row table: no row is split by a page, so none is the cause.
+        let thai =
+            "\u{0E01}\u{0E49}\u{0E32}\u{0E01}\u{0E35}\u{0E49}\u{0E35}\u{0E01}\u{0E39}\u{0E49}";
+        let id = CitationId::new();
+        let content: DocContent = serde_json::from_value(serde_json::json!({"blocks": [
+            {"type": "table", "header": [], "rows": [[[{"claim": {"text": thai, "kind": "number", "cite": [id]}}]]]}
+        ]}))
+        .unwrap();
+        DRAWS.with(|draws| draws.set(0));
+        assert_eq!(
+            render_pdf_report(&content, &[cited_row(id)], &DocLimits::default()).map(|_| ()),
+            Err(DocError::Malformed("claim_unreadable"))
+        );
+        assert_eq!(DRAWS.with(|draws| draws.get()), 1);
     }
 
     #[test]
