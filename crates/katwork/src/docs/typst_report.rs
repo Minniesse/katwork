@@ -2078,6 +2078,50 @@ mod tests {
         (content, sources)
     }
 
+    /// `rows` x `cols` cells, each a cited date range (spaced or not) with a citation of its own.
+    fn cited_grid(rows: usize, cols: usize, spaced: bool) -> (DocContent, Vec<CitationRow>) {
+        let abbr = [
+            "ม.ค.",
+            "ก.พ.",
+            "มี.ค.",
+            "เม.ย.",
+            "พ.ค.",
+            "มิ.ย.",
+            "ก.ค.",
+            "ส.ค.",
+            "ก.ย.",
+            "ต.ค.",
+            "พ.ย.",
+            "ธ.ค.",
+        ];
+        let s = if spaced { " " } else { "" };
+        let mut sources = Vec::new();
+        let body: Vec<serde_json::Value> = (0..rows)
+            .map(|r| {
+                let cells: Vec<serde_json::Value> = (0..cols)
+                    .map(|c| {
+                        let id = CitationId::new();
+                        sources.push(cited_row(id));
+                        let text = format!(
+                            "{}{s}{}{s}2569\u{2013}{}{s}{}{s}2569",
+                            1 + (r + c) % 28,
+                            abbr[(r + c) % 12],
+                            1 + (r * 3 + c) % 28,
+                            abbr[(r + 2 * c) % 12]
+                        );
+                        serde_json::json!([{"claim": {"text": text, "kind": "date", "cite": [id]}}])
+                    })
+                    .collect();
+                serde_json::Value::Array(cells)
+            })
+            .collect();
+        let content = serde_json::from_value(
+            serde_json::json!({"blocks": [{"type": "table", "header": [], "rows": body}]}),
+        )
+        .unwrap();
+        (content, sources)
+    }
+
     #[test]
     fn the_retry_of_a_split_cited_row_costs_one_more_render_and_no_more() {
         let (content, sources) = cited_table(24);
@@ -2145,6 +2189,179 @@ mod tests {
             Err(DocError::Malformed("claim_unreadable"))
         );
         assert_eq!(DRAWS.with(|draws| draws.get()), 1);
+    }
+
+    /// A claim whose text the PDF does not read back as written (U+0E35 twice around a tone mark).
+    const UNREADABLE: &str =
+        "\u{0E01}\u{0E49}\u{0E32}\u{0E01}\u{0E35}\u{0E49}\u{0E35}\u{0E01}\u{0E39}\u{0E49}";
+
+    /// A table of one row: `words` uncited words, then a cited date range. A page splits it when
+    /// `words` is large, and its claim reads back when the table is alone.
+    fn long_cited_row(words: usize, sources: &mut Vec<CitationRow>) -> serde_json::Value {
+        let id = CitationId::new();
+        sources.push(cited_row(id));
+        serde_json::json!({"type": "table", "header": [], "rows": [[
+            ["alpha ".repeat(words)],
+            [{"claim": {"text": "1 ม.ค. 2569\u{2013}2 ก.พ. 2569", "kind": "date", "cite": [id]}}]
+        ]]})
+    }
+
+    fn report(blocks: Vec<serde_json::Value>) -> DocContent {
+        serde_json::from_value(serde_json::json!({ "blocks": blocks })).unwrap()
+    }
+
+    /// The row sets (`(group, row)`) the retries of a render kept whole, in order.
+    type KeptSets = Vec<BTreeSet<(usize, usize)>>;
+
+    /// What `render_pdf_report` did with `content`: its result, the draws it cost and the row sets
+    /// its retries kept whole.
+    fn render_counted(
+        content: &DocContent,
+        sources: &[CitationRow],
+    ) -> (Result<(), DocError>, usize, KeptSets) {
+        DRAWS.with(|draws| draws.set(0));
+        KEPT.with(|kept| kept.borrow_mut().clear());
+        let result = render_pdf_report(content, sources, &DocLimits::default()).map(|_| ());
+        let kept = KEPT.with(|kept| kept.borrow().clone());
+        (result, DRAWS.with(|draws| draws.get()), kept)
+    }
+
+    /// The `(group, row)` of the table rows a page splits in the last document drawn.
+    fn rows_split_in_the_last_draw() -> BTreeSet<(usize, usize)> {
+        DRAWN.with(|drawn| scan(drawn.borrow().last().expect("a draw")).split_rows)
+    }
+
+    #[test]
+    fn an_unreadable_claim_in_an_unsplit_row_is_drawn_once_when_a_later_cited_row_splits() {
+        // The Thai claim is in group 0; the row a page splits is group 1's. Keeping that row whole
+        // would not make the claim read back: it would only turn the refusal into `overflow`.
+        let mut sources = Vec::new();
+        let id = CitationId::new();
+        sources.push(cited_row(id));
+        let thai = serde_json::json!({"type": "table", "header": [], "rows": [[
+            [{"claim": {"text": UNREADABLE, "kind": "number", "cite": [id]}}]
+        ]]});
+        let long = long_cited_row(1500, &mut sources);
+        let (alone, ..) = render_counted(&report(vec![long.clone()]), &sources);
+        assert_eq!(alone, Ok(()), "the later row reads back on its own");
+        let (result, draws, kept) = render_counted(&report(vec![thai, long]), &sources);
+        assert!(rows_split_in_the_last_draw().contains(&(1, 0)));
+        assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
+        assert_eq!((draws, kept.len()), (1, 0));
+    }
+
+    #[test]
+    fn an_unreadable_paragraph_claim_is_drawn_once_when_a_cited_row_splits() {
+        let mut sources = Vec::new();
+        let id = CitationId::new();
+        sources.push(cited_row(id));
+        let paragraph = serde_json::json!({"type": "paragraph", "text": [
+            {"claim": {"text": UNREADABLE, "kind": "number", "cite": [id]}}
+        ]});
+        let long = long_cited_row(1500, &mut sources);
+        let (result, draws, kept) = render_counted(&report(vec![paragraph, long]), &sources);
+        assert!(rows_split_in_the_last_draw().contains(&(1, 0)));
+        assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
+        assert_eq!((draws, kept.len()), (1, 0));
+    }
+
+    #[test]
+    fn a_pdf_export_error_beside_a_split_row_the_writer_can_tag_is_drawn_once() {
+        // U+20000 has no glyph in the fonts: the PDF/A export fails. A cited row is split by a
+        // page, and the writer tags it: it is not the cause of the failure.
+        let mut sources = Vec::new();
+        let long = long_cited_row(1500, &mut sources);
+        let paragraph = serde_json::json!({"type": "paragraph", "text": ["alpha \u{20000} beta"]});
+        let (result, draws, kept) = render_counted(&report(vec![paragraph, long]), &sources);
+        assert!(rows_split_in_the_last_draw().contains(&(1, 0)));
+        assert_eq!(result, Err(DocError::Internal));
+        assert_eq!((draws, kept.len()), (1, 0));
+    }
+
+    #[test]
+    fn a_last_resort_that_would_repeat_the_last_retry_is_not_drawn() {
+        // A tall cell with a cited claim, and cited rows after it: the retry keeps 2 rows, then
+        // every row, and still ends as main does. Every cited row is the set just tried, so the
+        // last resort draws nothing more.
+        let mut sources = Vec::new();
+        let (id, id2) = (CitationId::new(), CitationId::new());
+        sources.push(cited_row(id));
+        sources.push(cited_row(id2));
+        let words = [
+            "budget",
+            "Revenue",
+            "alpha",
+            "Cost",
+            "รายได้",
+            "period",
+            "โครงการ",
+            "ค่าใช้จ่าย",
+        ];
+        let tall: String = words
+            .iter()
+            .cycle()
+            .take(100)
+            .map(|w| format!("{w} "))
+            .collect();
+        let mut rows = vec![serde_json::json!([
+            [tall, {"claim": {"text": "42", "kind": "number", "cite": [id]}}],
+            [{"claim": {"text": "4ก.พ.2569\u{2013}2ก.พ.2569", "kind": "date", "cite": [id2]}}]
+        ])];
+        for _ in 0..5 {
+            let (a, b) = (CitationId::new(), CitationId::new());
+            sources.push(cited_row(a));
+            sources.push(cited_row(b));
+            rows.push(serde_json::json!([
+                [{"claim": {"text": "1 ม.ค. 2569\u{2013}2 ก.พ. 2569", "kind": "date", "cite": [a]}}],
+                [{"claim": {"text": "1 ม.ค. 2569\u{2013}2 ก.พ. 2569", "kind": "date", "cite": [b]}}]
+            ]));
+        }
+        let content = report(vec![
+            serde_json::json!({"type": "table", "header": [], "rows": rows}),
+        ]);
+        let (result, draws, kept) = render_counted(&content, &sources);
+        assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
+        let all: BTreeSet<(usize, usize)> = (0..6).map(|row| (0, row)).collect();
+        assert_eq!(kept, [BTreeSet::from([(0, 0), (0, 1)]), all]);
+        assert_eq!(draws, 6, "main's layout and two retries, two draws each");
+    }
+
+    #[test]
+    fn the_last_resort_keeps_whole_only_the_cited_rows_of_the_tables_that_needed_a_row() {
+        let cited: BTreeSet<(usize, usize)> =
+            [(0, 1), (0, 2), (0, 3), (1, 0), (1, 4), (2, 0)].into();
+        let keep: BTreeSet<(usize, usize)> = [(0, 1), (1, 0)].into();
+        let tried: BTreeSet<(usize, usize)> = [(0, 1)].into();
+        assert_eq!(
+            last_resort(&cited, &keep, &tried),
+            Some([(0, 1), (0, 2), (0, 3), (1, 0), (1, 4)].into())
+        );
+        // Everything the last resort would keep is what the last retry kept: no draw.
+        let tried: BTreeSet<(usize, usize)> = [(0, 1), (0, 2), (0, 3)].into();
+        assert_eq!(last_resort(&cited, &[(0, 2)].into(), &tried), None);
+    }
+
+    #[test]
+    fn retries_that_keep_dividing_rows_end_with_every_cited_row_of_their_table_whole() {
+        // 60 rows of 5 spaced cells: each retry keeps the rows it found split and splits others
+        // in turn, so the retries run out and the last resort keeps all 60 rows of the table.
+        let (content, sources) = cited_grid(60, 5, true);
+        let (result, draws, kept) = render_counted(&content, &sources);
+        assert_eq!(result, Ok(()));
+        // The bound: the retries and the last resort, each render at most four draws.
+        assert_eq!(kept.len(), MAX_KEEP_RETRIES + 1, "{kept:?}");
+        assert!(draws <= 4 * (MAX_KEEP_RETRIES + 2), "{draws} draws");
+        let all: BTreeSet<(usize, usize)> = (0..60).map(|row| (0, row)).collect();
+        assert_eq!(kept.last(), Some(&all));
+    }
+
+    #[test]
+    fn a_claim_whose_citation_is_missing_is_drawn_once() {
+        // The report fails before any scan ran: no row is without tags for that.
+        let (content, _) = cited_table(24);
+        let (result, draws, kept) = render_counted(&content, &[]);
+        assert_eq!(result, Err(DocError::Internal));
+        assert_eq!((draws, kept.len()), (1, 0));
     }
 
     #[test]

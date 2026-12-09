@@ -3800,24 +3800,29 @@ fn cited_rows_around_a_long_cell(
     json!({"type": "table", "header": [], "rows": rows})
 }
 
-/// A retry that typst-pdf panics on (a tall cell between cited rows, kept whole) ends as the
-/// first attempt's error: `Internal` for a report main refuses so, `claim_unreadable` for one
-/// main refuses so. It never panics, and the retry's own `Internal` never replaces the first
-/// error.
+/// A retry that fails ends as the first attempt's error, whatever error the retry itself ends
+/// with.
 #[test]
 fn a_retry_that_typst_pdf_cannot_export_returns_the_first_error() {
-    // The first table needs the retry; the second panics under it.
+    // The first table needs the retry (`Internal`); the retry reads back every claim of it but
+    // not the paragraph's, which is `claim_unreadable` on its own: main's `Internal` is returned.
     let mut sources = Vec::new();
-    let first = every_cell_cited(24, 4, false, SHORT_NAME, &mut sources);
-    let second = cited_rows_around_a_long_cell(5, 100, &mut sources);
-    let c = content(json!([first, second]));
-    // typst-pdf's tagging limit, the same as on main: the second table's tall row is split by a
-    // page, and kept whole it panics too. Tracked in #296.
+    let table = every_cell_cited(24, 4, false, SHORT_NAME, &mut sources);
+    let id = CitationId::new();
+    sources.push(row(id, SHORT_NAME));
+    let unreadable =
+        "\u{0E01}\u{0E49}\u{0E32}\u{0E01}\u{0E35}\u{0E49}\u{0E35}\u{0E01}\u{0E39}\u{0E49}";
+    let c = content(json!([
+        table,
+        para(vec![claim(unreadable, "number", &[id])])
+    ]));
     assert_eq!(
         render_pdf_report(&c, &sources, &DocLimits::default()).map(|_| ()),
         Err(DocError::Internal)
     );
-    // The long cell holds a cited claim: main's first attempt ends as `claim_unreadable`.
+    // The long cell holds a cited claim: main's first attempt ends as `claim_unreadable`. Kept
+    // whole with the rows after it, the claims still do not read back: the limit that remains,
+    // tracked in #296.
     let mut sources = Vec::new();
     let id = CitationId::new();
     sources.push(row(id, SHORT_NAME));
@@ -3851,17 +3856,19 @@ fn a_retry_that_typst_pdf_cannot_export_returns_the_first_error() {
     );
 }
 
-/// Two cited tables, only the first with a row a page splits: the retry keeps that row whole and
-/// draws the second table as main does. Its cited rows around a tall plain cell make typst-pdf
-/// panic when kept whole, so a retry that changed them would fail the whole report.
+/// Two cited tables, only the first with a row the writer cannot tag: the retry keeps that row
+/// whole and draws the second as main does. The second has cited rows around a tall plain cell
+/// that a page splits and the writer tags: kept whole (with every other cited row), typst-pdf
+/// fails on it, so a retry that kept more than the row it needs would not render.
 #[test]
 fn the_retry_keeps_only_the_split_row_whole_and_draws_a_later_cited_table_as_main_does() {
     let mut sources = Vec::new();
     let first = every_cell_cited(24, 4, false, SHORT_NAME, &mut sources);
-    let second = cited_rows_around_a_long_cell(5, 30, &mut sources);
+    let second = cited_rows_around_a_long_cell(5, 100, &mut sources);
     let c = content(json!([first, second]));
     let rendered = render_pdf_report(&c, &sources, &DocLimits::default())
-        .expect("only the split rows of the first table are kept whole");
+        .expect("only the row the writer cannot tag is kept whole");
+    assert_eq!(rendered.claims.len(), 24 * 4 + 2 * 5 * 2 + 1);
     assert!(all_pages_ok(&rendered.bytes));
 }
 
