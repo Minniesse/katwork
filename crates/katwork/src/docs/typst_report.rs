@@ -1572,29 +1572,30 @@ pub fn render_pdf_report(
                 .collect()
         })
     };
-    // The writer cannot tag a cited row broken across a page: the rows without tags are the
-    // cause of its failure (a split row it did tag is not). A claim that does not read back has
-    // its cause in its own row, when a page splits that.
-    let (mut keep, attributable) = match RETRY.with(|retry| retry.borrow().cause) {
-        None => return first,
-        Some(Cause::Export) => {
-            let keep = split(&none, true);
-            let found = !keep.is_empty();
-            (keep, found)
-        }
-        Some(Cause::Claim(row)) => {
-            let keep = split(&none, false);
-            let found = keep.contains(&row);
-            (keep, found)
+    // What the last draw's failure implicates, beyond the rows in `keep`: for a claim that did not
+    // read back, its own row if a page splits it (a row `keep` already holds whole is no cause
+    // any more); for a failed export, the rows without tags (the writer cannot tag a cited row
+    // broken across a page, and a split row it did tag is not the cause); nothing for any other
+    // failure, which no row explains.
+    let implicated = |keep: &BTreeSet<(usize, usize)>| -> BTreeSet<(usize, usize)> {
+        match RETRY.with(|retry| retry.borrow().cause) {
+            None => BTreeSet::new(),
+            Some(Cause::Export) => split(keep, true),
+            Some(Cause::Claim(row)) => split(keep, false)
+                .into_iter()
+                .filter(|r| *r == row)
+                .collect(),
         }
     };
-    if !attributable {
-        return first;
-    }
-    // Keeping a row whole moves what follows it, which can split another row: each retry adds the
-    // rows its own scan found split, up to `MAX_KEEP_RETRIES` retries, then the last resort.
+    // The first retry keeps just that: other rows are added only when a later failure of a retry
+    // implicates them (keeping a row whole moves what follows it), up to `MAX_KEEP_RETRIES`
+    // retries, then the last resort. A failure no row explains ends it with the first error.
+    let mut keep = implicated(&none);
     let mut tried = BTreeSet::new();
     for _ in 0..MAX_KEEP_RETRIES {
+        if keep.is_empty() {
+            return first;
+        }
         tried.clone_from(&keep);
         #[cfg(test)]
         KEPT.with(|kept| kept.borrow_mut().push(keep.clone()));
@@ -1606,19 +1607,18 @@ pub fn render_pdf_report(
             &keep,
         ) {
             Err(DocError::Internal | DocError::Malformed(_)) => {
-                let more = split(&keep, false);
+                let more = implicated(&keep);
                 if more.is_empty() {
-                    break;
+                    return first;
                 }
                 keep.extend(more);
             }
             second => return second,
         }
     }
-    // The last resort, reached when a retry failed and its scan found no further row to keep
-    // (the loop's `break`), or when the retries ran out: every cited row of the tables that
-    // needed a kept row, so that no table the failure did not touch changes. It is skipped when
-    // it would repeat the last retry.
+    // The last resort, reached when the retries ran out with the failure still implicating rows:
+    // every cited row of the tables that needed a kept row, so that no table the failure did not
+    // touch changes. It is skipped when it would repeat the last retry.
     let Some(last) = last_resort(&cited, &keep, &tried) else {
         return first;
     };
@@ -1636,7 +1636,9 @@ pub fn render_pdf_report(
     }
 }
 
-/// The most draws-with-kept-rows `render_pdf_report` makes after main's layout failed.
+/// The most renders of narrow retries (kept rows added as failures implicate them)
+/// `render_pdf_report` makes after main's layout failed. The last resort adds one more render of
+/// its own; every render is up to four draws (`render_once`), so a report costs at most 24.
 const MAX_KEEP_RETRIES: usize = 4;
 
 /// The rows the last resort keeps whole: every cited row of the tables `keep` has a row of, so
