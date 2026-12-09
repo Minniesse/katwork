@@ -384,19 +384,41 @@ fn drop_joined_zero_widths(text: &str) -> String {
     out
 }
 
+/// What the last draw of this thread learned, for `render_pdf_report`'s decision to draw again:
+/// why it failed, if a split cited row can cause that, and what its scan found. Thread-local
+/// state of one synchronous render: set by `draw` and `render_once`, read by `render_pdf_report`
+/// on the same thread, never held across an `await` or a thread hop (the renderer runs on one
+/// pool thread from start to end).
+#[derive(Default)]
+struct Retry {
+    cause: Option<Cause>,
+    /// The scan of the draw: `None` when the draw failed before it ran, which is not a row
+    /// without tags.
+    seen: Option<Seen>,
+}
+
+/// A failure a table row broken across a page can cause.
+#[derive(Clone, Copy)]
+enum Cause {
+    /// The PDF export failed (an error of the writer, or a panic in it). A split cited row is
+    /// the cause only if the scan found one the writer cannot tag, so a report with none (a
+    /// glyph PDF/A cannot hold) is not drawn again.
+    Export,
+    /// The claim that did not read back is in this `(group, row)` of a table.
+    Claim((usize, usize)),
+}
+
+struct Seen {
+    /// The `(group, row)` of each table row the scan found split across pages.
+    split: BTreeSet<(usize, usize)>,
+    /// The `(group, row)` of each table row with a tagged cell.
+    tagged: BTreeSet<(usize, usize)>,
+}
+
 thread_local! {
-    /// Set by a render of this thread when the PDF writer failed (`export_failed`) or a claim of
-    /// a table cell did not read back: the failures a table row broken across a page causes.
-    /// Thread-local state of one synchronous render: never hold it across an `await` or a thread
-    /// hop (the renderer runs on one pool thread from start to end).
-    static SPLIT_ROW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// The `(group, row)` of each table row the last scan of this thread found split across
-    /// pages. Same rule as `SPLIT_ROW`: one render, one thread.
-    static SPLIT_ROWS: std::cell::RefCell<BTreeSet<(usize, usize)>> =
-        const { std::cell::RefCell::new(BTreeSet::new()) };
-    /// The `(group, row)` of each table row with a tagged cell in the last scan of this thread.
-    static TAGGED_ROWS: std::cell::RefCell<BTreeSet<(usize, usize)>> =
-        const { std::cell::RefCell::new(BTreeSet::new()) };
+    static RETRY: std::cell::RefCell<Retry> = const {
+        std::cell::RefCell::new(Retry { cause: None, seen: None })
+    };
 }
 
 // Characters `join_figure_units` examined for a unit: a test bounds the work of one call.
@@ -633,12 +655,17 @@ fn claims_in(inlines: &[Inline]) -> usize {
         .count()
 }
 
-/// The blocks as the template reads them, and the claims' indexes (in `claim_specs` order) in
-/// the order the template draws them: a table too wide for its page is split into column
-/// groups, so its cells are drawn group by group, not row by row.
-fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
+/// The `(group, row)` each table claim is drawn in, by claim index.
+type Places = HashMap<usize, (usize, usize)>;
+
+/// The blocks as the template reads them, the claims' indexes (in `claim_specs` order) in the
+/// order the template draws them (a table too wide for its page is split into column groups, so
+/// its cells are drawn group by group, not row by row), and the `(group, row)` each table claim
+/// is drawn in (by claim index; a claim outside a table has none).
+fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>, Places) {
     let mut blocks = Vec::with_capacity(content.blocks.len());
     let mut order = Vec::new();
+    let mut places = HashMap::new();
     let mut next = 0usize;
     for (index, block) in content.blocks.iter().enumerate() {
         match block {
@@ -706,6 +733,9 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
                                     cells_new.push(inlines_value(cell, fit, true, true));
                                     cell_new.push(cell_figures(cell, fit, true));
                                     order.extend(at..at + claims_in(cell));
+                                    places.extend(
+                                        (at..at + claims_in(cell)).map(|k| (k, (group, r))),
+                                    );
                                 }
                                 None => {
                                     cells.push(json!([]));
@@ -740,7 +770,7 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
         order.extend(next..next + count);
         next += count;
     }
-    (blocks, order)
+    (blocks, order, places)
 }
 
 /// The JSON the template reads: the title (always present, `null` when none), the laid-out
@@ -777,7 +807,7 @@ fn data_with(
             listed.push(json!({"citation_id": id, "display": display}));
         }
     }
-    let (blocks, order) = lay_out(content);
+    let (blocks, order, _) = lay_out(content);
     let mut kept: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (group, row) in keep {
         kept.entry(group.to_string()).or_default().push(*row);
@@ -1391,6 +1421,7 @@ fn draw(
 ) -> Result<(Vec<u8>, super::Extracted, Vec<usize>), DocError> {
     #[cfg(test)]
     DRAWS.with(|draws| draws.set(draws.get() + 1));
+    RETRY.with(|retry| *retry.borrow_mut() = Retry::default());
     let (data, order) = data_with(content, sources, fixed, need, whole, keep)?;
     let world = ReportWorld::new(data);
     let _evict = EvictOnDrop;
@@ -1408,8 +1439,12 @@ fn draw(
     #[cfg(test)]
     DRAWN.with(|drawn| drawn.borrow_mut().push(document.clone()));
     *seen = scan(&document);
-    SPLIT_ROWS.with(|rows| rows.borrow_mut().clone_from(&seen.split_rows));
-    TAGGED_ROWS.with(|rows| rows.borrow_mut().clone_from(&seen.tagged_rows));
+    RETRY.with(|retry| {
+        retry.borrow_mut().seen = Some(Seen {
+            split: seen.split_rows.clone(),
+            tagged: seen.tagged_rows.clone(),
+        });
+    });
     after_compile(document.pages().len(), limits)?;
     if seen.crossings {
         return Err(DocError::TooComplex("overflow"));
@@ -1430,8 +1465,9 @@ fn draw(
         // both are the writer's failure, kept apart from the others that end as `Internal`.
         Ok(Err(errors)) => {
             let message = errors.first().map(|e| e.message.as_str());
-            tracing::warn!(kind = export_kind(message), "pdf_export_failed");
-            SPLIT_ROW.with(|split| split.set(true));
+            let kind = export_kind(message);
+            tracing::warn!(kind, "pdf_export_failed");
+            RETRY.with(|retry| retry.borrow_mut().cause = Some(Cause::Export));
             return Err(DocError::Internal);
         }
         Err(payload) => {
@@ -1439,7 +1475,7 @@ fn draw(
                 std::panic::resume_unwind(payload);
             }
             tracing::warn!("pdf_export_panicked");
-            SPLIT_ROW.with(|split| split.set(true));
+            RETRY.with(|retry| retry.borrow_mut().cause = Some(Cause::Export));
             return Err(DocError::Internal);
         }
     };
@@ -1496,62 +1532,81 @@ pub fn render_pdf_report(
     check_cell_figures(content)?;
     // A row Typst breaks across a page, with a cited cell in each column, ends as `Internal` (the
     // writer cannot tag it) or as a claim that does not read back. Main's layout is tried first.
-    // Only a failure of that kind (`SPLIT_ROW`) in a report where the scan found a cited table
-    // row split by a page draws the report again, with just those rows kept whole (and the rows
-    // that split in turn, a few times at most). If that never works, in any way that is not a
-    // named limit, the first failure is the answer.
-    let cited_in_table = cited_table_claims(content, &specs);
-    SPLIT_ROW.with(|split| split.set(false));
-    SPLIT_ROWS.with(|rows| rows.borrow_mut().clear());
-    TAGGED_ROWS.with(|rows| rows.borrow_mut().clear());
+    // The report is drawn again only when that failure can be put down to such a row: a tagging
+    // failure of the PDF writer, or a claim of a table row that the scan found split across pages
+    // or without tags (the row of the failing claim itself, not any other row). The retry keeps
+    // whole the rows the scan found split or untagged, and the rows that split in turn, a few
+    // times at most. If that never works, in any way that is not a named limit, the first
+    // failure is the answer.
+    let (blocks, _, places) = lay_out(content);
+    RETRY.with(|retry| *retry.borrow_mut() = Retry::default());
     let none = BTreeSet::new();
     let first = render_once(
         content,
         sources,
         limits,
-        (&specs, &ordinals, &cited_in_table),
+        (&specs, &ordinals, &places),
         &none,
     );
     if !matches!(
         first,
         Err(DocError::Internal | DocError::Malformed("claim_unreadable"))
-    ) || !SPLIT_ROW.with(|split| split.get())
-    {
+    ) {
         return first;
     }
-    let cited = cited_rows(&lay_out(content).0);
-    // The rows the last scan saw on two pages, and the cited rows it saw no tag of, that are not
-    // kept yet.
-    let split = |keep: &BTreeSet<(usize, usize)>| -> BTreeSet<(usize, usize)> {
-        TAGGED_ROWS.with(|tagged| {
-            SPLIT_ROWS.with(|split| {
-                cited
-                    .iter()
-                    .filter(|row| split.borrow().contains(row) || !tagged.borrow().contains(row))
-                    .filter(|row| !keep.contains(row))
-                    .copied()
-                    .collect()
-            })
+    let cited = cited_rows(&blocks);
+    // The cited rows the last scan saw with no tag, and (unless `untagged`) those it saw on two
+    // pages, that are not kept yet. A draw that failed before its scan ran saw nothing: that is
+    // no row without tags.
+    let split = |keep: &BTreeSet<(usize, usize)>, untagged: bool| -> BTreeSet<(usize, usize)> {
+        RETRY.with(|retry| {
+            let retry = retry.borrow();
+            let Some(seen) = &retry.seen else {
+                return BTreeSet::new();
+            };
+            cited
+                .iter()
+                .filter(|row| !seen.tagged.contains(row) || (!untagged && seen.split.contains(row)))
+                .filter(|row| !keep.contains(row))
+                .copied()
+                .collect()
         })
     };
-    // Keeping a row whole moves what follows it, which can split another row: each retry adds the
-    // rows its own scan found split, up to `MAX_KEEP_RETRIES` retries, then all cited rows.
-    let mut keep = split(&BTreeSet::new());
-    for _ in 0..MAX_KEEP_RETRIES {
-        if keep.is_empty() {
-            return first;
+    // The writer cannot tag a cited row broken across a page: the rows without tags are the
+    // cause of its failure (a split row it did tag is not). A claim that does not read back has
+    // its cause in its own row, when a page splits that.
+    let (mut keep, attributable) = match RETRY.with(|retry| retry.borrow().cause) {
+        None => return first,
+        Some(Cause::Export) => {
+            let keep = split(&none, true);
+            let found = !keep.is_empty();
+            (keep, found)
         }
+        Some(Cause::Claim(row)) => {
+            let keep = split(&none, false);
+            let found = keep.contains(&row);
+            (keep, found)
+        }
+    };
+    if !attributable {
+        return first;
+    }
+    // Keeping a row whole moves what follows it, which can split another row: each retry adds the
+    // rows its own scan found split, up to `MAX_KEEP_RETRIES` retries, then the last resort.
+    let mut tried = BTreeSet::new();
+    for _ in 0..MAX_KEEP_RETRIES {
+        tried.clone_from(&keep);
         #[cfg(test)]
         KEPT.with(|kept| kept.borrow_mut().push(keep.clone()));
         match render_once(
             content,
             sources,
             limits,
-            (&specs, &ordinals, &cited_in_table),
+            (&specs, &ordinals, &places),
             &keep,
         ) {
             Err(DocError::Internal | DocError::Malformed(_)) => {
-                let more = split(&keep);
+                let more = split(&keep, false);
                 if more.is_empty() {
                     break;
                 }
@@ -1560,16 +1615,21 @@ pub fn render_pdf_report(
             second => return second,
         }
     }
-    // The last resort: every cited row whole. Only a report whose split rows kept dividing others
-    // comes here, and the rows it changes are cited ones in a report that failed.
+    // The last resort, reached when a retry failed and its scan found no further row to keep
+    // (the loop's `break`), or when the retries ran out: every cited row of the tables that
+    // needed a kept row, so that no table the failure did not touch changes. It is skipped when
+    // it would repeat the last retry.
+    let Some(last) = last_resort(&cited, &keep, &tried) else {
+        return first;
+    };
     #[cfg(test)]
-    KEPT.with(|kept| kept.borrow_mut().push(cited.clone()));
+    KEPT.with(|kept| kept.borrow_mut().push(last.clone()));
     match render_once(
         content,
         sources,
         limits,
-        (&specs, &ordinals, &cited_in_table),
-        &cited,
+        (&specs, &ordinals, &places),
+        &last,
     ) {
         Err(DocError::Internal | DocError::Malformed(_)) => first,
         second => second,
@@ -1578,6 +1638,23 @@ pub fn render_pdf_report(
 
 /// The most draws-with-kept-rows `render_pdf_report` makes after main's layout failed.
 const MAX_KEEP_RETRIES: usize = 4;
+
+/// The rows the last resort keeps whole: every cited row of the tables `keep` has a row of, so
+/// that no table the failure did not touch changes. `None` when that is the set `tried` (the last
+/// retry) already: the draw would repeat it.
+fn last_resort(
+    cited: &BTreeSet<(usize, usize)>,
+    keep: &BTreeSet<(usize, usize)>,
+    tried: &BTreeSet<(usize, usize)>,
+) -> Option<BTreeSet<(usize, usize)>> {
+    let groups: BTreeSet<usize> = keep.iter().map(|&(group, _)| group).collect();
+    let last: BTreeSet<(usize, usize)> = cited
+        .iter()
+        .filter(|(group, _)| groups.contains(group))
+        .copied()
+        .collect();
+    (last != *tried).then_some(last)
+}
 
 /// The `(group, row)` of every table row of `blocks` (the laid-out report) with a cited cell.
 fn cited_rows(blocks: &[Value]) -> BTreeSet<(usize, usize)> {
@@ -1602,25 +1679,13 @@ fn cited_rows(blocks: &[Value]) -> BTreeSet<(usize, usize)> {
     out
 }
 
-/// For each claim of `specs`, in document order: whether it is cited and in a table cell.
-fn cited_table_claims(content: &DocContent, specs: &[&ClaimSpec]) -> Vec<bool> {
-    let mut out = Vec::with_capacity(specs.len());
-    for block in &content.blocks {
-        let claims: usize = block_runs(block).iter().map(|run| claims_in(run)).sum();
-        let table = matches!(block, ContentBlock::Table { .. });
-        let base = out.len();
-        out.extend((0..claims).map(|k| table && !specs[base + k].cite.is_empty()));
-    }
-    out
-}
-
 /// One render of `content` in main's layout, or with the table rows of `keep` (`(group, row)`)
 /// whole on their pages.
 fn render_once(
     content: &DocContent,
     sources: &[CitationRow],
     limits: &DocLimits,
-    (specs, ordinals, cited_in_table): (&[&ClaimSpec], &[u32], &[bool]),
+    (specs, ordinals, places): (&[&ClaimSpec], &[u32], &Places),
     keep: &BTreeSet<(usize, usize)>,
 ) -> Result<Rendered, DocError> {
     // A table gets the width of its whole figures when it has room. If that layout is refused, the
@@ -1660,8 +1725,10 @@ fn render_once(
     // Typst finds its own boundaries and take a footnote line more. When a draw with them is
     // refused for a limit main's breaks can pass (a line over a table rule or the page, the page
     // cap, the output size) and a name would be cut otherwise, main's breaks are the last
-    // fallback, so the change only adds successes. At most four draws: two per attempt (eight with
-    // the retry of `render_pdf_report`, which needs a split cited row).
+    // fallback, so the change only adds successes. At most four draws: two per attempt. The
+    // retries of `render_pdf_report` (a split cited row, `MAX_KEEP_RETRIES` of them and a last
+    // resort) each make a render of their own, so a report that needs them costs at most six
+    // renders: 24 draws.
     let (bytes, extracted, order) = match attempt(false) {
         Err(DocError::TooComplex(_) | DocError::TooLarge(_))
             if sources
@@ -1692,7 +1759,9 @@ fn render_once(
             // The drawn text differs from the claim (Thai marks the font stacks into others): the
             // Kat's own text, so a named refusal.
             .ok_or_else(|| {
-                SPLIT_ROW.with(|split| split.set(cited_in_table[index]));
+                if let Some(&place) = places.get(&index) {
+                    RETRY.with(|retry| retry.borrow_mut().cause = Some(Cause::Claim(place)));
+                }
                 DocError::Malformed("claim_unreadable")
             })?;
         page = found;
