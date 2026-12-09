@@ -3811,6 +3811,8 @@ fn a_retry_that_typst_pdf_cannot_export_returns_the_first_error() {
     let first = every_cell_cited(24, 4, false, SHORT_NAME, &mut sources);
     let second = cited_rows_around_a_long_cell(5, 100, &mut sources);
     let c = content(json!([first, second]));
+    // typst-pdf's tagging limit, the same as on main: the second table's tall row is split by a
+    // page, and kept whole it panics too. Tracked in #296.
     assert_eq!(
         render_pdf_report(&c, &sources, &DocLimits::default()).map(|_| ()),
         Err(DocError::Internal)
@@ -3856,7 +3858,7 @@ fn a_retry_that_typst_pdf_cannot_export_returns_the_first_error() {
 fn the_retry_keeps_only_the_split_row_whole_and_draws_a_later_cited_table_as_main_does() {
     let mut sources = Vec::new();
     let first = every_cell_cited(24, 4, false, SHORT_NAME, &mut sources);
-    let second = cited_rows_around_a_long_cell(5, 100, &mut sources);
+    let second = cited_rows_around_a_long_cell(5, 30, &mut sources);
     let c = content(json!([first, second]));
     let rendered = render_pdf_report(&c, &sources, &DocLimits::default())
         .expect("only the split rows of the first table are kept whole");

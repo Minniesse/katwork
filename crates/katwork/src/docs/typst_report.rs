@@ -5,7 +5,7 @@
 //! as markup, so a Kat's text is always literal. It then reads the PDF back with the PDF
 //! reader to find the page each cited claim is on. Trust core: the witness `OwnPdf` lets
 //! read-back accept Typst's `/ActualText` Thai blocks for exactly the bytes exported here.
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -385,10 +385,18 @@ fn drop_joined_zero_widths(text: &str) -> String {
 }
 
 thread_local! {
-    /// Set by a render of this thread when its failure points to a table row that Typst broke
-    /// across a page: the PDF writer failed (`export_failed`), or a claim of a table did not read
-    /// back. Only then is the report drawn again with its cited rows kept whole.
+    /// Set by a render of this thread when the PDF writer failed (`export_failed`) or a claim of
+    /// a table cell did not read back: the failures a table row broken across a page causes.
+    /// Thread-local state of one synchronous render: never hold it across an `await` or a thread
+    /// hop (the renderer runs on one pool thread from start to end).
     static SPLIT_ROW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The `(group, row)` of each table row the last scan of this thread found split across
+    /// pages. Same rule as `SPLIT_ROW`: one render, one thread.
+    static SPLIT_ROWS: std::cell::RefCell<BTreeSet<(usize, usize)>> =
+        const { std::cell::RefCell::new(BTreeSet::new()) };
+    /// The `(group, row)` of each table row with a tagged cell in the last scan of this thread.
+    static TAGGED_ROWS: std::cell::RefCell<BTreeSet<(usize, usize)>> =
+        const { std::cell::RefCell::new(BTreeSet::new()) };
 }
 
 // Characters `join_figure_units` examined for a unit: a test bounds the work of one call.
@@ -742,18 +750,18 @@ fn data(
     fixed: &[usize],
     need: &BTreeMap<usize, Vec<f64>>,
 ) -> Result<(Vec<u8>, Vec<usize>), DocError> {
-    data_with(content, sources, fixed, need, false, false)
+    data_with(content, sources, fixed, need, false, &BTreeSet::new())
 }
 
 /// `data`, with `whole` the footnote names are cut as main did (`thai_breaks_whole`), and `keep`
-/// the template never breaks a table row across a page.
+/// the `(group, row)` of the table rows the template never breaks across a page.
 fn data_with(
     content: &DocContent,
     sources: &[CitationRow],
     fixed: &[usize],
     need: &BTreeMap<usize, Vec<f64>>,
     whole: bool,
-    keep: bool,
+    keep: &BTreeSet<(usize, usize)>,
 ) -> Result<(Vec<u8>, Vec<usize>), DocError> {
     let by_id: HashMap<CitationId, &CitationRow> =
         sources.iter().map(|row| (row.id, row)).collect();
@@ -768,9 +776,13 @@ fn data_with(
         }
     }
     let (blocks, order) = lay_out(content);
+    let mut kept: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (group, row) in keep {
+        kept.entry(group.to_string()).or_default().push(*row);
+    }
     let title = content.title.as_deref().map(|t| soften(t, HEADING_FIT));
     let bytes = serde_json::to_vec(
-        &json!({"title": title, "blocks": blocks, "sources": listed, "fixed": fixed, "need": need, "keep": keep}),
+        &json!({"title": title, "blocks": blocks, "sources": listed, "fixed": fixed, "need": need, "keep": kept}),
     )
     .map_err(|_| DocError::Internal)?;
     Ok((bytes, order))
@@ -916,6 +928,12 @@ struct Scan {
     need: BTreeMap<usize, Vec<f64>>,
     keep: BTreeMap<usize, Vec<f64>>,
     crossings: bool,
+    /// The `(group, row)` of every table row with a cell that a page splits.
+    split_rows: BTreeSet<(usize, usize)>,
+    /// The `(group, row)` of every table row with a cell that has a tag. A row Typst breaks
+    /// across a page so that the PDF writer cannot tag it has none: its cells are in two pieces
+    /// that no start tag opens.
+    tagged_rows: BTreeSet<(usize, usize)>,
 }
 
 impl Scan {
@@ -1103,6 +1121,17 @@ struct Walk {
     cells: HashMap<Location, usize>,
     cell: Option<(usize, f64)>,
     cell_at: Option<Location>,
+    /// This page's index, and what the pages so far showed of each cell (`Splits`).
+    page: usize,
+    splits: Splits,
+}
+
+/// Per cell (numbered as `Walk::cells`): its table group and row, and the pages it has a piece
+/// on. A cell on two pages is split, and so is its row.
+#[derive(Default)]
+struct Splits {
+    place: HashMap<usize, (Option<usize>, Option<usize>)>,
+    pages: HashMap<usize, std::collections::BTreeSet<usize>>,
 }
 
 impl Walk {
@@ -1122,6 +1151,7 @@ impl Walk {
                         .and_then(|parent| self.cells.get(&parent.location))
                     {
                         self.cell = Some((*id, pos.transform(ts).x.to_pt()));
+                        self.splits.pages.entry(*id).or_default().insert(self.page);
                     }
                     self.frame(&group.frame, inner);
                     self.cell = saved;
@@ -1172,6 +1202,12 @@ impl Walk {
                         let id = *self.cells.entry(location).or_insert(next);
                         self.cell = Some((id, pos.transform(ts).x.to_pt()));
                         self.cell_at = Some(location);
+                        let row = content
+                            .get_by_name("y")
+                            .ok()
+                            .and_then(|y| y.cast::<usize>().ok());
+                        self.splits.place.insert(id, (self.current, row));
+                        self.splits.pages.entry(id).or_default().insert(self.page);
                     }
                 }
                 // Match the location: the footnote marks inside a cell have tags of their own.
@@ -1259,7 +1295,8 @@ fn scan(document: &PagedDocument) -> Scan {
     let mut seen = Scan::default();
     let mut current = None;
     let mut cells = HashMap::new();
-    for page in document.pages() {
+    let mut splits = Splits::default();
+    for (page_at, page) in document.pages().iter().enumerate() {
         let mut walk = Walk {
             rules: Vec::new(),
             runs: Vec::new(),
@@ -1269,9 +1306,12 @@ fn scan(document: &PagedDocument) -> Scan {
             cells: std::mem::take(&mut cells),
             cell: None,
             cell_at: None,
+            page: page_at,
+            splits: std::mem::take(&mut splits),
         };
         walk.frame(&page.frame, Transform::identity());
         current = walk.current;
+        splits = std::mem::take(&mut walk.splits);
         cells = std::mem::take(&mut walk.cells);
         seen.differs = std::mem::take(&mut walk.differs);
         let right = page.frame.width().to_pt() - f64::from(PAGE_MARGIN_PT) + 2.0;
@@ -1307,6 +1347,18 @@ fn scan(document: &PagedDocument) -> Scan {
             }
         }
     }
+    seen.tagged_rows = splits
+        .place
+        .values()
+        .filter_map(|&(group, row)| group.zip(row))
+        .collect();
+    for (cell, pages) in &splits.pages {
+        if pages.len() > 1
+            && let Some(&(Some(group), Some(row))) = splits.place.get(cell)
+        {
+            seen.split_rows.insert((group, row));
+        }
+    }
     seen
 }
 
@@ -1333,7 +1385,7 @@ fn draw(
     fixed: &[usize],
     need: &BTreeMap<usize, Vec<f64>>,
     seen: &mut Scan,
-    (whole, keep): (bool, bool),
+    (whole, keep): (bool, &BTreeSet<(usize, usize)>),
 ) -> Result<(Vec<u8>, super::Extracted, Vec<usize>), DocError> {
     #[cfg(test)]
     DRAWS.with(|draws| draws.set(draws.get() + 1));
@@ -1354,6 +1406,8 @@ fn draw(
     #[cfg(test)]
     DRAWN.with(|drawn| drawn.borrow_mut().push(document.clone()));
     *seen = scan(&document);
+    SPLIT_ROWS.with(|rows| rows.borrow_mut().clone_from(&seen.split_rows));
+    TAGGED_ROWS.with(|rows| rows.borrow_mut().clone_from(&seen.tagged_rows));
     after_compile(document.pages().len(), limits)?;
     if seen.crossings {
         return Err(DocError::TooComplex("overflow"));
@@ -1439,25 +1493,41 @@ pub fn render_pdf_report(
     }
     check_cell_figures(content)?;
     // A row Typst breaks across a page, with a cited cell in each column, ends as `Internal` (the
-    // writer cannot tag it) or as a claim that does not read back. Main's layout is tried first;
-    // only a failure that points to such a row (`SPLIT_ROW`) in a table with a cited cell draws
-    // the report once more with its cited rows kept whole. If that fails too, in any way that
-    // is not a named limit, the first failure is the answer.
+    // writer cannot tag it) or as a claim that does not read back. Main's layout is tried first.
+    // Only a failure of that kind (`SPLIT_ROW`) in a report where the scan found a cited table
+    // row split by a page draws the report once more, with just those rows kept whole. If that
+    // fails too, in any way that is not a named limit, the first failure is the answer.
     let cited_in_table = cited_table_claims(content, &specs);
     SPLIT_ROW.with(|split| split.set(false));
+    SPLIT_ROWS.with(|rows| rows.borrow_mut().clear());
+    TAGGED_ROWS.with(|rows| rows.borrow_mut().clear());
+    let none = BTreeSet::new();
     let first = render_once(
         content,
         sources,
         limits,
         (&specs, &ordinals, &cited_in_table),
-        false,
+        &none,
     );
-    let retry = matches!(
+    if !matches!(
         first,
         Err(DocError::Internal | DocError::Malformed("claim_unreadable"))
-    ) && SPLIT_ROW.with(|split| split.get())
-        && cited_in_table.iter().any(|&cited| cited);
-    if !retry {
+    ) || !SPLIT_ROW.with(|split| split.get())
+    {
+        return first;
+    }
+    let cited = cited_rows(&lay_out(content).0);
+    // The rows the scan saw on two pages, and the cited rows it saw no tag of.
+    let keep: BTreeSet<(usize, usize)> = TAGGED_ROWS.with(|tagged| {
+        SPLIT_ROWS.with(|split| {
+            cited
+                .iter()
+                .filter(|row| split.borrow().contains(row) || !tagged.borrow().contains(row))
+                .copied()
+                .collect()
+        })
+    });
+    if keep.is_empty() {
         return first;
     }
     match render_once(
@@ -1465,11 +1535,34 @@ pub fn render_pdf_report(
         sources,
         limits,
         (&specs, &ordinals, &cited_in_table),
-        true,
+        &keep,
     ) {
         Err(DocError::Internal | DocError::Malformed(_)) => first,
         second => second,
     }
+}
+
+/// The `(group, row)` of every table row of `blocks` (the laid-out report) with a cited cell.
+fn cited_rows(blocks: &[Value]) -> BTreeSet<(usize, usize)> {
+    let mut out = BTreeSet::new();
+    for block in blocks.iter().filter(|b| b["type"] == "table") {
+        let Some(group) = block["group"].as_u64() else {
+            continue;
+        };
+        for (at, row) in block["rows"].as_array().into_iter().flatten().enumerate() {
+            let cited = row.as_array().into_iter().flatten().any(|cell| {
+                cell.as_array().into_iter().flatten().any(|inline| {
+                    inline["claim"]["cite"]
+                        .as_array()
+                        .is_some_and(|cite| !cite.is_empty())
+                })
+            });
+            if cited {
+                out.insert((group as usize, at));
+            }
+        }
+    }
+    out
 }
 
 /// For each claim of `specs`, in document order: whether it is cited and in a table cell.
@@ -1484,14 +1577,14 @@ fn cited_table_claims(content: &DocContent, specs: &[&ClaimSpec]) -> Vec<bool> {
     out
 }
 
-/// One render of `content` in main's layout, or with `keep` every table row that has a cited
-/// cell whole on its page.
+/// One render of `content` in main's layout, or with the table rows of `keep` (`(group, row)`)
+/// whole on their pages.
 fn render_once(
     content: &DocContent,
     sources: &[CitationRow],
     limits: &DocLimits,
     (specs, ordinals, cited_in_table): (&[&ClaimSpec], &[u32], &[bool]),
-    keep: bool,
+    keep: &BTreeSet<(usize, usize)>,
 ) -> Result<Rendered, DocError> {
     // A table gets the width of its whole figures when it has room. If that layout is refused, the
     // first draw says which tables to draw once more with the old widths (`Scan::fallback`), and
@@ -2117,6 +2210,8 @@ mod tests {
                 cells: std::mem::take(&mut cells),
                 cell: None,
                 cell_at: None,
+                page: index,
+                splits: Splits::default(),
             };
             walk.frame(&page.frame, Transform::identity());
             current = walk.current;
