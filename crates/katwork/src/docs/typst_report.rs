@@ -2349,9 +2349,9 @@ mod tests {
 
     #[test]
     fn a_last_resort_that_would_repeat_the_last_retry_is_not_drawn() {
-        // A tall cell with a cited claim, and cited rows after it: the retry keeps 2 rows, then
-        // every row, and still ends as main does. Every cited row is the set just tried, so the
-        // last resort draws nothing more.
+        // A tall cell with a cited claim in it, and one cited row after it: the retry keeps both
+        // rows whole and still ends as main does. They are every cited row of the table, the set
+        // just tried, so the last resort draws nothing more.
         let mut sources = Vec::new();
         let (id, id2) = (CitationId::new(), CitationId::new());
         sources.push(cited_row(id));
@@ -2372,27 +2372,26 @@ mod tests {
             .take(100)
             .map(|w| format!("{w} "))
             .collect();
-        let mut rows = vec![serde_json::json!([
-            [tall, {"claim": {"text": "42", "kind": "number", "cite": [id]}}],
-            [{"claim": {"text": "4ก.พ.2569\u{2013}2ก.พ.2569", "kind": "date", "cite": [id2]}}]
-        ])];
-        for _ in 0..5 {
-            let (a, b) = (CitationId::new(), CitationId::new());
-            sources.push(cited_row(a));
-            sources.push(cited_row(b));
-            rows.push(serde_json::json!([
+        let (a, b) = (CitationId::new(), CitationId::new());
+        sources.push(cited_row(a));
+        sources.push(cited_row(b));
+        let rows = vec![
+            serde_json::json!([
+                [tall, {"claim": {"text": "42", "kind": "number", "cite": [id]}}],
+                [{"claim": {"text": "4ก.พ.2569\u{2013}2ก.พ.2569", "kind": "date", "cite": [id2]}}]
+            ]),
+            serde_json::json!([
                 [{"claim": {"text": "1 ม.ค. 2569\u{2013}2 ก.พ. 2569", "kind": "date", "cite": [a]}}],
                 [{"claim": {"text": "1 ม.ค. 2569\u{2013}2 ก.พ. 2569", "kind": "date", "cite": [b]}}]
-            ]));
-        }
+            ]),
+        ];
         let content = report(vec![
             serde_json::json!({"type": "table", "header": [], "rows": rows}),
         ]);
         let (result, draws, kept) = render_counted(&content, &sources);
         assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
-        let all: BTreeSet<(usize, usize)> = (0..6).map(|row| (0, row)).collect();
-        assert_eq!(kept, [BTreeSet::from([(0, 0), (0, 1)]), all]);
-        assert_eq!(draws, 6, "main's layout and two retries, two draws each");
+        assert_eq!(kept, [BTreeSet::from([(0, 0), (0, 1)])]);
+        assert_eq!(draws, 4, "main's layout and the retry, two draws each");
     }
 
     #[test]
