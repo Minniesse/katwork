@@ -1497,8 +1497,9 @@ pub fn render_pdf_report(
     // A row Typst breaks across a page, with a cited cell in each column, ends as `Internal` (the
     // writer cannot tag it) or as a claim that does not read back. Main's layout is tried first.
     // Only a failure of that kind (`SPLIT_ROW`) in a report where the scan found a cited table
-    // row split by a page draws the report once more, with just those rows kept whole. If that
-    // fails too, in any way that is not a named limit, the first failure is the answer.
+    // row split by a page draws the report again, with just those rows kept whole (and the rows
+    // that split in turn, a few times at most). If that never works, in any way that is not a
+    // named limit, the first failure is the answer.
     let cited_in_table = cited_table_claims(content, &specs);
     SPLIT_ROW.with(|split| split.set(false));
     SPLIT_ROWS.with(|rows| rows.borrow_mut().clear());
@@ -1519,32 +1520,64 @@ pub fn render_pdf_report(
         return first;
     }
     let cited = cited_rows(&lay_out(content).0);
-    // The rows the scan saw on two pages, and the cited rows it saw no tag of.
-    let keep: BTreeSet<(usize, usize)> = TAGGED_ROWS.with(|tagged| {
-        SPLIT_ROWS.with(|split| {
-            cited
-                .iter()
-                .filter(|row| split.borrow().contains(row) || !tagged.borrow().contains(row))
-                .copied()
-                .collect()
+    // The rows the last scan saw on two pages, and the cited rows it saw no tag of, that are not
+    // kept yet.
+    let split = |keep: &BTreeSet<(usize, usize)>| -> BTreeSet<(usize, usize)> {
+        TAGGED_ROWS.with(|tagged| {
+            SPLIT_ROWS.with(|split| {
+                cited
+                    .iter()
+                    .filter(|row| split.borrow().contains(row) || !tagged.borrow().contains(row))
+                    .filter(|row| !keep.contains(row))
+                    .copied()
+                    .collect()
+            })
         })
-    });
-    if keep.is_empty() {
-        return first;
+    };
+    // Keeping a row whole moves what follows it, which can split another row: each retry adds the
+    // rows its own scan found split, up to `MAX_KEEP_RETRIES` retries, then all cited rows.
+    let mut keep = split(&BTreeSet::new());
+    for _ in 0..MAX_KEEP_RETRIES {
+        if keep.is_empty() {
+            return first;
+        }
+        #[cfg(test)]
+        KEPT.with(|kept| kept.borrow_mut().push(keep.clone()));
+        match render_once(
+            content,
+            sources,
+            limits,
+            (&specs, &ordinals, &cited_in_table),
+            &keep,
+        ) {
+            Err(DocError::Internal | DocError::Malformed(_)) => {
+                let more = split(&keep);
+                if more.is_empty() {
+                    break;
+                }
+                keep.extend(more);
+            }
+            second => return second,
+        }
     }
+    // The last resort: every cited row whole. Only a report whose split rows kept dividing others
+    // comes here, and the rows it changes are cited ones in a report that failed.
     #[cfg(test)]
-    KEPT.with(|kept| kept.borrow_mut().push(keep.clone()));
+    KEPT.with(|kept| kept.borrow_mut().push(cited.clone()));
     match render_once(
         content,
         sources,
         limits,
         (&specs, &ordinals, &cited_in_table),
-        &keep,
+        &cited,
     ) {
         Err(DocError::Internal | DocError::Malformed(_)) => first,
         second => second,
     }
 }
+
+/// The most draws-with-kept-rows `render_pdf_report` makes after main's layout failed.
+const MAX_KEEP_RETRIES: usize = 4;
 
 /// The `(group, row)` of every table row of `blocks` (the laid-out report) with a cited cell.
 fn cited_rows(blocks: &[Value]) -> BTreeSet<(usize, usize)> {
