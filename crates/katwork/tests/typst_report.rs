@@ -3894,3 +3894,28 @@ fn a_spaced_dash_never_starts_a_line_in_narrow_cells() {
         }
     }
 }
+
+#[test]
+fn a_nested_bracketed_file_name_and_nested_prose_are_tied_as_they_should() {
+    // The filename holds the range inside two bracket pairs: drawn as before, plain spaces. The
+    // prose with the same nesting and no filename around it is tied.
+    let words = "alpha bravo charlie delta echo foxtrot";
+    let c = content(json!([{"type": "table", "header": [], "rows": [[
+        ["docs/(รอบ [1 ม.ค. 2569\u{2013}31 ธ.ค. 2569] ฉบับร่าง).pdf"], [words], [words],
+    ]]}]));
+    let rendered = render_pdf_report(&c, &[], &DocLimits::default()).unwrap();
+    let text = lines_of(&pdf_text(&rendered.bytes)).join("\n");
+    assert!(!text.contains('\u{a0}'), "{text:?}");
+    let cells: Vec<Value> = (0..6)
+        .map(|_| json!(["(รอบ [1 ม.ค. 2569\u{2013}31 ธ.ค. 2569] ฉบับร่าง)"]))
+        .collect();
+    let c = content(json!([{"type": "table", "header": [], "rows": [cells]}]));
+    let rendered = render_pdf_report(&c, &[], &DocLimits::default()).unwrap();
+    let lines = lines_of(&pdf_text(&rendered.bytes));
+    let whole: usize = lines
+        .iter()
+        .flat_map(|l| l.split('\n'))
+        .map(|l| key(l).matches(&key("1 ม.ค. 2569")).count())
+        .sum();
+    assert_eq!(whole, 6, "{lines:?}");
+}
