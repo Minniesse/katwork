@@ -436,6 +436,9 @@ thread_local! {
     /// Runs when a retry (or the last resort) is about to render: a test ends the deadline or
     /// cancels the job at that point.
     static AT_RETRY: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
+    /// Runs once the first render has failed with an error a retry may follow, before the rows are
+    /// scanned for it: a test holds the job there.
+    static AT_FIRST_ERROR: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
     /// The documents `draw` compiled on this thread, in order (a test reads what was exported).
     static DRAWN: std::cell::RefCell<Vec<PagedDocument>> = const { std::cell::RefCell::new(Vec::new()) };
     /// The documents `draw` handed to the PDF export on this thread, in order.
@@ -1557,6 +1560,8 @@ pub fn render_pdf_report(
     ) {
         return first;
     }
+    #[cfg(test)]
+    AT_FIRST_ERROR.with(|hook| hook.borrow().iter().for_each(|hook| hook()));
     let cited = cited_rows(&blocks);
     // The cited rows the last scan saw with no tag, and (unless `untagged`) those it saw on two
     // pages, that are not kept yet. A draw that failed before its scan ran saw nothing: that is

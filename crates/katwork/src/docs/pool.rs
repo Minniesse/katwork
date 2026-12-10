@@ -151,7 +151,7 @@ impl DocPool {
                 slot.thread_permit = Some(permit.map_err(|_| DocError::Internal)?);
             }
         }
-        let (started_tx, started_rx) = oneshot::channel::<Instant>();
+        let (started_tx, mut started_rx) = oneshot::channel::<Instant>();
         let (result_tx, result_rx) = oneshot::channel::<Result<T, DocError>>();
         let early = deadline::early_slot();
         let job_early = early.clone();
@@ -178,8 +178,10 @@ impl DocPool {
             }))
             .unwrap_or(Err(DocError::Internal));
             shared.started[worker].store(0, Ordering::Relaxed);
-            drop(slot);
+            // Sent before the slot is released: a test that sees the permit free knows the result
+            // is waiting.
             let _ = result_tx.send(result);
+            drop(slot);
         });
         // Each queued job holds a thread permit, so the channel (one place per thread) is never
         // full; it is closed only when every worker is gone.
@@ -188,7 +190,7 @@ impl DocPool {
             biased;
             () = token.cancelled() => return Err(DocError::Cancelled),
             () = &mut expired => return finished_or(&early, &token, DocError::Timeout),
-            started = started_rx => started.map_err(|_| DocError::Internal)?,
+            started = &mut started_rx => started.map_err(|_| DocError::Internal)?,
         };
         let call_deadline = started + self.shared.limits.call_timeout;
         let (stop_at, stop) = match caller_deadline {
