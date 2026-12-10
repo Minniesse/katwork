@@ -197,9 +197,13 @@ impl DocPool {
                     self.shared.limits.call_timeout,
                     caller_deadline,
                 );
-                return finished_or(&early, &token, stop);
+                return unless_cancelled(&token, finished_or(&early, &token, stop));
             }
-            started = &mut started_rx => started.map_err(|_| DocError::Internal)?,
+            started = &mut started_rx => match started {
+                Ok(started) => started,
+                // The worker saw a cancel before it sent its start: that is the cancel.
+                Err(_) => return unless_cancelled(&token, Err(DocError::Internal)),
+            },
         };
         let (stop_at, stop) = stop_kind(started, self.shared.limits.call_timeout, caller_deadline);
         // An explicit cancel comes first, whatever else is ready, and is looked at again after the
