@@ -433,6 +433,9 @@ thread_local! {
     static DRAWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The table rows each retry of `render_pdf_report` on this thread kept whole, in order.
     static KEPT: std::cell::RefCell<Vec<BTreeSet<(usize, usize)>>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Runs when a retry (or the last resort) is about to render: a test ends the deadline or
+    /// cancels the job at that point.
+    static AT_RETRY: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
     /// The documents `draw` compiled on this thread, in order (a test reads what was exported).
     static DRAWN: std::cell::RefCell<Vec<PagedDocument>> = const { std::cell::RefCell::new(Vec::new()) };
     /// The documents `draw` handed to the PDF export on this thread, in order.
@@ -2431,6 +2434,70 @@ mod tests {
         assert!(draws <= 4 * (MAX_KEEP_RETRIES + 2), "{draws} draws");
         let all: BTreeSet<(usize, usize)> = (0..60).map(|row| (0, row)).collect();
         assert_eq!(kept.last(), Some(&all));
+    }
+
+    /// The 12x5 table of `a_retry_that_ends_in_a_named_limit_returns_the_first_error`: main's
+    /// layout ends `claim_unreadable`, so a retry follows.
+    fn first_error_fixture() -> (DocContent, Vec<CitationRow>) {
+        let (content, sources) = cited_grid(12, 5, true);
+        let mut value = serde_json::to_value(&content).unwrap();
+        value["blocks"][0]["rows"][11][0]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!("alpha ".repeat(400)));
+        (serde_json::from_value(value).unwrap(), sources)
+    }
+
+    /// Renders `content` in a job scope whose deadline and cancel token `at_retry` can end the
+    /// moment a retry is about to render.
+    fn render_with_retry_hook(
+        content: &DocContent,
+        sources: &[CitationRow],
+        at_retry: impl Fn(&tokio_util::sync::CancellationToken) + 'static,
+    ) -> Result<(), DocError> {
+        let token = tokio_util::sync::CancellationToken::new();
+        let hook_token = token.clone();
+        AT_RETRY.with(|hook| *hook.borrow_mut() = Some(Box::new(move || at_retry(&hook_token))));
+        let result = crate::docs::deadline::scope(
+            std::time::Instant::now() + std::time::Duration::from_secs(600),
+            Some(token),
+            u64::MAX,
+            || render_pdf_report(content, sources, &DocLimits::default()).map(|_| ()),
+        );
+        AT_RETRY.with(|hook| *hook.borrow_mut() = None);
+        result
+    }
+
+    #[test]
+    fn a_deadline_during_a_retry_returns_the_first_error() {
+        let (content, sources) = first_error_fixture();
+        let result = render_with_retry_hook(&content, &sources, |_| {
+            crate::docs::deadline::expire_after_checks(0);
+        });
+        assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
+    }
+
+    #[test]
+    fn a_cancellation_during_a_retry_returns_cancelled() {
+        let (content, sources) = first_error_fixture();
+        let result = render_with_retry_hook(&content, &sources, |token| token.cancel());
+        assert_eq!(result, Err(DocError::Cancelled));
+    }
+
+    #[test]
+    fn a_last_resort_that_ends_in_a_named_limit_returns_the_first_error() {
+        // The 60x5 table of the last-resort test with 400 plain words in the last row: the four
+        // narrow retries and the last resort all run, and the last resort ends as `overflow`.
+        let (content, sources) = cited_grid(60, 5, true);
+        let mut value = serde_json::to_value(&content).unwrap();
+        value["blocks"][0]["rows"][59][0]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!("alpha ".repeat(400)));
+        let content: DocContent = serde_json::from_value(value).unwrap();
+        let (result, _, kept) = render_counted(&content, &sources);
+        assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
+        assert_eq!(kept.len(), MAX_KEEP_RETRIES + 1, "{kept:?}");
     }
 
     #[test]
