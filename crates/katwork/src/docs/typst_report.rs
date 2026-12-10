@@ -716,10 +716,42 @@ fn claims_in(inlines: &[Inline]) -> usize {
         .count()
 }
 
+/// The most cells of all the tables of a report that are offered a tied draw (shortcut: the extra
+/// draw of a larger report costs a full draw; measured on #285, 2,500 x 8 cells took 2.3 times;
+/// raise when measured).
+const TIE_REPORT_CELLS_MAX: usize = 4_000;
+
+/// Whether the report is drawn once more with its Thai month-name date ranges tied (#280): it
+/// holds at most `TIE_REPORT_CELLS_MAX` table cells, and a table cell holds such a range.
+fn offers_tie(content: &DocContent) -> bool {
+    let mut cells = 0usize;
+    let mut range = false;
+    for block in &content.blocks {
+        if let ContentBlock::Table { header, rows } = block {
+            for cell in std::iter::once(header).chain(rows.iter()).flatten() {
+                cells += 1;
+                range = range
+                    || cell.iter().any(|inline| {
+                        let text = match inline {
+                            Inline::Text(text) => text,
+                            Inline::Claim(c) => &c.claim.text,
+                        };
+                        !super::content::month_date_ranges(&join_figure_units(
+                            &drop_joined_zero_widths(text),
+                        ))
+                        .is_empty()
+                    });
+            }
+        }
+    }
+    range && cells <= TIE_REPORT_CELLS_MAX
+}
+
 /// The blocks as the template reads them, and the claims' indexes (in `claim_specs` order) in
 /// the order the template draws them: a table too wide for its page is split into column
 /// groups, so its cells are drawn group by group, not row by row.
 fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
+    let tie = offers_tie(content);
     let mut blocks = Vec::with_capacity(content.blocks.len());
     let mut order = Vec::new();
     let mut next = 0usize;
@@ -776,11 +808,16 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
                     let mut figures = Vec::with_capacity(grid.len());
                     let mut shown_new = Vec::with_capacity(grid.len());
                     let mut figures_new = Vec::with_capacity(grid.len());
+                    let mut shown_tied = Vec::with_capacity(grid.len());
+                    let mut figures_tied = Vec::with_capacity(grid.len());
+                    let mut any_tied = false;
                     for (r, row) in grid.iter().enumerate() {
                         let mut cells = Vec::with_capacity(last - first);
                         let mut cell_figs = Vec::with_capacity(last - first);
                         let mut cells_new = Vec::with_capacity(last - first);
                         let mut cell_new = Vec::with_capacity(last - first);
+                        let mut cells_tied = Vec::with_capacity(last - first);
+                        let mut cell_tied = Vec::with_capacity(last - first);
                         for c in first..last {
                             match row.get(c).zip(starts[r].get(c)) {
                                 Some((cell, &at)) => {
@@ -788,6 +825,22 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
                                     cell_figs.push(cell_figures(cell, fit, Draw::Old));
                                     cells_new.push(inlines_value(cell, fit, true, Draw::New));
                                     cell_new.push(cell_figures(cell, fit, Draw::New));
+                                    // A tied cell is one whose dates are tied: null for any other.
+                                    let (text, figs) = (
+                                        inlines_value(cell, fit, true, Draw::Tied),
+                                        cell_figures(cell, fit, Draw::Tied),
+                                    );
+                                    if tie
+                                        && (cells_new.last() != Some(&text)
+                                            || cell_new.last() != Some(&figs))
+                                    {
+                                        any_tied = true;
+                                        cells_tied.push(text);
+                                        cell_tied.push(figs);
+                                    } else {
+                                        cells_tied.push(Value::Null);
+                                        cell_tied.push(Value::Null);
+                                    }
                                     order.extend(at..at + claims_in(cell));
                                 }
                                 None => {
@@ -795,9 +848,13 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
                                     cell_figs.push(json!([]));
                                     cells_new.push(json!([]));
                                     cell_new.push(json!([]));
+                                    cells_tied.push(Value::Null);
+                                    cell_tied.push(Value::Null);
                                 }
                             }
                         }
+                        shown_tied.push(Value::Array(cells_tied));
+                        figures_tied.push(Value::Array(cell_tied));
                         shown.push(Value::Array(cells));
                         figures.push(Value::Array(cell_figs));
                         shown_new.push(Value::Array(cells_new));
@@ -813,6 +870,8 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
                         "figures": figures,
                         "rows_new": shown_new,
                         "figures_new": figures_new,
+                        "rows_tied": any_tied.then_some(shown_tied),
+                        "figures_tied": any_tied.then_some(figures_tied),
                     }));
                 }
                 continue;
@@ -835,16 +894,18 @@ fn data(
     fixed: &[usize],
     need: &BTreeMap<usize, Vec<f64>>,
 ) -> Result<(Vec<u8>, Vec<usize>), DocError> {
-    data_with(content, sources, fixed, need, false)
+    data_with(content, sources, fixed, need, false, &BTreeMap::new())
 }
 
-/// `data`, with `whole` the footnote names are cut as main did (`thai_breaks_whole`).
+/// `data`, with `whole` the footnote names are cut as main did (`thai_breaks_whole`) and `tie`
+/// the widths main's draw gave the columns of each group, for the draw that ties dates (#280).
 fn data_with(
     content: &DocContent,
     sources: &[CitationRow],
     fixed: &[usize],
     need: &BTreeMap<usize, Vec<f64>>,
     whole: bool,
+    tie: &BTreeMap<usize, Vec<f64>>,
 ) -> Result<(Vec<u8>, Vec<usize>), DocError> {
     let by_id: HashMap<CitationId, &CitationRow> =
         sources.iter().map(|row| (row.id, row)).collect();
@@ -860,8 +921,20 @@ fn data_with(
     }
     let (blocks, order) = lay_out(content);
     let title = content.title.as_deref().map(|t| soften(t, HEADING_FIT));
+    #[cfg(test)]
+    let halved: BTreeMap<usize, Vec<f64>>;
+    #[cfg(test)]
+    let tie = if NARROW_TIE.with(|narrow| narrow.get()) {
+        halved = tie
+            .iter()
+            .map(|(group, widths)| (*group, widths.iter().map(|w| w / 2.0).collect()))
+            .collect();
+        &halved
+    } else {
+        tie
+    };
     let bytes = serde_json::to_vec(
-        &json!({"title": title, "blocks": blocks, "sources": listed, "fixed": fixed, "need": need}),
+        &json!({"title": title, "blocks": blocks, "sources": listed, "fixed": fixed, "need": need, "tie": tie}),
     )
     .map_err(|_| DocError::Internal)?;
     Ok((bytes, order))
@@ -1007,6 +1080,8 @@ struct Scan {
     need: BTreeMap<usize, Vec<f64>>,
     keep: BTreeMap<usize, Vec<f64>>,
     crossings: bool,
+    /// The width of each column of each group, from the first page that holds its rules (#280).
+    columns: BTreeMap<usize, Vec<f64>>,
 }
 
 impl Scan {
@@ -1367,6 +1442,19 @@ fn scan(document: &PagedDocument) -> Scan {
         seen.differs = std::mem::take(&mut walk.differs);
         let right = page.frame.width().to_pt() - f64::from(PAGE_MARGIN_PT) + 2.0;
         walk.rules.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut xs: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
+        for &(x, _, _, _, group) in &walk.rules {
+            if let Some(group) = group.filter(|g| !seen.columns.contains_key(g)) {
+                let xs = xs.entry(group).or_default();
+                if xs.last().is_none_or(|last| x - last > 0.01) {
+                    xs.push(x);
+                }
+            }
+        }
+        for (group, xs) in xs {
+            seen.columns
+                .insert(group, xs.windows(2).map(|w| w[1] - w[0]).collect());
+        }
         let widest = walk.rules.iter().map(|rule| rule.3).fold(0.0, f64::max);
         for line in lines(&mut walk.runs) {
             let Some(ink) = line.ink else { continue };
@@ -1414,10 +1502,23 @@ fn draw(
     need: &BTreeMap<usize, Vec<f64>>,
     seen: &mut Scan,
     whole: bool,
+    tie: &BTreeMap<usize, Vec<f64>>,
 ) -> Result<(Vec<u8>, super::Extracted, Vec<usize>), DocError> {
     #[cfg(test)]
     DRAWS.with(|draws| draws.set(draws.get() + 1));
-    let (data, order) = data_with(content, sources, fixed, need, whole)?;
+    #[cfg(test)]
+    if !tie.is_empty() {
+        if FAIL_TIED_DRAW.with(|hook| hook.get()) {
+            return Err(DocError::Internal);
+        }
+        if TIMEOUT_TIED_DRAW.with(|hook| hook.get()) {
+            return Err(DocError::Timeout);
+        }
+        if PANIC_TIED_DRAW.with(|hook| hook.get()) {
+            panic!("a tied draw that panics");
+        }
+    }
+    let (data, order) = data_with(content, sources, fixed, need, whole, tie)?;
     let world = ReportWorld::new(data);
     let _evict = EvictOnDrop;
     let compiled = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1471,6 +1572,24 @@ fn draw(
         return Err(DocError::TooComplex("overflow"));
     }
     Ok((bytes, extracted, order))
+}
+
+/// The parameters of the last draw whose document `scan` read (`fixed`, `need`, `whole`) and the
+/// widths of the columns it drew (`Scan::columns`): what the tied draw starts from.
+type LastDraw = (
+    Vec<usize>,
+    BTreeMap<usize, Vec<f64>>,
+    bool,
+    BTreeMap<usize, Vec<f64>>,
+);
+
+/// The text lines of a read-back PDF, as the parity grids count them.
+fn text_lines(extracted: &super::Extracted) -> usize {
+    extracted
+        .blocks
+        .iter()
+        .map(|block| block.text.split('\n').count())
+        .sum()
 }
 
 /// Each cited claim on the first page, from the previous claim's, that holds its text and
@@ -1546,6 +1665,7 @@ pub fn render_pdf_report(
     // A table gets the width of its whole figures when it has room. If that layout is refused, the
     // first draw says which tables to draw once more with the old widths (`Scan::fallback`), and
     // the rest of the report keeps its widths: at most two draws.
+    let last: std::cell::RefCell<Option<LastDraw>> = std::cell::RefCell::new(None);
     let attempt = |whole: bool| {
         let mut seen = Scan::default();
         let first = draw(
@@ -1556,22 +1676,32 @@ pub fn render_pdf_report(
             &BTreeMap::new(),
             &mut seen,
             whole,
+            &BTreeMap::new(),
         );
+        if !seen.columns.is_empty() {
+            *last.borrow_mut() = Some((vec![], BTreeMap::new(), whole, seen.columns.clone()));
+        }
         match first {
             Err(error @ DocError::TooComplex("overflow" | "pages")) => {
                 let (fixed, need) = seen.fallback(&error);
                 if fixed.is_empty() && need.is_empty() {
                     return Err(error);
                 }
-                draw(
+                let mut retry = Scan::default();
+                let drawn = draw(
                     content,
                     sources,
                     limits,
                     &fixed,
                     &need,
-                    &mut Scan::default(),
+                    &mut retry,
                     whole,
-                )
+                    &BTreeMap::new(),
+                );
+                if !retry.columns.is_empty() {
+                    *last.borrow_mut() = Some((fixed, need, whole, retry.columns));
+                }
+                drawn
             }
             drawn => drawn,
         }
@@ -1581,17 +1711,57 @@ pub fn render_pdf_report(
     // refused for a limit main's breaks can pass (a line over a table rule or the page, the page
     // cap, the output size) and a name would be cut otherwise, main's breaks are the last
     // fallback, so the change only adds successes. At most four draws: two per attempt.
-    let (bytes, extracted, order) = match attempt(false) {
+    let drawn = match attempt(false) {
         Err(DocError::TooComplex(_) | DocError::TooLarge(_))
             if sources
                 .iter()
                 .any(|row| footnote_name(row, false) != footnote_name(row, true)) =>
         {
-            attempt(true)?
+            attempt(true)
         }
-        drawn => drawn?,
+        drawn => drawn,
     };
-    let claims = place_claims(&extracted, &order, &specs, &ordinals)?;
+    let main = drawn.and_then(|(bytes, extracted, order)| {
+        let claims = place_claims(&extracted, &order, &specs, &ordinals)?;
+        Ok((bytes, extracted, claims))
+    });
+    // Dates tied (#280): one more draw with the widths main's last document had, kept only where
+    // it is no worse than main's, so that main's sequence stays the last fallback.
+    let stop = matches!(
+        main,
+        Err(DocError::Timeout | DocError::CallTimeout | DocError::Cancelled)
+    );
+    let tied = match last.into_inner() {
+        Some((fixed, need, whole, columns)) if !stop && offers_tie(content) => {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let (bytes, extracted, order) = draw(
+                    content,
+                    sources,
+                    limits,
+                    &fixed,
+                    &need,
+                    &mut Scan::default(),
+                    whole,
+                    &columns,
+                )?;
+                let claims = place_claims(&extracted, &order, &specs, &ordinals)?;
+                Ok::<_, DocError>((bytes, extracted, claims))
+            }))
+            .ok()
+            .and_then(Result::ok)
+        }
+        _ => None,
+    };
+    let (bytes, _, claims) = match (main, tied) {
+        (Ok(main), Some(tied))
+            if text_lines(&tied.1) <= text_lines(&main.1)
+                && tied.1.pages.len() <= main.1.pages.len() =>
+        {
+            tied
+        }
+        (Err(_), Some(tied)) => tied,
+        (main, _) => main?,
+    };
     let own_pdf = Some(OwnPdf::of(&bytes));
     Ok(Rendered {
         bytes,
