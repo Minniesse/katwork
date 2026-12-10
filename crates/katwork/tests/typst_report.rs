@@ -3665,3 +3665,49 @@ fn a_thai_digit_year_in_a_long_footnote_name_is_never_split() {
         );
     }
 }
+
+/// Date ranges written with Thai month names, each as its two dates.
+const THAI_MONTH_RANGES: [(&str, &str); 4] = [
+    ("1 ม.ค. 2569", "31 ธ.ค. 2569"),
+    ("5 ก.พ. 2568", "28 มี.ค. 2569"),
+    ("1 ม.ค. 69", "31 ธ.ค. 69"),
+    ("15 เม.ย. 2569", "9 พ.ค. 2569"),
+];
+
+/// A row of `width` cells of each of `THAI_MONTH_RANGES` (the dates written with `space` between
+/// the day, the month and the year) renders, and every date of it is on one line.
+fn thai_month_ranges_render_with_each_date_whole(space: &str, widths: [usize; 2]) {
+    for (from, to) in THAI_MONTH_RANGES {
+        let (from, to) = (from.replace(' ', space), to.replace(' ', space));
+        let range = format!("{from}\u{2013}{to}");
+        for width in widths {
+            let cells: Vec<Value> = (0..width).map(|_| json!([range])).collect();
+            let c = content(json!([{"type": "table", "header": [], "rows": [cells]}]));
+            let rendered = render_pdf_report(&c, &[], &DocLimits::default())
+                .unwrap_or_else(|e| panic!("{range} in {width} columns: {e:?}"));
+            let lines = lines_of(&pdf_text(&rendered.bytes));
+            for date in [&from, &to] {
+                let whole: usize = lines
+                    .iter()
+                    .flat_map(|l| l.split('\n'))
+                    .map(|l| key(l).matches(&key(date)).count())
+                    .sum();
+                assert_eq!(whole, width, "{width}: {date}: {lines:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_row_of_thai_month_date_ranges_renders_in_narrow_cells_with_each_date_whole() {
+    // Main draws these with the dates cut at their spaces (`1 ม.ค.` over `2569–31` over `ธ.ค. 2569`):
+    // the spaces and the Thai letters end the run the date-range break reads.
+    thai_month_ranges_render_with_each_date_whole(" ", [6, 8]);
+}
+
+#[test]
+fn a_row_of_thai_month_date_ranges_written_without_spaces_renders_in_narrow_cells() {
+    // Main refuses these in 6 and 8 columns: the letters of the month are not in the width its
+    // figures reserve, so the cell crosses its rule.
+    thai_month_ranges_render_with_each_date_whole("", [6, 8]);
+}
