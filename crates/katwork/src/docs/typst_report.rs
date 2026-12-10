@@ -2630,7 +2630,8 @@ mod tests {
             .run(
                 crate::ids::WorkspaceId::new(),
                 &tokio_util::sync::CancellationToken::new(),
-                None,
+                // A slot that is never released fails the assertion below instead of hanging.
+                Some(tokio::time::Instant::now() + std::time::Duration::from_secs(30)),
                 |_| Ok(7_u8),
             )
             .await;

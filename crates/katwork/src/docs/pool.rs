@@ -541,59 +541,110 @@ mod tests {
         );
     }
 
-    /// `run` hand-polled on a paused clock until the job (which offers a `CancelOnDrop` and
-    /// waits) is running; then the clock moves `advance` past the stops and `run` is polled once.
-    async fn run_with_a_cancel_in_the_offer(
-        deadline: Option<Duration>,
-        polls_before_advance: usize,
-        advance: Duration,
-    ) -> Result<u8, DocError> {
-        let pool = DocPool::new(1, DocLimits::default()).unwrap();
+    /// A pool with no worker threads and the queue its jobs wait in: the test decides when (and
+    /// whether) a queued job runs.
+    fn pool_without_workers() -> (DocPool, mpsc::Receiver<Job>) {
+        let (jobs, queue) = mpsc::sync_channel::<Job>(1);
+        let shared = Arc::new(Shared {
+            limits: DocLimits::default(),
+            threads: Arc::new(Semaphore::new(1)),
+            workspaces: Mutex::new(HashMap::new()),
+            per_workspace: 1,
+            epoch: Instant::now(),
+            started: Box::new([AtomicU64::new(0)]),
+        });
+        (DocPool { shared, jobs }, queue)
+    }
+
+    /// A waker that cancels the token when its last reference is dropped.
+    struct CancelOnDropWaker(CancellationToken);
+
+    #[expect(clippy::manual_noop_waker, reason = "its Drop is what the test needs")]
+    impl std::task::Wake for CancelOnDropWaker {
+        fn wake(self: Arc<Self>) {}
+    }
+
+    impl Drop for CancelOnDropWaker {
+        fn drop(&mut self) {
+            self.0.cancel();
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancel_that_lands_while_the_startup_takes_the_offer_returns_cancelled() {
+        // The queue is the test's, so the worker's start is sent only after the first poll has
+        // returned and the caller's deadline has passed: `run` is on its startup path at the
+        // second poll, where both are ready. Taking the offer cancels the caller.
+        let (pool, queue) = pool_without_workers();
         let cancel = CancellationToken::new();
-        let at = deadline.map(|d| tokio::time::Instant::now() + d);
+        let at = tokio::time::Instant::now() + Duration::from_secs(10);
         let offered_cancel = cancel.clone();
-        let (in_tx, in_rx) = mpsc::channel::<()>();
-        let (release, hold) = mpsc::channel::<()>();
-        let call = pool.run(WorkspaceId::new(), &cancel, at, move |_| {
+        let call = pool.run(WorkspaceId::new(), &cancel, Some(at), move |_| {
             deadline::offer(CancelOnDrop(offered_cancel));
-            let _ = in_tx.send(());
+            Ok(1_u8)
+        });
+        let mut call = std::pin::pin!(call);
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(call.as_mut().poll(&mut cx).is_pending());
+        tokio::time::advance(Duration::from_secs(11)).await;
+        let job = queue.try_recv().expect("the job was queued");
+        job(0);
+        assert_eq!(
+            call.as_mut().poll(&mut cx),
+            Poll::Ready(Err(DocError::Cancelled))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cancel_that_lands_while_a_closed_start_is_settled_returns_cancelled() {
+        // The worker drops the start sender without sending (it saw a cancel). The old waker, the
+        // last holder of which is dropped as `run` completes the start, cancels the caller.
+        let (pool, queue) = pool_without_workers();
+        let cancel = CancellationToken::new();
+        let call = pool.run(WorkspaceId::new(), &cancel, None, |_| Ok(1_u8));
+        let mut call = std::pin::pin!(call);
+        let waker = Waker::from(Arc::new(CancelOnDropWaker(cancel.clone())));
+        assert!(
+            call.as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+        drop(waker);
+        drop(queue.try_recv().expect("the job was queued"));
+        assert_eq!(
+            call.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Ready(Err(DocError::Cancelled))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancel_that_lands_while_the_running_stop_takes_the_offer_returns_cancelled() {
+        // The call timeout stops a running job; taking the offer cancels. The clock moves past
+        // the worker's actual call deadline, taken from the start it recorded.
+        let pool = DocPool::new(1, DocLimits::default()).unwrap();
+        let call_timeout = pool.limits().call_timeout;
+        let cancel = CancellationToken::new();
+        let offered_cancel = cancel.clone();
+        let (in_tx, in_rx) = mpsc::channel::<Instant>();
+        let (release, hold) = mpsc::channel::<()>();
+        let call = pool.run(WorkspaceId::new(), &cancel, None, move |_| {
+            deadline::offer(CancelOnDrop(offered_cancel));
+            let _ = in_tx.send(Instant::now());
             let _ = hold.recv_timeout(WAIT);
             Ok(1_u8)
         });
         let mut call = std::pin::pin!(call);
         let mut cx = Context::from_waker(Waker::noop());
         assert!(call.as_mut().poll(&mut cx).is_pending());
-        in_rx
+        let started = in_rx
             .recv_timeout(WAIT)
             .expect("the worker picked the job up");
-        for _ in 1..polls_before_advance {
-            assert!(call.as_mut().poll(&mut cx).is_pending());
-        }
-        tokio::time::advance(advance).await;
+        assert!(call.as_mut().poll(&mut cx).is_pending());
+        let now = tokio::time::Instant::now().into_std();
+        let past = (started + call_timeout).saturating_duration_since(now) + Duration::from_secs(3);
+        tokio::time::advance(past).await;
         let stopped = call.as_mut().poll(&mut cx);
         drop(release);
-        match stopped {
-            Poll::Ready(result) => result,
-            Poll::Pending => panic!("run did not stop"),
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_cancel_that_lands_while_the_startup_takes_the_offer_returns_cancelled() {
-        // The caller's deadline stops `run` before it saw the start; taking the offer cancels.
-        let stopped = run_with_a_cancel_in_the_offer(
-            Some(Duration::from_secs(10)),
-            1,
-            Duration::from_secs(11),
-        )
-        .await;
-        assert_eq!(stopped, Err(DocError::Cancelled));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_cancel_that_lands_while_the_running_stop_takes_the_offer_returns_cancelled() {
-        // The call timeout stops a running job; taking the offer cancels.
-        let stopped = run_with_a_cancel_in_the_offer(None, 2, Duration::from_secs(31)).await;
-        assert_eq!(stopped, Err(DocError::Cancelled));
+        assert_eq!(stopped, Poll::Ready(Err(DocError::Cancelled)));
     }
 }
