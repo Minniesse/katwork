@@ -394,7 +394,9 @@ thread_local! {
 thread_local! {
     // Hooks that act only on the tied draw (the draw given widths to tie to): each makes it fail
     // inside as a compile error would, time out, or panic; `NARROW_TIE` sends every measured
-    // width halved, so that the tied layout is worse than main's.
+    // width over 150 pt halved (halving a figure column too makes Typst's own overflow check
+    // refuse the tied draw before the line guard is reached), so that the tied layout is worse
+    // than main's.
     static FAIL_TIED_DRAW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static TIMEOUT_TIED_DRAW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static PANIC_TIED_DRAW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -927,7 +929,15 @@ fn data_with(
     let tie = if NARROW_TIE.with(|narrow| narrow.get()) {
         halved = tie
             .iter()
-            .map(|(group, widths)| (*group, widths.iter().map(|w| w / 2.0).collect()))
+            .map(|(group, widths)| {
+                (
+                    *group,
+                    widths
+                        .iter()
+                        .map(|w| if *w > 150.0 { w / 2.0 } else { *w })
+                        .collect(),
+                )
+            })
             .collect();
         &halved
     } else {
