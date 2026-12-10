@@ -16,13 +16,43 @@ for dir in . fuzz; do
   (cd "$dir" && cargo update -w)
 done
 
-# Line: fuzz/Cargo.lock drifted: <name> ['<fuzz>'], product ['<root>']  (one product version only)
-drift=$(python3 -IB scripts/check-fuzz-lock.py || true)
-while IFS= read -r line; do
-  [[ $line =~ drifted:\ ([^[:space:]]+)\ \[.*\],\ product\ \[\'([^\',]+)\'\]$ ]] || continue
-  echo "== aligning ${BASH_REMATCH[1]} in fuzz to ${BASH_REMATCH[2]}"
-  (cd fuzz && cargo update -p "${BASH_REMATCH[1]}" --precise "${BASH_REMATCH[2]}") || true
-done <<<"$drift"
+# For each fuzz version the product does not hold, pick the product version with the same
+# semver-compatible series (1.x and above: same major; 0.x: same minor; 0.0.x: same patch) and
+# move that fuzz version to it. Prints "<crate> <fuzz version> <product version>" per fix.
+fixes=$(python3 -I - <<'PY'
+import tomllib
+
+
+def versions(path):
+    found = {}
+    with open(path, "rb") as file:
+        for package in tomllib.load(file).get("package", []):
+            found.setdefault(package["name"], set()).add(package["version"])
+    return found
+
+
+def parse(version):
+    return tuple(int(part) for part in version.split("-")[0].split("+")[0].split("."))
+
+
+def series(version):
+    major, minor, patch = parse(version)[:3]
+    return (major,) if major else (0, minor) if minor else (0, 0, patch)
+
+
+product, fuzz = versions("Cargo.lock"), versions("fuzz/Cargo.lock")
+for name in sorted(fuzz.keys() & product.keys()):
+    for old in sorted(fuzz[name] - product[name]):
+        fits = [v for v in product[name] if series(v) == series(old)]
+        if fits:
+            print(name, old, max(fits, key=parse))
+PY
+)
+while read -r name old new; do
+  [ -n "$name" ] || continue
+  echo "== aligning $name $old in fuzz to $new"
+  (cd fuzz && cargo update -p "$name@$old" --precise "$new") || true
+done <<<"$fixes"
 
 status=0
 for dir in . fuzz; do
