@@ -476,4 +476,42 @@ mod tests {
         drop(release);
         assert_eq!(stopped, Poll::Ready(Err(DocError::CallTimeout)));
     }
+
+    #[test]
+    fn both_stop_rules_give_the_call_timeout_at_an_exact_tie() {
+        let started = Instant::now();
+        let call = Duration::from_secs(5);
+        let tie = Some(started + call);
+        assert_eq!(stop_kind(started, call, tie).1, DocError::CallTimeout);
+        assert_eq!(
+            startup_kind(Some(started), call, tie),
+            DocError::CallTimeout,
+            "the startup path breaks the tie as the running path does"
+        );
+        // One tick either side.
+        let early = Some(started + call - Duration::from_nanos(1));
+        assert_eq!(stop_kind(started, call, early).1, DocError::Timeout);
+        assert_eq!(startup_kind(Some(started), call, early), DocError::Timeout);
+        let late = Some(started + call + Duration::from_nanos(1));
+        assert_eq!(stop_kind(started, call, late).1, DocError::CallTimeout);
+        assert_eq!(
+            startup_kind(Some(started), call, late),
+            DocError::CallTimeout
+        );
+        // No start seen: the caller's deadline.
+        assert_eq!(startup_kind(None, call, tie), DocError::Timeout);
+    }
+
+    #[test]
+    fn a_cancel_replaces_any_result_at_the_final_check() {
+        // The token cancelled after the select chose: a render, an error or an offer.
+        let token = CancellationToken::new();
+        assert_eq!(unless_cancelled(&token, Ok(1_u8)), Ok(1));
+        token.cancel();
+        assert_eq!(unless_cancelled(&token, Ok(1_u8)), Err(DocError::Cancelled));
+        assert_eq!(
+            unless_cancelled::<u8>(&token, Err(DocError::CallTimeout)),
+            Err(DocError::Cancelled)
+        );
+    }
 }
