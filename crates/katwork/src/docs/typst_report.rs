@@ -1748,10 +1748,11 @@ pub fn render_pdf_report(
                 Ok::<_, DocError>((bytes, extracted, claims))
             }))
             .ok()
-            .and_then(Result::ok)
         }
         _ => None,
     };
+    // A tied draw that failed or panicked is no reason to refuse what main drew.
+    let tied = tied.and_then(Result::ok);
     let (bytes, _, claims) = match (main, tied) {
         (Ok(main), Some(tied))
             if text_lines(&tied.1) <= text_lines(&main.1)
