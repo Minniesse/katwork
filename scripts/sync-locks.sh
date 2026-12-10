@@ -16,18 +16,21 @@ for dir in . fuzz; do
   (cd "$dir" && cargo update -w)
 done
 
-# For each fuzz version the product does not hold, pick the product version with the same
-# semver-compatible series (1.x and above: same major; 0.x: same minor; 0.0.x: same patch) and
-# move that fuzz version to it. Prints "<crate> <fuzz version> <product version>" per fix.
-fixes=$(python3 -I - <<'PY'
+# Plan the alignment: for each fuzz version the product does not hold, pick the product version
+# of the same semver series (1.x and above: same major; 0.x: same minor; 0.0.x: same patch) and
+# move that fuzz version to it. Only crates.io-style registry packages whose fuzz and product
+# entries have the same `source` are moved: `--precise` on a git source means a tag or revision,
+# and a path has no versions. Prints "fix <crate> <fuzz version> <product version>" or "skip <crate> <fuzz version>".
+plan() {
+  python3 -I - <<'PY'
 import tomllib
 
 
-def versions(path):
+def packages(path):
     found = {}
     with open(path, "rb") as file:
         for package in tomllib.load(file).get("package", []):
-            found.setdefault(package["name"], set()).add(package["version"])
+            found.setdefault(package["name"], {})[package["version"]] = package.get("source", "")
     return found
 
 
@@ -40,19 +43,33 @@ def series(version):
     return (major,) if major else (0, minor) if minor else (0, 0, patch)
 
 
-product, fuzz = versions("Cargo.lock"), versions("fuzz/Cargo.lock")
+product, fuzz = packages("Cargo.lock"), packages("fuzz/Cargo.lock")
 for name in sorted(fuzz.keys() & product.keys()):
-    for old in sorted(fuzz[name] - product[name]):
-        fits = [v for v in product[name] if series(v) == series(old)]
-        if fits:
-            print(name, old, max(fits, key=parse))
+    for old in sorted(set(fuzz[name]) - set(product[name])):
+        fits = [v for v in product[name] if series(v) == series(old) and product[name][v] == fuzz[name][old]]
+        if fits and fuzz[name][old].startswith("registry+"):
+            print("fix", name, old, max(fits, key=parse))
+        else:
+            print("skip", name, old)
 PY
-)
-while read -r name old new; do
-  [ -n "$name" ] || continue
-  echo "== aligning $name $old in fuzz to $new"
-  (cd fuzz && cargo update -p "$name@$old" --precise "$new") || true
-done <<<"$fixes"
+}
+
+# A repair can pull in a transitive version the product lacks, so plan again after each pass:
+# stop when nothing is left to fix or a pass changed nothing (at most 5 passes).
+for pass in 1 2 3 4 5; do
+  before=$(cat fuzz/Cargo.lock)
+  fixed=0
+  while read -r action name old new; do
+    [ "$action" = fix ] || continue
+    fixed=1
+    echo "== aligning $name $old in fuzz to $new (pass $pass)"
+    (cd fuzz && cargo update -p "$name@$old" --precise "$new") || true
+  done < <(plan)
+  [ "$fixed" = 1 ] && [ "$before" != "$(cat fuzz/Cargo.lock)" ] || break
+done
+while read -r action name old _; do
+  [ "$action" = skip ] && echo "sync-locks: skipped $name $old in fuzz (not a registry package with the product's source); align it by hand"
+done < <(plan)
 
 status=0
 for dir in . fuzz; do
