@@ -213,7 +213,7 @@ jobs:
           set -euo pipefail
           export LC_ALL=C
           while read -r package args; do
-            key="$package${args//[^A-Za-z0-9]/_}"
+            key="$package $args"
             # The listing command itself must succeed (a build or listing failure fails the step);
             # a package whose successful listing holds no test (a lib crate without tests, selected
             # by a lock change) has nothing to run under load and nothing to skip.
@@ -234,7 +234,7 @@ jobs:
             cargo test --locked -p "$package" $args -- --list --exact "${skip[@]}" 2>/dev/null | grep ': test$' | sort > "$RUNNER_TEMP/listed" || true
             [[ -s "$RUNNER_TEMP/listed" ]] || { echo "$package $args: nothing left to run" >&2; exit 1; }
             comm -23 "$RUNNER_TEMP/all" "$RUNNER_TEMP/listed" > "$RUNNER_TEMP/removed"
-            sed 's/$/: test/' "$RUNNER_TEMP/skip-$key" | sort -u > "$RUNNER_TEMP/expected"
+            sed 's/$/: test/' "$RUNNER_TEMP/skip-$key" | sort > "$RUNNER_TEMP/expected"
             [[ -s "$RUNNER_TEMP/skip-$key" ]] || : > "$RUNNER_TEMP/expected"
             if ! cmp -s "$RUNNER_TEMP/removed" "$RUNNER_TEMP/expected"; then
               echo "$package $args: the removed tests differ from the skip list:" >&2
@@ -259,7 +259,7 @@ jobs:
           trap 'kill "${burners[@]}"' EXIT
           status=0
           while read -r package args; do
-            key="$package${args//[^A-Za-z0-9]/_}"
+            key="$package $args"
             skip=()
             while read -r path; do skip+=(--skip "$path"); done < "$RUNNER_TEMP/skip-$key"
             taskset -c 0,1 cargo test --locked --no-fail-fast -p "$package" $args -- --exact "${skip[@]}" || status=1
