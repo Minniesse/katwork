@@ -1601,7 +1601,10 @@ pub fn render_pdf_report(
         }
         tried.clone_from(&keep);
         #[cfg(test)]
-        KEPT.with(|kept| kept.borrow_mut().push(keep.clone()));
+        {
+            KEPT.with(|kept| kept.borrow_mut().push(keep.clone()));
+            AT_RETRY.with(|hook| hook.borrow().iter().for_each(|hook| hook()));
+        }
         match render_once(
             content,
             sources,
@@ -1616,13 +1619,7 @@ pub fn render_pdf_report(
                 }
                 keep.extend(more);
             }
-            Err(stop @ (DocError::Timeout | DocError::CallTimeout | DocError::Cancelled)) => {
-                return Err(stop);
-            }
-            Ok(done) => return Ok(done),
-            // A named limit only the kept rows hit (`overflow`, `pages`, `too large`) is not the
-            // error of the report as main lays it out: the first one is the answer.
-            Err(_) => return first,
+            second => return settle(first, second),
         }
     }
     // The last resort, reached when the retries ran out with the failure still implicating rows:
@@ -1633,16 +1630,34 @@ pub fn render_pdf_report(
         return first;
     };
     #[cfg(test)]
-    KEPT.with(|kept| kept.borrow_mut().push(last.clone()));
-    match render_once(
-        content,
-        sources,
-        limits,
-        (&specs, &ordinals, &places),
-        &last,
-    ) {
-        Err(stop @ (DocError::Timeout | DocError::CallTimeout | DocError::Cancelled)) => Err(stop),
+    {
+        KEPT.with(|kept| kept.borrow_mut().push(last.clone()));
+        AT_RETRY.with(|hook| hook.borrow().iter().for_each(|hook| hook()));
+    }
+    settle(
+        first,
+        render_once(
+            content,
+            sources,
+            limits,
+            (&specs, &ordinals, &places),
+            &last,
+        ),
+    )
+}
+
+/// The result of `render_pdf_report` once a retry (or the last resort) has ended without growing
+/// the kept rows: a render stands, and so does a cancellation (the caller asked to stop). Any
+/// other error of the retry, a named limit or the deadline included, is the retry's own doing, so
+/// the first render's error is the answer. The pool's deadline and cancel token still act at
+/// their next check.
+fn settle(
+    first: Result<Rendered, DocError>,
+    second: Result<Rendered, DocError>,
+) -> Result<Rendered, DocError> {
+    match second {
         Ok(done) => Ok(done),
+        Err(DocError::Cancelled) => Err(DocError::Cancelled),
         Err(_) => first,
     }
 }
