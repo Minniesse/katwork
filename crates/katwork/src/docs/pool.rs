@@ -200,11 +200,11 @@ impl DocPool {
             // A job that saw its deadline pass (it checks the earlier of the two) stopped for the
             // same reason the timer below would have fired.
             result = result_rx => match result.unwrap_or(Err(DocError::Internal)) {
-                Err(DocError::Timeout) => finished_or(&early, stop),
+                Err(DocError::Timeout) => finished_or(&early, &token, stop),
                 other => other,
             },
             () = token.cancelled() => Err(DocError::Cancelled),
-            () = tokio::time::sleep_until(tokio::time::Instant::from_std(stop_at)) => finished_or(&early, stop),
+            () = tokio::time::sleep_until(tokio::time::Instant::from_std(stop_at)) => finished_or(&early, &token, stop),
         }
     }
 
@@ -238,7 +238,11 @@ impl DocPool {
 
 /// What a deadline stop returns: the result the job offered (`deadline::offer`), if it had one
 /// (a cancel never comes here), else the stop.
-fn finished_or<T: Send + 'static>(early: &deadline::Early, stop: DocError) -> Result<T, DocError> {
+fn finished_or<T: Send + 'static>(
+    early: &deadline::Early,
+    _token: &CancellationToken,
+    stop: DocError,
+) -> Result<T, DocError> {
     deadline::take_early::<T>(early).unwrap_or(Err(stop))
 }
 
