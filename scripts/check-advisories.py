@@ -55,10 +55,9 @@ def advisory_ids(diagnostics):
 
 def self_test():
     today = date(2026, 12, 10)
-    entry = {"id": "RUSTSEC-2026-0367", "reason": "Reader unused, see #167", "expiry": "2027-03-10"}
+    entry = {"id": "RUSTSEC-2026-0367", "reason": "Reader code unused, see #167", "expiry": "2027-03-10"}
     check_ignores([entry], today)
-    check_ignores([dict(entry, reason="Unreachable (#167)")], today)
-    check_ignores([dict(entry, reason="Reader unreachable. See GitHub issue #167.")], today)
+    check_ignores([dict(entry, reason="Reader feature disabled. See GitHub issue #167.")], today)
     for invalid in (
         entry["id"], {"id": entry["id"], "reason": entry["reason"]},
         dict(entry, expiry="P90D"), dict(entry, expiry="2027-03-11"),
@@ -67,12 +66,18 @@ def self_test():
         dict(entry, reason="See GitHub issue #167"), dict(entry, reason="Related issue #167"),
         dict(entry, reason="cf. #167"), dict(entry, reason="See the ticket owner/repo#167."),
         dict(entry, reason="See [#167](https://github.com/owner/repo/issues/167)."),
+        dict(entry, reason="See GitHub issue #167 for more details."),
+        dict(entry, reason="Details are in GitHub issue #167."),
+        dict(entry, reason="More details are tracked on owner/repo#167."),
+        dict(entry, reason="Unused parser. See #167."),
     ):
         try:
             check_ignores([invalid], today)
         except ValueError:
             continue
         raise AssertionError(f"accepted invalid ignore: {invalid!r}")
+
+    check_ignores([dict(entry, reason="Parser feature disabled (https://github.com/owner/repo/issues/167)")], today)
 
     finding = {"type": "diagnostic", "fields": {"severity": "error", "advisory": {"id": entry["id"]}}}
     ignored = {"type": "diagnostic", "fields": {"severity": "note", "advisory": {"id": "RUSTSEC-2024-0436"}}}
