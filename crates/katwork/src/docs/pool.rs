@@ -280,9 +280,9 @@ fn startup_kind(
     call_timeout: Duration,
     caller_deadline: Option<Instant>,
 ) -> DocError {
-    match (started, caller_deadline) {
-        (Some(started), Some(at)) if started + call_timeout < at => DocError::CallTimeout,
-        _ => DocError::Timeout,
+    match started {
+        Some(started) => stop_kind(started, call_timeout, caller_deadline).1,
+        None => DocError::Timeout,
     }
 }
 
