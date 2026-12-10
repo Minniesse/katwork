@@ -53,6 +53,8 @@ def self_test():
         dict(entry, expiry="P90D"), dict(entry, expiry="2027-03-11"),
         dict(entry, reason="No tracking issue"), dict(entry, reason="#167"),
         dict(entry, reason="See #167"), dict(entry, reason="Tracked in issues #167 and #174."),
+        dict(entry, reason="See the ticket owner/repo#167."),
+        dict(entry, reason="See [#167](https://github.com/owner/repo/issues/167)."),
     ):
         try:
             check_ignores([invalid], today)
