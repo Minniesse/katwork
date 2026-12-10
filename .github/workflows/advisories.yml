@@ -69,10 +69,9 @@ jobs:
             # Simultaneous reports can both create an issue if both lookups finish before either write.
             existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=all&per_page=100" |
               jq -r --arg title "$title" --arg marker "$marker" '
-                .[] | select(.pull_request == null)
+                .[] | select(.pull_request == null and .user.login == "github-actions[bot]")
                 | select(.title == $title or
-                    (.user.login == "github-actions[bot]" and
-                     ((.body // "" | split("\n")[0] // "" | rtrimstr("\r")) == $marker)))
+                    ((.body // "" | split("\n")[0] // "" | rtrimstr("\r")) == $marker))
                 | .number')
             if [[ -n "$existing" ]]; then
               echo "Already tracked: $id"
