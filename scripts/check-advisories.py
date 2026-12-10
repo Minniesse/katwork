@@ -52,12 +52,14 @@ def self_test():
     entry = {"id": "RUSTSEC-2026-0367", "reason": "Reader unused, see #167", "expiry": "2027-03-10"}
     check_ignores([entry], today)
     check_ignores([dict(entry, reason="Unreachable (#167)")], today)
+    check_ignores([dict(entry, reason="Reader unreachable. See GitHub issue #167.")], today)
     for invalid in (
         entry["id"], {"id": entry["id"], "reason": entry["reason"]},
         dict(entry, expiry="P90D"), dict(entry, expiry="2027-03-11"),
         dict(entry, reason="No tracking issue"), dict(entry, reason="#167"),
         dict(entry, reason="See #167"), dict(entry, reason="Tracked in issues #167 and #174."),
-        dict(entry, reason="See the ticket owner/repo#167."),
+        dict(entry, reason="See GitHub issue #167"), dict(entry, reason="Related issue #167"),
+        dict(entry, reason="cf. #167"), dict(entry, reason="See the ticket owner/repo#167."),
         dict(entry, reason="See [#167](https://github.com/owner/repo/issues/167)."),
     ):
         try:

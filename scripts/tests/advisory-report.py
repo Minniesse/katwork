@@ -15,10 +15,13 @@ gh() {
     case "$1" in
         api)
             [[ "$*" == *'state=all'* ]] || return 1
-            if [[ "$*" == *' --jq '* ]]; then
-                jq -r "${@: -1}" remote-issues.json
+            local filter=.
+            if [[ "$*" == *' --jq '* ]]; then filter=${@: -1}; fi
+            # Each line in the fixture is one API response page.
+            if [[ " $* " == *' --paginate '* ]]; then
+                jq -r "$filter" remote-issues.json
             else
-                cat remote-issues.json
+                head -n 1 remote-issues.json | jq -r "$filter"
             fi
             ;;
         issue)
@@ -49,23 +52,30 @@ class AdvisoryReport(unittest.TestCase):
 
     def test_report_checks_each_id_before_opening_a_marked_issue(self):
         renamed, legacy, new, concurrent = [f"RUSTSEC-2026-{i:04}" for i in range(1, 5)]
-        issues = [
-            {"number": 1, "state": "closed", "title": "Renamed after triage",
-             "body": f"Original report\n\n<!-- rustsec-id: {renamed} -->"},
+        bot = {"login": "github-actions[bot]"}
+        marker = f"<!-- rustsec-id: {new} -->"
+        first_page = [
             {"number": 2, "state": "closed", "title": f"Advisory: {legacy}", "body": None},
-            {"number": 3, "title": f"Advisory: {new}", "body": f"<!-- rustsec-id: {new} -->", "pull_request": {}},
+            {"number": 3, "title": f"Advisory: {new}", "body": marker, "user": bot, "pull_request": {}},
+            {"number": 5, "title": "Community discussion", "body": marker, "user": {"login": "contributor"}},
+            {"number": 6, "title": "Quoted report", "body": f"Excerpt:\n{marker}", "user": bot},
+            {"number": 7, "title": "Inline quote", "body": f"{marker} quoted here", "user": bot},
         ]
-        other_run = [{"number": 4, "title": "Concurrent report", "body": f"<!-- rustsec-id: {concurrent} -->"}]
+        second_page = [{"number": 1, "state": "closed", "title": "Renamed after triage",
+                        "body": f"<!-- rustsec-id: {renamed} -->\r\n\r\nOriginal report", "user": bot}]
+        other_run = [{"number": 4, "title": "Concurrent report",
+                      "body": f"<!-- rustsec-id: {concurrent} -->", "user": bot}]
         report = yaml.safe_load(WORKFLOW.read_text())["jobs"]["report"]["steps"][-1]["run"]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / "remote-issues.json").write_text(json.dumps(issues) + "\n")
+            (root / "remote-issues.json").write_text(json.dumps(first_page) + "\n" + json.dumps(second_page) + "\n")
+            (root / "created.jsonl").touch()
             (root / "concurrent.json").write_text(json.dumps(other_run) + "\n")
             env = dict(os.environ, GITHUB_REPOSITORY="example/repo", ADVISORIES=" ".join((renamed, legacy, new, concurrent)))
             subprocess.run(["bash", "-euo", "pipefail", "-c", FAKE_GH + report], cwd=root, env=env, check=True)
             created = [json.loads(line) for line in (root / "created.jsonl").read_text().splitlines()]
         self.assertEqual([issue["title"] for issue in created], [f"Advisory: {new}"])
-        self.assertIn(f"<!-- rustsec-id: {new} -->", created[0]["body"].splitlines())
+        self.assertEqual(created[0]["body"].splitlines()[0], marker)
 
 
 if __name__ == "__main__":
