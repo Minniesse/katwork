@@ -390,6 +390,17 @@ thread_local! {
     static UNIT_SCAN_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+#[cfg(test)]
+thread_local! {
+    // Hooks that act only on the tied draw (the draw given widths to tie to): each makes it fail
+    // inside as a compile error would, time out, or panic; `NARROW_TIE` sends every measured
+    // width halved, so that the tied layout is worse than main's.
+    static FAIL_TIED_DRAW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TIMEOUT_TIED_DRAW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static PANIC_TIED_DRAW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static NARROW_TIE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 // Compiles `draw` has made on this thread: a test counts the layouts a report cost.
 #[cfg(test)]
 thread_local! {
@@ -2207,6 +2218,11 @@ mod tests {
     /// The x of the vertical rules of each row of tables on the first page of `document`, top
     /// to bottom (rules that start at the same y are one row).
     fn rule_rows(document: &PagedDocument) -> Vec<Vec<f64>> {
+        rule_rows_on(document, 0)
+    }
+
+    /// `rule_rows` of page `page` (from 0).
+    fn rule_rows_on(document: &PagedDocument, page: usize) -> Vec<Vec<f64>> {
         fn walk(frame: &Frame, ts: Transform, out: &mut Vec<(f64, f64)>) {
             for (pos, item) in frame.items() {
                 match item {
@@ -2230,7 +2246,7 @@ mod tests {
         }
         let mut found = Vec::new();
         walk(
-            &document.pages()[0].frame,
+            &document.pages()[page].frame,
             Transform::identity(),
             &mut found,
         );
@@ -2534,5 +2550,282 @@ mod tests {
         let refused = render_pdf_report(&c, &[], &DocLimits::default());
         assert_eq!(refused.map(|_| ()), Err(DocError::TooComplex("overflow")));
         assert_eq!(DRAWS.with(|draws| draws.get()), 2);
+    }
+
+    /// The Codex repro: a date range beside an `auto` column that fills the line.
+    fn repro() -> DocContent {
+        let approval = "Regional planning committee review pending";
+        table_with_header(json!([
+            [
+                ["1 ม.ค. 2569\u{2013}31 ธ.ค. 2569"],
+                [approval],
+                [
+                    "The local planning committee reviewed comments from residents and approved a revised construction schedule for the community center"
+                ]
+            ],
+            [["1234567890123456"], [approval], ["Approved"]],
+            [["Current"], [approval], ["Pending"]],
+        ]))
+    }
+
+    fn table_with_header(rows: serde_json::Value) -> DocContent {
+        serde_json::from_value(json!({"blocks": [{"type": "table",
+            "header": [["Period"], ["Approval"], ["Status and notes"]], "rows": rows}]}))
+        .unwrap()
+    }
+
+    /// What `repro` reads back as on main cde1220 (read from a run on main before the tie
+    /// existed): the blocks of the PDF, which hold the text lines of the page.
+    const MAIN_REPRO: [&str; 2] = [
+        "Period Approval Status and notes\n1 ม.ค. 2569–31 ธ.ค.\n2569\nRegional planning committee\nreview pending\nThe local planning committee\nreviewed comments from residents\nand approved a revised construction\nschedule for the community center\n1234567890123456 Regional planning committee\nreview pending\nApproved",
+        "Current Regional planning committee\nreview pending\nPending",
+    ];
+
+    /// The text blocks of `rendered`, as the PDF reader gives them.
+    fn blocks_of(rendered: &Rendered) -> Vec<String> {
+        crate::docs::extract(MediaKind::Pdf, &rendered.bytes, &DocLimits::default())
+            .unwrap()
+            .blocks
+            .into_iter()
+            .map(|b| b.text)
+            .collect()
+    }
+
+    fn text_lines(blocks: &[String]) -> usize {
+        blocks.iter().map(|b| b.split('\n').count()).sum()
+    }
+
+    /// Sets a hook and clears it when the test ends, also when it fails.
+    struct Hook(&'static std::thread::LocalKey<std::cell::Cell<bool>>);
+    impl Hook {
+        fn set(key: &'static std::thread::LocalKey<std::cell::Cell<bool>>) -> Hook {
+            key.with(|k| k.set(true));
+            Hook(key)
+        }
+    }
+    impl Drop for Hook {
+        fn drop(&mut self) {
+            self.0.with(|k| k.set(false));
+        }
+    }
+
+    fn widths_between(xs: &[f64]) -> Vec<f64> {
+        xs.windows(2).map(|w| w[1] - w[0]).collect()
+    }
+
+    fn assert_widths(got: &[f64], want: &[f64], what: &str) {
+        assert_eq!(got.len(), want.len(), "{what}: {got:?} {want:?}");
+        for (g, w) in got.iter().zip(want) {
+            assert!((g - w).abs() < 0.02, "{what}: {got:?} {want:?}");
+        }
+    }
+
+    #[test]
+    fn scan_reads_the_column_widths_typst_drew() {
+        // The Codex repro: its `auto` column is 176.37 pt wide on main.
+        let c = repro();
+        let want = widths_between(&rule_xs(&c, &[], &BTreeMap::new()));
+        let columns = first_scan(&c).columns;
+        assert_widths(&columns[&0], &want, "repro");
+        assert!((columns[&0][1] - 176.37).abs() < 0.05, "{:?}", columns[&0]);
+        // 60 rows over several pages, then a table of four columns that starts on a later page:
+        // its rules are on that page only.
+        let row = json!([
+            ["1 ม.ค. 2569\u{2013}31 ธ.ค. 2569"],
+            ["12,345.67 บาท"],
+            [
+                "รายงานผลการดำเนินงานประจำเดือนสำหรับหน่วยงานในพื้นที่และสรุปค่าใช้จ่ายของโครงการทั้งหมดในปีงบประมาณนี้"
+            ],
+        ]);
+        let c: DocContent = serde_json::from_value(json!({"blocks": [
+            {"type": "table", "header": [], "rows": vec![row; 60]},
+            {"type": "table", "header": [], "rows": [[["a"], ["b"], ["c"], ["d"]]]},
+        ]}))
+        .unwrap();
+        let world = ReportWorld::new(report_data(&c, &[]).unwrap());
+        let document = typst::compile::<PagedDocument>(&world).output.unwrap();
+        let pages = document.pages().len();
+        assert!(pages > 1, "{pages} pages");
+        let columns = scan(&document).columns;
+        assert_eq!(columns.len(), 2, "{columns:?}");
+        let first = &rule_rows_on(&document, 0)[0];
+        assert_widths(&columns[&0], &widths_between(first), "60 rows");
+        assert!(rule_rows_on(&document, 0).iter().all(|xs| xs.len() != 5));
+        let last = rule_rows_on(&document, pages - 1);
+        let second = last
+            .iter()
+            .find(|xs| xs.len() == 5)
+            .expect("the second table");
+        assert_widths(&columns[&1], &widths_between(second), "second table");
+    }
+
+    /// The date `date` is whole on a line of `blocks` this many times.
+    fn dates_whole(blocks: &[String], date: &str) -> usize {
+        let key = |s: &str| -> String {
+            s.chars()
+                .filter(|c| !c.is_whitespace() && !matches!(c, '\u{200B}' | '\u{2060}'))
+                .collect()
+        };
+        blocks
+            .iter()
+            .flat_map(|b| b.split('\n'))
+            .map(|l| key(l).matches(&key(date)).count())
+            .sum()
+    }
+
+    #[test]
+    fn a_tied_table_keeps_every_other_column_at_its_main_width() {
+        let range = "1 ม.ค. 2569\u{2013}31 ธ.ค. 2569";
+        let mut row: Vec<serde_json::Value> = (0..6).map(|_| json!([range])).collect();
+        row.push(json!(["ok"]));
+        let c = table_of(json!([row]));
+        DRAWN.with(|drawn| drawn.borrow_mut().clear());
+        let rendered = render_pdf_report(&c, &[], &DocLimits::default()).expect("renders");
+        let drawn = DRAWN.with(|drawn| drawn.borrow().clone());
+        assert!(drawn.len() >= 2, "{} draws: no tied draw", drawn.len());
+        // The tied draw is the last one, main's returned document the one before it.
+        let main = widths_between(&rule_rows(&drawn[drawn.len() - 2])[0]);
+        let tied = widths_between(&rule_rows(&drawn[drawn.len() - 1])[0]);
+        assert_eq!(main.len(), 7);
+        assert!((tied[6] - main[6]).abs() < 0.01, "{main:?} {tied:?}");
+        for j in 0..6 {
+            assert!(tied[j] >= main[j] - 0.01, "{j}: {main:?} {tied:?}");
+        }
+        let blocks = blocks_of(&rendered);
+        for date in ["1 ม.ค. 2569", "31 ธ.ค. 2569"] {
+            assert_eq!(dates_whole(&blocks, date), 6, "{date}: {blocks:?}");
+        }
+    }
+
+    #[test]
+    fn a_tie_that_adds_text_lines_is_not_used() {
+        // Every measured width halved: the tied layout is worse than main's, which is returned.
+        let rendered = {
+            let _hook = Hook::set(&NARROW_TIE);
+            render_pdf_report(&repro(), &[], &DocLimits::default()).unwrap()
+        };
+        let blocks = blocks_of(&rendered);
+        assert_eq!(text_lines(&blocks), 15, "{blocks:?}");
+        assert_eq!(blocks, MAIN_REPRO);
+    }
+
+    #[test]
+    fn a_refused_tied_draw_gives_main_render() {
+        let rendered = {
+            let _hook = Hook::set(&FAIL_TIED_DRAW);
+            render_pdf_report(&repro(), &[], &DocLimits::default()).unwrap()
+        };
+        assert_eq!(blocks_of(&rendered), MAIN_REPRO);
+    }
+
+    #[test]
+    fn a_timed_out_tied_draw_gives_main_render() {
+        let rendered = {
+            let _hook = Hook::set(&TIMEOUT_TIED_DRAW);
+            render_pdf_report(&repro(), &[], &DocLimits::default()).unwrap()
+        };
+        assert_eq!(blocks_of(&rendered), MAIN_REPRO);
+    }
+
+    #[test]
+    fn a_panicking_tied_draw_gives_main_render() {
+        let rendered = {
+            let _hook = Hook::set(&PANIC_TIED_DRAW);
+            render_pdf_report(&repro(), &[], &DocLimits::default()).unwrap()
+        };
+        assert_eq!(blocks_of(&rendered), MAIN_REPRO);
+    }
+
+    #[test]
+    fn a_report_without_a_tied_cell_draws_as_before() {
+        let draws = |c: &DocContent| {
+            DRAWS.with(|draws| draws.set(0));
+            let _ = render_pdf_report(c, &[], &DocLimits::default());
+            DRAWS.with(|draws| draws.get())
+        };
+        // The counts of main cde1220, read from runs on main.
+        let ascii: Vec<serde_json::Value> = (0..6)
+            .map(|_| json!(["1 Jan 2569\u{2013}31 Dec 2569"]))
+            .collect();
+        assert_eq!(draws(&table_of(json!([ascii]))), 1, "ASCII month names");
+        let paragraph: DocContent = serde_json::from_value(json!({"blocks": [
+            {"type": "paragraph", "text": ["ช่วง 1 ม.ค. 2569\u{2013}31 ธ.ค. 2569 รวม"]}]}))
+        .unwrap();
+        assert_eq!(draws(&paragraph), 1, "a paragraph");
+        let words = "alpha bravo charlie delta echo foxtrot";
+        let file = table_of(json!([[
+            ["docs/(รอบ 1 ม.ค. 2569\u{2013}31 ธ.ค. 2569 ฉบับร่าง).pdf"],
+            [words],
+            [words]
+        ]]));
+        assert_eq!(draws(&file), 1, "a bracketed file name");
+        // A row of month ranges that main renders (1 draw) costs one more.
+        let row: Vec<serde_json::Value> = (0..6)
+            .map(|_| json!(["1 ม.ค. 2569\u{2013}31 ธ.ค. 2569"]))
+            .collect();
+        assert_eq!(draws(&table_of(json!([row]))), 2, "month ranges");
+    }
+
+    #[test]
+    fn offers_tie_holds_the_cell_cap() {
+        let table = |header: bool, rows: usize, range: bool| -> DocContent {
+            let rows: Vec<serde_json::Value> = (0..rows)
+                .map(|i| match range && i == 0 {
+                    true => json!([["1 ม.ค. 2569\u{2013}31 ธ.ค. 2569"]]),
+                    false => json!([["x"]]),
+                })
+                .collect();
+            let header: Vec<serde_json::Value> = if header { vec![json!(["h"])] } else { vec![] };
+            serde_json::from_value(json!({"blocks": [
+                {"type": "table", "header": header, "rows": rows}]}))
+            .unwrap()
+        };
+        assert!(offers_tie(&table(false, 4_000, true)));
+        assert!(!offers_tie(&table(false, 4_001, true)));
+        // The header cells count.
+        assert!(offers_tie(&table(true, 3_999, true)));
+        assert!(!offers_tie(&table(true, 4_000, true)));
+        assert!(!offers_tie(&table(false, 4_000, false)));
+    }
+
+    /// The text a segment of a tied cell draws, with the no-break spaces as spaces and the places
+    /// a line may break (zero-width spaces, word joiners) removed.
+    fn read_as_written(segments: Vec<Segment>) -> String {
+        segments
+            .into_iter()
+            .flat_map(|segment| match segment {
+                Segment::Plain(text) => vec![text],
+                Segment::Range(first, second) => vec![first, second],
+            })
+            .collect::<String>()
+            .chars()
+            .filter(|c| !matches!(c, '\u{200B}' | '\u{2060}'))
+            .map(|c| if c == '\u{A0}' { ' ' } else { c })
+            .collect()
+    }
+
+    #[test]
+    fn every_tied_cell_reads_as_its_source_text() {
+        // No character of a cell is drawn twice or left out, whatever the shape of its dates: a
+        // chain of dates, a range with spaces around its dash, a bare first day, a year range with
+        // an era, a URL, two ranges in a cell, and words around a range.
+        for text in [
+            "1 ม.ค. 69\u{2013}2 ม.ค. 69\u{2013}3 ม.ค. 69",
+            "1ม.ค.2569\u{2013}31ธ.ค.2569\u{2013}5ม.ค.2570",
+            "1 ม.ค. 2569 \u{2013} 31 ธ.ค. 2569",
+            "1\u{2013}31 ม.ค. 2569",
+            "1 ม.ค.\u{2013}31 ธ.ค. 2569",
+            "พ.ศ. 2567\u{2013}พ.ศ. 2569",
+            "https://example.com/1ม.ค.2569\u{2013}31ธ.ค.2569",
+            "ช่วง 1 ม.ค. 2569\u{2013}31 ธ.ค. 2569 และ 1 ก.พ. 2569\u{2014}28 ก.พ. 2569 รวม",
+            "1 ม.ค. 2569\u{2013}31 ธ.ค. 2569\u{2013}",
+        ] {
+            let source = read_as_written(cell_segments(text, Draw::Old));
+            assert_eq!(
+                read_as_written(cell_segments(text, Draw::Tied)),
+                source,
+                "{text}"
+            );
+        }
     }
 }

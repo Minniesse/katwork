@@ -3749,3 +3749,148 @@ fn a_spaced_range_in_a_bracketed_file_name_is_laid_out_as_before() {
     let text = lines_of(&pdf_text(&rendered.bytes)).join("\n");
     assert!(!text.contains('\u{a0}'), "{text:?}");
 }
+
+#[test]
+fn a_chain_of_month_dates_is_drawn_once_per_source_date() {
+    // Main draws three months; a tied draw read each side of the chain as a range and drew the
+    // whole span twice, gluing the last year to the repeated first day (`691`).
+    let prose = "alpha bravo charlie delta echo foxtrot";
+    let c = content(json!([{"type": "table", "header": [], "rows": [[
+        ["1 ม.ค. 69\u{2013}2 ม.ค. 69\u{2013}3 ม.ค. 69"], [prose], [prose]
+    ]]}]));
+    let rendered = render_pdf_report(&c, &[], &DocLimits::default()).unwrap();
+    let text = key(&lines_of(&pdf_text(&rendered.bytes)).join(" "));
+    assert_eq!(text.matches(&key("ม.ค.")).count(), 3, "{text}");
+    assert!(!text.contains("691"), "{text}");
+}
+
+#[test]
+fn a_report_the_output_limit_allows_on_its_old_layout_is_not_refused_for_its_tied_one() {
+    // Drawn old this table exports 13,369 bytes, drawn with its month ranges tied 13,370: a limit
+    // between the two admits the report as it was before.
+    let c = content(json!([{"type": "table", "header": [], "rows": [
+        [["ช่วง ๗ ก.ย. ๒๕๗๐—๙ เม.ย. ๒๕๗๐ รวม"], ["ช่วง ๙ ต.ค. ๒๕๖๙—๒๕ พ.ค. ๒๕๗๐ รวม"], ["ช่วง ๒๒ ก.พ. ๒๕๗๐—๙ ต.ค. ๒๕๗๐ รวม"]],
+        [["ช่วง ๒๒ ม.ค. ๒๕๗๐—๒๓ ก.ค. ๒๕๗๐ รวม"], ["ช่วง ๗ มี.ค. ๒๕๖๙—๑๖ พ.ย. ๒๕๖๘ รวม"], ["ช่วง ๑๔ พ.ย. ๒๕๗๐—๑๘ ก.ย. ๒๕๗๐ รวม"]]
+    ]}]));
+    let limits = DocLimits {
+        max_input_bytes: 13_369,
+        ..DocLimits::default()
+    };
+    let rendered = render_pdf_report(&c, &[], &limits).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(rendered.bytes.len() <= 13_369, "{}", rendered.bytes.len());
+}
+
+#[test]
+fn a_date_range_after_a_host_and_a_slash_is_laid_out_as_the_host_was_before() {
+    // Main draws `example.com/1 ม.ค. 2569–31 ธ.ค. 2569` as `example`, `.com/1`, ...; the host is no
+    // date of a table, and its break is cut in more places when the range is tied.
+    let text = "example.com/1 ม.ค. 2569\u{2013}31 ธ.ค. 2569";
+    for width in [6, 8] {
+        let cells: Vec<Value> = (0..width).map(|_| json!([text])).collect();
+        let c = content(json!([{"type": "table", "header": [], "rows": [cells]}]));
+        let rendered = render_pdf_report(&c, &[], &DocLimits::default()).unwrap();
+        let lines = lines_of(&pdf_text(&rendered.bytes));
+        let whole: usize = lines
+            .iter()
+            .flat_map(|l| l.split('\n'))
+            .filter(|l| key(l).contains(&key("example")))
+            .count();
+        assert_eq!(whole, width, "{width}: {lines:?}");
+    }
+}
+
+#[test]
+fn a_word_column_beside_tied_dates_keeps_its_thai_words_whole() {
+    // The columns of the words are `auto` beside the fixed width of the dates: Typst may shrink them
+    // to a syllable (`ราย` over `ได้`) where main keeps the words whole.
+    let date = "27พ.ค.2570 \u{2013} 10พ.ค.2569";
+    let row = [
+        date,
+        "ดำเนินการ รายได้",
+        date,
+        "โครงการ ผู้รับเหมา",
+        date,
+        "ค่าใช้จ่าย ระยะเวลา",
+    ];
+    let cells: Vec<Vec<Value>> = (0..3)
+        .map(|_| row.iter().map(|text| json!([text])).collect())
+        .collect();
+    let c = content(json!([{"type": "table", "header": [], "rows": cells}]));
+    let rendered = render_pdf_report(&c, &[], &DocLimits::default()).unwrap();
+    let lines = lines_of(&pdf_text(&rendered.bytes));
+    for word in ["รายได้", "ผู้รับเหมา", "ระยะเวลา"]
+    {
+        let whole: usize = lines
+            .iter()
+            .flat_map(|l| l.split('\n'))
+            .filter(|l| key(l).contains(&key(word)))
+            .count();
+        assert_eq!(whole, 3, "{word}: {lines:?}");
+    }
+}
+
+#[test]
+fn a_quoted_month_date_range_is_tied_with_its_quotes() {
+    // The quotes touch the range, so they are part of its two pieces: a piece measured without them
+    // is too narrow for its line, and the report is laid out worse than main draws it (`“1` over
+    // `ม.ค.`).
+    let text = "\u{201C}1 ม.ค. 2569\u{2013}31 ธ.ค. 2569\u{201D}";
+    let cells: Vec<Value> = (0..6).map(|_| json!([text])).collect();
+    let c = content(json!([{"type": "table", "header": [], "rows": [cells]}]));
+    let rendered = render_pdf_report(&c, &[], &DocLimits::default()).unwrap();
+    let lines = lines_of(&pdf_text(&rendered.bytes));
+    let together: usize = lines
+        .iter()
+        .flat_map(|l| l.split('\n'))
+        .filter(|l| key(l).contains(&key("\u{201C}1 ม.ค.")))
+        .count();
+    assert_eq!(together, 6, "{lines:?}");
+}
+
+#[test]
+fn url_columns_beside_a_range_are_laid_out_in_no_more_lines_than_before() {
+    // Main leaves the URL columns `auto` and draws this row in 9 text lines; a share of the width
+    // computed for them drew 13.
+    let c = content(json!([{"type": "table", "header": [], "rows": [[
+        ["ok"],
+        ["สรุปผลการประเมิน"],
+        ["งบประมาณ"],
+        ["https://example.com/20กุมภาพันธ์2569~7พฤษภาคม2569,"],
+        ["https://example.com/12 มกราคม 2569\u{2013}23 กันยายน 69/x"],
+        ["\"25 ธ.ค. 2569\u{2013}13 ก.ค. 69,"],
+    ]]}]));
+    let rendered = render_pdf_report(&c, &[], &DocLimits::default()).unwrap();
+    let lines = lines_of(&pdf_text(&rendered.bytes));
+    let text_lines = lines.iter().flat_map(|l| l.split('\n')).count();
+    assert!(text_lines <= 9, "{text_lines}: {lines:?}");
+}
+
+#[test]
+fn a_spaced_dash_never_starts_a_line_in_narrow_cells() {
+    // The space before the dash may break a line (UAX #14 allows a break between a space and a
+    // dash), which leaves the dash first on its line: it is tied to its date, with either dash.
+    for dash in ['\u{2013}', '\u{2014}'] {
+        for width in [6, 8] {
+            let range = format!("1 ม.ค. 2569 {dash} 31 ธ.ค. 2569");
+            let cells: Vec<Value> = (0..width).map(|_| json!([range])).collect();
+            let c = content(json!([{"type": "table", "header": [], "rows": [cells]}]));
+            let rendered = render_pdf_report(&c, &[], &DocLimits::default()).unwrap();
+            let lines = lines_of(&pdf_text(&rendered.bytes));
+            assert!(
+                !lines
+                    .iter()
+                    .flat_map(|l| l.split('\n'))
+                    .any(|l| l.trim_start().starts_with(dash)),
+                "{width}: {lines:?}"
+            );
+            for date in ["1 ม.ค. 2569", "31 ธ.ค. 2569"] {
+                let whole: usize = lines
+                    .iter()
+                    .flat_map(|l| l.split('\n'))
+                    .map(|l| key(l).matches(&key(date)).count())
+                    .sum();
+                assert_eq!(whole, width, "{width}: {date}: {lines:?}");
+            }
+        }
+    }
+}
