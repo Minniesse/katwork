@@ -9,7 +9,8 @@ updates:
     groups:
       minor-and-patch:
         update-types: [minor, patch]
-      # fuzz depends on the root crates by path, so both lockfiles must change together.
+      # fuzz depends on the root crates by path: a shared change must keep both dependency graphs
+      # valid, though not every root bump touches fuzz. scripts/sync-locks.sh refreshes both locks.
       # group-by dependency-name: one PR per dependency across both directories.
       major:
         patterns: ["*"]
