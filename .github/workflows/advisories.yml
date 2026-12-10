@@ -56,21 +56,21 @@ jobs:
     timeout-minutes: 5
     permissions:
       issues: write
-    concurrency: rustsec-advisory-issues
     steps:
       - name: Open one issue per new RustSec ID
         env:
           GH_TOKEN: ${{ github.token }}
           ADVISORIES: ${{ needs.scan.outputs.ids }}
+        shell: bash
         run: |
-          gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=all&per_page=100" > issues.json
           for id in $ADVISORIES; do
             title="Advisory: $id"
             marker="<!-- rustsec-id: $id -->"
-            existing=$(jq -r --arg title "$title" --arg marker "$marker" '
-              .[] | select(.pull_request == null)
-              | select(.title == $title or ((.body // "") | contains($marker))) | .number
-            ' issues.json)
+            # Simultaneous reports can both create an issue if both lookups finish before either write.
+            existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=all&per_page=100" |
+              jq -r --arg title "$title" --arg marker "$marker" '
+                .[] | select(.pull_request == null)
+                | select(.title == $title or ((.body // "") | contains($marker))) | .number')
             if [[ -n "$existing" ]]; then
               echo "Already tracked: $id"
               continue
