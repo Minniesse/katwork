@@ -82,7 +82,8 @@ def self_test():
     # A stale lock file fails the scan, and the failure names scripts/sync-locks.sh.
     def stale(*args, **kwargs):
         return subprocess.CompletedProcess(
-            args, 101, stderr="error: cannot update the lock file fuzz/Cargo.lock because --locked was passed\n")
+            args, 101, stderr=json.dumps({"type": "log", "fields": {
+                "level": "ERROR", "message": "cannot update the lock file fuzz/Cargo.lock because --locked was passed"}}) + "\n")
     import contextlib, io  # kept here: imports are not tests, this block is
     errors = io.StringIO()
     saved = os.environ.pop("GITHUB_OUTPUT", None)  # the fake scan must not write step outputs
