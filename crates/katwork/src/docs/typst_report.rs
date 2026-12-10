@@ -5,7 +5,7 @@
 //! as markup, so a Kat's text is always literal. It then reads the PDF back with the PDF
 //! reader to find the page each cited claim is on. Trust core: the witness `OwnPdf` lets
 //! read-back accept Typst's `/ActualText` Thai blocks for exactly the bytes exported here.
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -384,6 +384,43 @@ fn drop_joined_zero_widths(text: &str) -> String {
     out
 }
 
+/// What the last draw of this thread learned, for `render_pdf_report`'s decision to draw again:
+/// why it failed, if a split cited row can cause that, and what its scan found. Thread-local
+/// state of one synchronous render: set by `draw` and `render_once`, read by `render_pdf_report`
+/// on the same thread, never held across an `await` or a thread hop (the renderer runs on one
+/// pool thread from start to end).
+#[derive(Default)]
+struct Retry {
+    cause: Option<Cause>,
+    /// The scan of the draw: `None` when the draw failed before it ran, which is not a row
+    /// without tags.
+    seen: Option<Seen>,
+}
+
+/// A failure a table row broken across a page can cause.
+#[derive(Clone, Copy)]
+enum Cause {
+    /// The PDF export failed (an error of the writer, or a panic in it). A split cited row is
+    /// the cause only if the scan found one the writer cannot tag, so a report with none (a
+    /// glyph PDF/A cannot hold) is not drawn again.
+    Export,
+    /// The claim that did not read back is in this `(group, row)` of a table.
+    Claim((usize, usize)),
+}
+
+struct Seen {
+    /// The `(group, row)` of each table row the scan found split across pages.
+    split: BTreeSet<(usize, usize)>,
+    /// The `(group, row)` of each table row with a tagged cell.
+    tagged: BTreeSet<(usize, usize)>,
+}
+
+thread_local! {
+    static RETRY: std::cell::RefCell<Retry> = const {
+        std::cell::RefCell::new(Retry { cause: None, seen: None })
+    };
+}
+
 // Characters `join_figure_units` examined for a unit: a test bounds the work of one call.
 #[cfg(test)]
 thread_local! {
@@ -407,6 +444,14 @@ thread_local! {
 #[cfg(test)]
 thread_local! {
     static DRAWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The table rows each retry of `render_pdf_report` on this thread kept whole, in order.
+    static KEPT: std::cell::RefCell<Vec<BTreeSet<(usize, usize)>>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Runs when a retry (or the last resort) is about to render: a test ends the deadline or
+    /// cancels the job at that point.
+    static AT_RETRY: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
+    /// Runs once the first render has failed with an error a retry may follow, before the rows are
+    /// scanned for it: a test holds the job there.
+    static AT_FIRST_ERROR: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
     /// The documents `draw` compiled on this thread, in order (a test reads what was exported).
     static DRAWN: std::cell::RefCell<Vec<PagedDocument>> = const { std::cell::RefCell::new(Vec::new()) };
     /// The documents `draw` handed to the PDF export on this thread, in order.
@@ -751,13 +796,18 @@ fn offers_tie(content: &DocContent) -> bool {
         })
 }
 
-/// The blocks as the template reads them, and the claims' indexes (in `claim_specs` order) in
-/// the order the template draws them: a table too wide for its page is split into column
-/// groups, so its cells are drawn group by group, not row by row.
-fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
+/// The `(group, row)` each table claim is drawn in, by claim index.
+type Places = HashMap<usize, (usize, usize)>;
+
+/// The blocks as the template reads them, the claims' indexes (in `claim_specs` order) in the
+/// order the template draws them (a table too wide for its page is split into column groups, so
+/// its cells are drawn group by group, not row by row), and the `(group, row)` each table claim
+/// is drawn in (by claim index; a claim outside a table has none).
+fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>, Places) {
     let tie = offers_tie(content);
     let mut blocks = Vec::with_capacity(content.blocks.len());
     let mut order = Vec::new();
+    let mut places = HashMap::new();
     let mut next = 0usize;
     for (index, block) in content.blocks.iter().enumerate() {
         match block {
@@ -851,6 +901,9 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
                                         }
                                     }
                                     order.extend(at..at + claims_in(cell));
+                                    places.extend(
+                                        (at..at + claims_in(cell)).map(|k| (k, (group, r))),
+                                    );
                                 }
                                 None => {
                                     cells.push(json!([]));
@@ -891,7 +944,7 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
         order.extend(next..next + count);
         next += count;
     }
-    (blocks, order)
+    (blocks, order, places)
 }
 
 /// The JSON the template reads: the title (always present, `null` when none), the laid-out
@@ -903,17 +956,27 @@ fn data(
     fixed: &[usize],
     need: &BTreeMap<usize, Vec<f64>>,
 ) -> Result<(Vec<u8>, Vec<usize>), DocError> {
-    data_with(content, sources, fixed, need, false, &BTreeMap::new())
+    data_with(
+        content,
+        sources,
+        fixed,
+        need,
+        false,
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+    )
 }
 
-/// `data`, with `whole` the footnote names are cut as main did (`thai_breaks_whole`) and `tie`
-/// the widths main's draw gave the columns of each group, for the draw that ties dates (#280).
+/// `data`, with `whole` the footnote names are cut as main did (`thai_breaks_whole`), `keep` the
+/// `(group, row)` of the table rows the template never breaks across a page, and `tie` the widths
+/// main's draw gave the columns of each group, for the draw that ties dates (#280).
 fn data_with(
     content: &DocContent,
     sources: &[CitationRow],
     fixed: &[usize],
     need: &BTreeMap<usize, Vec<f64>>,
     whole: bool,
+    keep: &BTreeSet<(usize, usize)>,
     tie: &BTreeMap<usize, Vec<f64>>,
 ) -> Result<(Vec<u8>, Vec<usize>), DocError> {
     let by_id: HashMap<CitationId, &CitationRow> =
@@ -928,7 +991,11 @@ fn data_with(
             listed.push(json!({"citation_id": id, "display": display}));
         }
     }
-    let (blocks, order) = lay_out(content);
+    let (blocks, order, _) = lay_out(content);
+    let mut kept: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (group, row) in keep {
+        kept.entry(group.to_string()).or_default().push(*row);
+    }
     let title = content.title.as_deref().map(|t| soften(t, HEADING_FIT));
     #[cfg(test)]
     let halved: BTreeMap<usize, Vec<f64>>;
@@ -951,7 +1018,7 @@ fn data_with(
         tie
     };
     let bytes = serde_json::to_vec(
-        &json!({"title": title, "blocks": blocks, "sources": listed, "fixed": fixed, "need": need, "tie": tie}),
+        &json!({"title": title, "blocks": blocks, "sources": listed, "fixed": fixed, "need": need, "keep": kept, "tie": tie}),
     )
     .map_err(|_| DocError::Internal)?;
     Ok((bytes, order))
@@ -1097,6 +1164,12 @@ struct Scan {
     need: BTreeMap<usize, Vec<f64>>,
     keep: BTreeMap<usize, Vec<f64>>,
     crossings: bool,
+    /// The `(group, row)` of every table row with a cell that a page splits.
+    split_rows: BTreeSet<(usize, usize)>,
+    /// The `(group, row)` of every table row with a cell that has a tag. A row Typst breaks
+    /// across a page so that the PDF writer cannot tag it has none: its cells are in two pieces
+    /// that no start tag opens.
+    tagged_rows: BTreeSet<(usize, usize)>,
     /// The width of each column of each group, from the first page that holds its rules (#280).
     columns: BTreeMap<usize, Vec<f64>>,
 }
@@ -1286,6 +1359,17 @@ struct Walk {
     cells: HashMap<Location, usize>,
     cell: Option<(usize, f64)>,
     cell_at: Option<Location>,
+    /// This page's index, and what the pages so far showed of each cell (`Splits`).
+    page: usize,
+    splits: Splits,
+}
+
+/// Per cell (numbered as `Walk::cells`): its table group and row, and the pages it has a piece
+/// on. A cell on two pages is split, and so is its row.
+#[derive(Default)]
+struct Splits {
+    place: HashMap<usize, (Option<usize>, Option<usize>)>,
+    pages: HashMap<usize, std::collections::BTreeSet<usize>>,
 }
 
 impl Walk {
@@ -1305,6 +1389,7 @@ impl Walk {
                         .and_then(|parent| self.cells.get(&parent.location))
                     {
                         self.cell = Some((*id, pos.transform(ts).x.to_pt()));
+                        self.splits.pages.entry(*id).or_default().insert(self.page);
                     }
                     self.frame(&group.frame, inner);
                     self.cell = saved;
@@ -1355,6 +1440,12 @@ impl Walk {
                         let id = *self.cells.entry(location).or_insert(next);
                         self.cell = Some((id, pos.transform(ts).x.to_pt()));
                         self.cell_at = Some(location);
+                        let row = content
+                            .get_by_name("y")
+                            .ok()
+                            .and_then(|y| y.cast::<usize>().ok());
+                        self.splits.place.insert(id, (self.current, row));
+                        self.splits.pages.entry(id).or_default().insert(self.page);
                     }
                 }
                 // Match the location: the footnote marks inside a cell have tags of their own.
@@ -1462,7 +1553,8 @@ fn scan(document: &PagedDocument) -> Scan {
     let mut seen = Scan::default();
     let mut current = None;
     let mut cells = HashMap::new();
-    for page in document.pages() {
+    let mut splits = Splits::default();
+    for (page_at, page) in document.pages().iter().enumerate() {
         let mut walk = Walk {
             rules: Vec::new(),
             runs: Vec::new(),
@@ -1472,9 +1564,12 @@ fn scan(document: &PagedDocument) -> Scan {
             cells: std::mem::take(&mut cells),
             cell: None,
             cell_at: None,
+            page: page_at,
+            splits: std::mem::take(&mut splits),
         };
         walk.frame(&page.frame, Transform::identity());
         current = walk.current;
+        splits = std::mem::take(&mut walk.splits);
         cells = std::mem::take(&mut walk.cells);
         seen.differs = std::mem::take(&mut walk.differs);
         let right = page.frame.width().to_pt() - f64::from(PAGE_MARGIN_PT) + 2.0;
@@ -1512,6 +1607,18 @@ fn scan(document: &PagedDocument) -> Scan {
             }
         }
     }
+    seen.tagged_rows = splits
+        .place
+        .values()
+        .filter_map(|&(group, row)| group.zip(row))
+        .collect();
+    for (cell, pages) in &splits.pages {
+        if pages.len() > 1
+            && let Some(&(Some(group), Some(row))) = splits.place.get(cell)
+        {
+            seen.split_rows.insert((group, row));
+        }
+    }
     seen
 }
 
@@ -1540,6 +1647,17 @@ fn hold_tied_draw(limits: &DocLimits) -> Result<(), DocError> {
     Ok(())
 }
 
+/// The kind of a typst-pdf export error for the log: its internal-error text up to the source
+/// location, which names no content, else `other`.
+fn export_kind(message: Option<&str>) -> &str {
+    match message {
+        Some(m) if m.starts_with("internal error") => {
+            m.split(" (occurred at").next().unwrap_or("internal error")
+        }
+        _ => "other",
+    }
+}
+
 /// One compile and export of `content`. The compiled document is checked first: a line of text whose ink
 /// crosses a vertical table rule is `overflow` (`seen` keeps what `scan` found). The PDF is then
 /// read back and checked for text off the page or lines on top of each other, which stay as
@@ -1556,7 +1674,7 @@ fn draw(
     fixed: &[usize],
     need: &BTreeMap<usize, Vec<f64>>,
     seen: &mut Scan,
-    whole: bool,
+    (whole, keep): (bool, &BTreeSet<(usize, usize)>),
     tie: &BTreeMap<usize, Vec<f64>>,
 ) -> Result<(Vec<u8>, super::Extracted, Vec<usize>), DocError> {
     #[cfg(test)]
@@ -1574,7 +1692,8 @@ fn draw(
             panic!("a tied draw that panics");
         }
     }
-    let (data, order) = data_with(content, sources, fixed, need, whole, tie)?;
+    RETRY.with(|retry| *retry.borrow_mut() = Retry::default());
+    let (data, order) = data_with(content, sources, fixed, need, whole, keep, tie)?;
     let world = ReportWorld::new(data);
     let _evict = EvictOnDrop;
     let compiled = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1591,6 +1710,12 @@ fn draw(
     #[cfg(test)]
     DRAWN.with(|drawn| drawn.borrow_mut().push(document.clone()));
     *seen = scan(&document);
+    RETRY.with(|retry| {
+        retry.borrow_mut().seen = Some(Seen {
+            split: seen.split_rows.clone(),
+            tagged: seen.tagged_rows.clone(),
+        });
+    });
     after_compile(document.pages().len(), limits)?;
     if seen.crossings {
         return Err(DocError::TooComplex("overflow"));
@@ -1602,7 +1727,29 @@ fn draw(
     };
     #[cfg(test)]
     EXPORTED.with(|exported| exported.borrow_mut().push(document.clone()));
-    let bytes = typst_pdf::pdf(&document, &options).map_err(|_| DocError::Internal)?;
+    let exported = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        typst_pdf::pdf(&document, &options)
+    }));
+    let bytes = match exported {
+        Ok(Ok(bytes)) => bytes,
+        // typst-pdf cannot tag a footnoted row that a page breaks, and panics for some layouts:
+        // both are the writer's failure, kept apart from the others that end as `Internal`.
+        Ok(Err(errors)) => {
+            let message = errors.first().map(|e| e.message.as_str());
+            let kind = export_kind(message);
+            tracing::warn!(kind, "pdf_export_failed");
+            RETRY.with(|retry| retry.borrow_mut().cause = Some(Cause::Export));
+            return Err(DocError::Internal);
+        }
+        Err(payload) => {
+            if payload.is::<DeadlineStop>() {
+                std::panic::resume_unwind(payload);
+            }
+            tracing::warn!("pdf_export_panicked");
+            RETRY.with(|retry| retry.borrow_mut().cause = Some(Cause::Export));
+            return Err(DocError::Internal);
+        }
+    };
     if bytes.len() as u64 > limits.max_input_bytes {
         return Err(DocError::TooLarge("output"));
     }
@@ -1630,70 +1777,6 @@ fn draw(
     Ok((bytes, extracted, order))
 }
 
-/// The parameters of the last draw whose document `scan` read (`fixed`, `need`, `whole`) and the
-/// widths of the columns it drew (`Scan::columns`): what the tied draw starts from.
-type LastDraw = (
-    Vec<usize>,
-    BTreeMap<usize, Vec<f64>>,
-    bool,
-    BTreeMap<usize, Vec<f64>>,
-);
-
-/// The text lines of a read-back PDF, as the parity grids count them.
-fn text_lines(extracted: &super::Extracted) -> usize {
-    extracted
-        .blocks
-        .iter()
-        .map(|block| block.text.split('\n').count())
-        .sum()
-}
-
-/// Each cited claim on the first page, from the previous claim's, that holds its text and
-/// footnote markers, in the order the template draws them.
-fn place_claims(
-    extracted: &super::Extracted,
-    order: &[usize],
-    specs: &[&ClaimSpec],
-    ordinals: &[u32],
-) -> Result<Vec<PlacedClaim>, DocError> {
-    let pages = PdfPages::new(extracted, true)?;
-    let last = extracted.pages.len() as u32;
-    let mut claims: Vec<Option<PlacedClaim>> = vec![None; specs.len()];
-    let mut page = 1u32;
-    let mut footnote = 0usize;
-    // In the order the template draws the claims: its footnotes are numbered, and its pages
-    // run, in that order.
-    for &index in order {
-        deadline::check()?;
-        let (spec, ordinal) = (specs[index], ordinals[index]);
-        let marks: String = (1..=spec.cite.len())
-            .map(|k| format!("[{}]", footnote + k))
-            .collect();
-        footnote += spec.cite.len();
-        let found = (page..=last)
-            .find(|&p| pages.holds(p, &format!("{}{marks}", spec.text)))
-            .or_else(|| (page..=last).find(|&p| pages.holds(p, &spec.text)))
-            // The drawn text differs from the claim (Thai marks the font stacks into others): the
-            // Kat's own text, so a named refusal.
-            .ok_or(DocError::Malformed("claim_unreadable"))?;
-        page = found;
-        claims[index] = Some(PlacedClaim {
-            ordinal,
-            kind: spec.kind,
-            text: spec.text.clone(),
-            location: format!("page:{found}"),
-            cite: spec.cite.clone(),
-            derive: spec.derive.clone(),
-            cited: true,
-        });
-    }
-    let claims: Vec<PlacedClaim> = claims
-        .into_iter()
-        .collect::<Option<_>>()
-        .ok_or(DocError::Internal)?;
-    Ok(claims)
-}
-
 /// Renders `content` as an A4 PDF/A-2b report, with each citation a footnote after its claim.
 /// In order: refuses more than `MAX_FOOTNOTES` citation references and an estimate far past
 /// `limits.max_output_pages`; compiles (the World's font hook is the deadline's backstop);
@@ -1718,10 +1801,282 @@ pub fn render_pdf_report(
         return Err(DocError::TooComplex("pages"));
     }
     check_cell_figures(content)?;
+    TIED_BASE.with(|base| *base.borrow_mut() = None);
+    let main = render_baseline(content, sources, limits, &specs, &ordinals);
+    tie_dates(content, sources, limits, (&specs, &ordinals), main)
+}
+
+/// Dates tied (#280): one more draw with the widths and kept rows of the last draw of the
+/// baseline, kept only where it is no worse than the baseline's (its text lines and its pages),
+/// or where the baseline is a refused layout. The baseline stays the last fallback: a tied error, timeout
+/// or panic gives it back, and a cancel stays a cancel. Until the tied draw ends, the baseline
+/// (its render, or its error) is what a deadline answers with.
+fn tie_dates(
+    content: &DocContent,
+    sources: &[CitationRow],
+    limits: &DocLimits,
+    (specs, ordinals): (&[&ClaimSpec], &[u32]),
+    main: Result<Rendered, DocError>,
+) -> Result<Rendered, DocError> {
+    // An error the tied widths can cure is a layout the baseline refused. The others (a deadline,
+    // a cancel, a failure the cited-row recovery found no row for) are the baseline's answer, and
+    // no extra draw is made for them.
+    let tieable = matches!(
+        main,
+        Ok(_) | Err(DocError::TooComplex(_) | DocError::TooLarge(_))
+    );
+    let base = TIED_BASE.with(|base| base.borrow_mut().take());
+    let Some(base) = base.filter(|_| tieable && offers_tie(content)) else {
+        return main;
+    };
+    match &main {
+        Ok(rendered) => deadline::offer(rendered.clone()),
+        Err(error) => deadline::offer_error(*error),
+    }
+    let (_, _, places) = lay_out(content);
+    let tied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let (bytes, extracted, order) = draw(
+            content,
+            sources,
+            limits,
+            &base.fixed,
+            &base.need,
+            &mut Scan::default(),
+            (base.whole, &base.keep),
+            &base.columns,
+        )?;
+        let claims = place_claims(&extracted, &order, specs, ordinals, &places)?;
+        Ok::<_, DocError>((
+            bytes,
+            (text_lines(&extracted), extracted.pages.len()),
+            claims,
+        ))
+    }))
+    .ok();
+    let (bytes, size, claims) = match tied {
+        Some(Err(DocError::Cancelled)) => return Err(DocError::Cancelled),
+        Some(Ok(tied)) => tied,
+        _ => return main,
+    };
+    let better = match (&main, base.size) {
+        (Ok(_), Some((lines, pages))) => size.0 <= lines && size.1 <= pages,
+        (Ok(_), None) => false,
+        (Err(_), _) => true,
+    };
+    if !better {
+        return main;
+    }
+    let own_pdf = Some(OwnPdf::of(&bytes));
+    Ok(Rendered {
+        bytes,
+        claims,
+        own_pdf,
+    })
+}
+
+/// The render of `render_pdf_report` before the tied draw: main's layout, then the cited-row
+/// recovery (#295).
+fn render_baseline(
+    content: &DocContent,
+    sources: &[CitationRow],
+    limits: &DocLimits,
+    specs: &[&ClaimSpec],
+    ordinals: &[u32],
+) -> Result<Rendered, DocError> {
+    // A row Typst breaks across a page, with a cited cell in each column, ends as `Internal` (the
+    // writer cannot tag it) or as a claim that does not read back. Main's layout is tried first.
+    // The report is drawn again only when that failure can be put down to such a row: a tagging
+    // failure of the PDF writer, or a claim of a table row that the scan found split across pages
+    // or without tags (the row of the failing claim itself, not any other row). The retry keeps
+    // whole those rows, and the rows later failures implicate, a few times at most. Only a render
+    // (or the deadline) ends it: whatever else the retries end in, a named limit included, the
+    // first failure is the answer.
+    let (blocks, _, places) = lay_out(content);
+    RETRY.with(|retry| *retry.borrow_mut() = Retry::default());
+    let none = BTreeSet::new();
+    let first = render_once(content, sources, limits, (specs, ordinals, &places), &none);
+    if !matches!(
+        first,
+        Err(DocError::Internal | DocError::Malformed("claim_unreadable"))
+    ) {
+        return first;
+    }
+    // From here on the first error is what a deadline answers with (the retries come later).
+    offer_first(&first);
+    #[cfg(test)]
+    AT_FIRST_ERROR.with(|hook| hook.borrow().iter().for_each(|hook| hook()));
+    let cited = cited_rows(&blocks);
+    // The cited rows the last scan saw with no tag, and (unless `untagged`) those it saw on two
+    // pages, that are not kept yet. A draw that failed before its scan ran saw nothing: that is
+    // no row without tags.
+    let split = |keep: &BTreeSet<(usize, usize)>, untagged: bool| -> BTreeSet<(usize, usize)> {
+        RETRY.with(|retry| {
+            let retry = retry.borrow();
+            let Some(seen) = &retry.seen else {
+                return BTreeSet::new();
+            };
+            cited
+                .iter()
+                .filter(|row| !seen.tagged.contains(row) || (!untagged && seen.split.contains(row)))
+                .filter(|row| !keep.contains(row))
+                .copied()
+                .collect()
+        })
+    };
+    // What the last draw's failure implicates, beyond the rows in `keep`: for a claim that did not
+    // read back, its own row if a page splits it (a row `keep` already holds whole is no cause
+    // any more); for a failed export, the rows without tags (the writer cannot tag a cited row
+    // broken across a page, and a split row it did tag is not the cause); nothing for any other
+    // failure, which no row explains.
+    let implicated = |keep: &BTreeSet<(usize, usize)>| -> BTreeSet<(usize, usize)> {
+        match RETRY.with(|retry| retry.borrow().cause) {
+            None => BTreeSet::new(),
+            Some(Cause::Export) => split(keep, true),
+            Some(Cause::Claim(row)) => split(keep, false)
+                .into_iter()
+                .filter(|r| *r == row)
+                .collect(),
+        }
+    };
+    // The first retry keeps just that: other rows are added only when a later failure of a retry
+    // implicates them (keeping a row whole moves what follows it), up to `MAX_KEEP_RETRIES`
+    // retries, then the last resort. A failure no row explains ends it with the first error.
+    let mut keep = implicated(&none);
+    let mut tried = BTreeSet::new();
+    for _ in 0..MAX_KEEP_RETRIES {
+        if keep.is_empty() {
+            return first;
+        }
+        tried.clone_from(&keep);
+        // The retry is optional: before it, the first error is what a deadline answers with.
+        offer_first(&first);
+        match retry_once(content, sources, limits, (specs, ordinals, &places), &keep) {
+            Err(DocError::Internal | DocError::Malformed(_)) => {
+                let more = implicated(&keep);
+                if more.is_empty() {
+                    return first;
+                }
+                keep.extend(more);
+            }
+            second => return settle(first, second),
+        }
+    }
+    // The last resort, reached when the retries ran out with the failure still implicating rows:
+    // every cited row of the tables that needed a kept row, so that no table the failure did not
+    // touch changes. It is skipped when it would repeat the last retry. As for every retry, only a
+    // render or a deadline ends it: any other error is the first render's. (`render_pdf_report`
+    // never reaches the `None`: the loop leaves only after a retry that added rows, so `last`
+    // is a strict superset of `tried`. It stays as a guard, pinned through the helper.)
+    let Some(last) = last_resort(&cited, &keep, &tried) else {
+        return first;
+    };
+    offer_first(&first);
+    let second = retry_once(content, sources, limits, (specs, ordinals, &places), &last);
+    settle(first, second)
+}
+
+/// Offers the first render's error to the pool: if its deadline fires while a retry runs (the
+/// pool does not wait for the job), the caller gets this error, as it would from main's code.
+fn offer_first(first: &Result<Rendered, DocError>) {
+    if let Err(error) = first {
+        deadline::offer_error(*error);
+    }
+}
+
+/// One retry (or the last resort): `render_once` with `keep` whole. A panic in it ends as
+/// `Internal`, which the caller treats as a failure of the retry (the first error stands unless a
+/// row is implicated), not as the report's own.
+fn retry_once(
+    content: &DocContent,
+    sources: &[CitationRow],
+    limits: &DocLimits,
+    (specs, ordinals, places): (&[&ClaimSpec], &[u32], &Places),
+    keep: &BTreeSet<(usize, usize)>,
+) -> Result<Rendered, DocError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        #[cfg(test)]
+        {
+            KEPT.with(|kept| kept.borrow_mut().push(keep.clone()));
+            AT_RETRY.with(|hook| hook.borrow().iter().for_each(|hook| hook()));
+        }
+        render_once(content, sources, limits, (specs, ordinals, places), keep)
+    }))
+    .unwrap_or(Err(DocError::Internal))
+}
+
+/// The result of `render_pdf_report` once a retry (or the last resort) has ended without growing
+/// the kept rows: a render stands, and so does a cancellation (the caller asked to stop). Any
+/// other error of the retry, a named limit or the deadline included, is the retry's own doing, so
+/// the first render's error is the answer. The pool's deadline and cancel token still act at
+/// their next check.
+fn settle(
+    first: Result<Rendered, DocError>,
+    second: Result<Rendered, DocError>,
+) -> Result<Rendered, DocError> {
+    match second {
+        Ok(done) => Ok(done),
+        Err(DocError::Cancelled) => Err(DocError::Cancelled),
+        Err(_) => first,
+    }
+}
+
+/// The most renders of narrow retries (kept rows added as failures implicate them)
+/// `render_pdf_report` makes after main's layout failed. The last resort adds one more render of
+/// its own; every render is up to four draws (`render_once`), so a report costs at most 24.
+const MAX_KEEP_RETRIES: usize = 4;
+
+/// The rows the last resort keeps whole: every cited row of the tables `keep` has a row of, so
+/// that no table the failure did not touch changes. `None` when that is the set `tried` (the last
+/// retry) already: the draw would repeat it.
+fn last_resort(
+    cited: &BTreeSet<(usize, usize)>,
+    keep: &BTreeSet<(usize, usize)>,
+    tried: &BTreeSet<(usize, usize)>,
+) -> Option<BTreeSet<(usize, usize)>> {
+    let groups: BTreeSet<usize> = keep.iter().map(|&(group, _)| group).collect();
+    let last: BTreeSet<(usize, usize)> = cited
+        .iter()
+        .filter(|(group, _)| groups.contains(group))
+        .copied()
+        .collect();
+    (last != *tried).then_some(last)
+}
+
+/// The `(group, row)` of every table row of `blocks` (the laid-out report) with a cited cell.
+fn cited_rows(blocks: &[Value]) -> BTreeSet<(usize, usize)> {
+    let mut out = BTreeSet::new();
+    for block in blocks.iter().filter(|b| b["type"] == "table") {
+        let Some(group) = block["group"].as_u64() else {
+            continue;
+        };
+        for (at, row) in block["rows"].as_array().into_iter().flatten().enumerate() {
+            let cited = row.as_array().into_iter().flatten().any(|cell| {
+                cell.as_array().into_iter().flatten().any(|inline| {
+                    inline["claim"]["cite"]
+                        .as_array()
+                        .is_some_and(|cite| !cite.is_empty())
+                })
+            });
+            if cited {
+                out.insert((group as usize, at));
+            }
+        }
+    }
+    out
+}
+
+/// One render of `content` in main's layout, or with the table rows of `keep` (`(group, row)`)
+/// whole on their pages.
+fn render_once(
+    content: &DocContent,
+    sources: &[CitationRow],
+    limits: &DocLimits,
+    (specs, ordinals, places): (&[&ClaimSpec], &[u32], &Places),
+    keep: &BTreeSet<(usize, usize)>,
+) -> Result<Rendered, DocError> {
     // A table gets the width of its whole figures when it has room. If that layout is refused, the
     // first draw says which tables to draw once more with the old widths (`Scan::fallback`), and
     // the rest of the report keeps its widths: at most two draws.
-    let last: std::cell::RefCell<Option<LastDraw>> = std::cell::RefCell::new(None);
     let attempt = |whole: bool| {
         let mut seen = Scan::default();
         let first = draw(
@@ -1731,32 +2086,43 @@ pub fn render_pdf_report(
             &[],
             &BTreeMap::new(),
             &mut seen,
-            whole,
+            (whole, keep),
             &BTreeMap::new(),
         );
-        if !seen.columns.is_empty() {
-            *last.borrow_mut() = Some((vec![], BTreeMap::new(), whole, seen.columns.clone()));
-        }
+        // What the tied draw (#280) starts from: the last draw that has a document to read.
+        let based = |fixed: Vec<usize>, need: BTreeMap<usize, Vec<f64>>, seen: &Scan| {
+            if !seen.columns.is_empty() {
+                TIED_BASE.with(|base| {
+                    *base.borrow_mut() = Some(TiedBase {
+                        fixed,
+                        need,
+                        whole,
+                        keep: keep.clone(),
+                        columns: seen.columns.clone(),
+                        size: None,
+                    });
+                });
+            }
+        };
+        based(vec![], BTreeMap::new(), &seen);
         match first {
             Err(error @ DocError::TooComplex("overflow" | "pages")) => {
                 let (fixed, need) = seen.fallback(&error);
                 if fixed.is_empty() && need.is_empty() {
                     return Err(error);
                 }
-                let mut retry = Scan::default();
+                let mut again = Scan::default();
                 let drawn = draw(
                     content,
                     sources,
                     limits,
                     &fixed,
                     &need,
-                    &mut retry,
-                    whole,
+                    &mut again,
+                    (whole, keep),
                     &BTreeMap::new(),
                 );
-                if !retry.columns.is_empty() {
-                    *last.borrow_mut() = Some((fixed, need, whole, retry.columns));
-                }
+                based(fixed, need, &again);
                 drawn
             }
             drawn => drawn,
@@ -1766,77 +2132,111 @@ pub fn render_pdf_report(
     // Typst finds its own boundaries and take a footnote line more. When a draw with them is
     // refused for a limit main's breaks can pass (a line over a table rule or the page, the page
     // cap, the output size) and a name would be cut otherwise, main's breaks are the last
-    // fallback, so the change only adds successes. At most four draws: two per attempt.
-    let drawn = match attempt(false) {
+    // fallback, so the change only adds successes. At most four draws: two per attempt. The
+    // retries of `render_pdf_report` (a split cited row, `MAX_KEEP_RETRIES` of them and a last
+    // resort) each make a render of their own, so a report that needs them costs at most six
+    // renders: 24 draws.
+    let (bytes, extracted, order) = match attempt(false) {
         Err(DocError::TooComplex(_) | DocError::TooLarge(_))
             if sources
                 .iter()
                 .any(|row| footnote_name(row, false) != footnote_name(row, true)) =>
         {
-            attempt(true)
+            attempt(true)?
         }
-        drawn => drawn,
+        drawn => drawn?,
     };
-    let main = drawn.and_then(|(bytes, extracted, order)| {
-        let claims = place_claims(&extracted, &order, &specs, &ordinals)?;
-        Ok((bytes, extracted, claims))
+    TIED_BASE.with(|base| {
+        if let Some(base) = base.borrow_mut().as_mut() {
+            base.size = Some((text_lines(&extracted), extracted.pages.len()));
+        }
     });
-    // Dates tied (#280): one more draw with the widths main's last document had, kept only where
-    // it is no worse than main's, so that main's sequence stays the last fallback.
-    let stop = matches!(
-        main,
-        Err(DocError::Timeout | DocError::CallTimeout | DocError::Cancelled)
-    );
-    let tied = match last.into_inner() {
-        Some((fixed, need, whole, columns)) if !stop && offers_tie(content) => {
-            // The finished baseline stands for the caller if the pool stops this job by its
-            // deadline during the optional draw.
-            if let Ok((bytes, _, claims)) = &main {
-                deadline::offer(Rendered {
-                    own_pdf: Some(OwnPdf::of(bytes)),
-                    bytes: bytes.clone(),
-                    claims: claims.clone(),
-                });
-            }
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let (bytes, extracted, order) = draw(
-                    content,
-                    sources,
-                    limits,
-                    &fixed,
-                    &need,
-                    &mut Scan::default(),
-                    whole,
-                    &columns,
-                )?;
-                let claims = place_claims(&extracted, &order, &specs, &ordinals)?;
-                Ok::<_, DocError>((bytes, extracted, claims))
-            }))
-            .ok()
-        }
-        _ => None,
-    };
-    // A tied draw that failed or panicked is no reason to refuse what main drew; a cancel stands.
-    if let Some(Err(DocError::Cancelled)) = tied {
-        return Err(DocError::Cancelled);
-    }
-    let tied = tied.and_then(Result::ok);
-    let (bytes, _, claims) = match (main, tied) {
-        (Ok(main), Some(tied))
-            if text_lines(&tied.1) <= text_lines(&main.1)
-                && tied.1.pages.len() <= main.1.pages.len() =>
-        {
-            tied
-        }
-        (Err(_), Some(tied)) => tied,
-        (main, _) => main?,
-    };
+    let claims = place_claims(&extracted, &order, specs, ordinals, places)?;
     let own_pdf = Some(OwnPdf::of(&bytes));
     Ok(Rendered {
         bytes,
         claims,
         own_pdf,
     })
+}
+
+/// The parameters of the last draw whose document `scan` read (`fixed`, `need`, `whole`, the kept
+/// rows) and the widths of the columns it drew (`Scan::columns`): what the tied draw (#280)
+/// starts from, so that it cannot bring back a row split that the cited-row recovery repaired.
+/// `lines` and `pages` are those of the render that drew them, once it has one.
+struct TiedBase {
+    fixed: Vec<usize>,
+    need: BTreeMap<usize, Vec<f64>>,
+    whole: bool,
+    keep: BTreeSet<(usize, usize)>,
+    columns: BTreeMap<usize, Vec<f64>>,
+    size: Option<(usize, usize)>,
+}
+
+thread_local! {
+    static TIED_BASE: std::cell::RefCell<Option<TiedBase>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The text lines of a read-back PDF, as the parity grids count them.
+fn text_lines(extracted: &super::Extracted) -> usize {
+    extracted
+        .blocks
+        .iter()
+        .map(|block| block.text.split('\n').count())
+        .sum()
+}
+
+/// Each cited claim on the first page, from the previous claim's, that holds its text and
+/// footnote markers, in the order the template draws them. A claim that does not read back names
+/// its row for the retries (`RETRY`).
+fn place_claims(
+    extracted: &super::Extracted,
+    order: &[usize],
+    specs: &[&ClaimSpec],
+    ordinals: &[u32],
+    places: &Places,
+) -> Result<Vec<PlacedClaim>, DocError> {
+    let pages = PdfPages::new(extracted, true)?;
+    let last = extracted.pages.len() as u32;
+    let mut claims: Vec<Option<PlacedClaim>> = vec![None; specs.len()];
+    let mut page = 1u32;
+    let mut footnote = 0usize;
+    // In the order the template draws the claims: its footnotes are numbered, and its pages
+    // run, in that order.
+    for &index in order {
+        deadline::check()?;
+        let (spec, ordinal) = (specs[index], ordinals[index]);
+        let marks: String = (1..=spec.cite.len())
+            .map(|k| format!("[{}]", footnote + k))
+            .collect();
+        footnote += spec.cite.len();
+        let found = (page..=last)
+            .find(|&p| pages.holds(p, &format!("{}{marks}", spec.text)))
+            .or_else(|| (page..=last).find(|&p| pages.holds(p, &spec.text)))
+            // The drawn text differs from the claim (Thai marks the font stacks into others): the
+            // Kat's own text, so a named refusal.
+            .ok_or_else(|| {
+                if let Some(&place) = places.get(&index) {
+                    RETRY.with(|retry| retry.borrow_mut().cause = Some(Cause::Claim(place)));
+                }
+                DocError::Malformed("claim_unreadable")
+            })?;
+        page = found;
+        claims[index] = Some(PlacedClaim {
+            ordinal,
+            kind: spec.kind,
+            text: spec.text.clone(),
+            location: format!("page:{found}"),
+            cite: spec.cite.clone(),
+            derive: spec.derive.clone(),
+            cited: true,
+        });
+    }
+    let claims: Vec<PlacedClaim> = claims
+        .into_iter()
+        .collect::<Option<_>>()
+        .ok_or(DocError::Internal)?;
+    Ok(claims)
 }
 
 #[cfg(test)]
@@ -2159,6 +2559,584 @@ mod tests {
         assert_eq!(DRAWS.with(|draws| draws.get()), 2);
     }
 
+    fn cited_row(id: CitationId) -> CitationRow {
+        let source_ref: crate::evidence::source_ref::SourceRef = serde_json::from_str(
+            include_str!("../../tests/fixtures/evidence/source_ref_pdf.json"),
+        )
+        .unwrap();
+        CitationRow {
+            id,
+            span_id: crate::ids::SpanId::new(),
+            artifact_id: crate::ids::ArtifactId::new(),
+            job_id: crate::ids::JobId::new(),
+            exact: "x".into(),
+            source_ref,
+            display: "Source document".into(),
+        }
+    }
+
+    /// `rows` x 4 cells, each a cited date range without spaces (a row Typst splits by a page
+    /// ends as `Internal` in main's layout).
+    fn cited_table(rows: usize) -> (DocContent, Vec<CitationRow>) {
+        let mut sources = Vec::new();
+        let body: Vec<serde_json::Value> = (0..rows)
+            .map(|r| {
+                let cells: Vec<serde_json::Value> = (0..4)
+                    .map(|c| {
+                        let id = CitationId::new();
+                        sources.push(cited_row(id));
+                        let text = format!("{}ม.ค.2569\u{2013}{}ก.พ.2569", 1 + (r + c) % 28, 1 + c);
+                        serde_json::json!([{"claim": {"text": text, "kind": "date", "cite": [id]}}])
+                    })
+                    .collect();
+                serde_json::Value::Array(cells)
+            })
+            .collect();
+        let content = serde_json::from_value(
+            serde_json::json!({"blocks": [{"type": "table", "header": [], "rows": body}]}),
+        )
+        .unwrap();
+        (content, sources)
+    }
+
+    /// `rows` x `cols` cells, each a cited date range (spaced or not) with a citation of its own.
+    fn cited_grid(rows: usize, cols: usize, spaced: bool) -> (DocContent, Vec<CitationRow>) {
+        let abbr = [
+            "ม.ค.",
+            "ก.พ.",
+            "มี.ค.",
+            "เม.ย.",
+            "พ.ค.",
+            "มิ.ย.",
+            "ก.ค.",
+            "ส.ค.",
+            "ก.ย.",
+            "ต.ค.",
+            "พ.ย.",
+            "ธ.ค.",
+        ];
+        let s = if spaced { " " } else { "" };
+        let mut sources = Vec::new();
+        let body: Vec<serde_json::Value> = (0..rows)
+            .map(|r| {
+                let cells: Vec<serde_json::Value> = (0..cols)
+                    .map(|c| {
+                        let id = CitationId::new();
+                        sources.push(cited_row(id));
+                        let text = format!(
+                            "{}{s}{}{s}2569\u{2013}{}{s}{}{s}2569",
+                            1 + (r + c) % 28,
+                            abbr[(r + c) % 12],
+                            1 + (r * 3 + c) % 28,
+                            abbr[(r + 2 * c) % 12]
+                        );
+                        serde_json::json!([{"claim": {"text": text, "kind": "date", "cite": [id]}}])
+                    })
+                    .collect();
+                serde_json::Value::Array(cells)
+            })
+            .collect();
+        let content = serde_json::from_value(
+            serde_json::json!({"blocks": [{"type": "table", "header": [], "rows": body}]}),
+        )
+        .unwrap();
+        (content, sources)
+    }
+
+    #[test]
+    fn the_retry_of_a_split_cited_row_costs_one_more_render_and_no_more() {
+        let (content, sources) = cited_table(24);
+        DRAWS.with(|draws| draws.set(0));
+        render_pdf_report(&content, &sources, &DocLimits::default()).expect("the report renders");
+        // Measured: each render of the table is two draws (its widths, then the old ones), and
+        // the retry is one render: never a third. The dates of this table are ranges, so the
+        // report also gets the one tied draw (#280), after the recovery: five draws.
+        assert_eq!(DRAWS.with(|draws| draws.get()), 5);
+    }
+
+    #[test]
+    fn the_retry_keeps_whole_only_the_split_rows_of_the_table_that_needs_it() {
+        // Two cited tables: only the first has a row a page splits, so only its rows may be kept
+        // whole and the second is drawn as main draws it.
+        let (mut content, mut sources) = cited_table(24);
+        let (second, more) = cited_table(3);
+        content.blocks.extend(second.blocks);
+        sources.extend(more);
+        KEPT.with(|kept| kept.borrow_mut().clear());
+        render_pdf_report(&content, &sources, &DocLimits::default()).expect("the report renders");
+        let kept = KEPT.with(|kept| kept.borrow().clone());
+        assert_eq!(kept.len(), 1, "one retry");
+        assert!(!kept[0].is_empty());
+        assert!(
+            kept[0].iter().all(|&(group, row)| group == 0 && row < 24),
+            "{:?}",
+            kept[0]
+        );
+        // Not every cited row of the first table: only the split one.
+        assert!(kept[0].len() < 24, "{:?}", kept[0]);
+    }
+
+    #[test]
+    fn a_one_page_table_whose_cited_cell_cannot_read_back_is_drawn_once() {
+        // The same claim in a one-row table: no row is split by a page, so none is the cause.
+        let thai =
+            "\u{0E01}\u{0E49}\u{0E32}\u{0E01}\u{0E35}\u{0E49}\u{0E35}\u{0E01}\u{0E39}\u{0E49}";
+        let id = CitationId::new();
+        let content: DocContent = serde_json::from_value(serde_json::json!({"blocks": [
+            {"type": "table", "header": [], "rows": [[[{"claim": {"text": thai, "kind": "number", "cite": [id]}}]]]}
+        ]}))
+        .unwrap();
+        DRAWS.with(|draws| draws.set(0));
+        assert_eq!(
+            render_pdf_report(&content, &[cited_row(id)], &DocLimits::default()).map(|_| ()),
+            Err(DocError::Malformed("claim_unreadable"))
+        );
+        assert_eq!(DRAWS.with(|draws| draws.get()), 1);
+    }
+
+    #[test]
+    fn a_paragraph_the_pdf_cannot_read_back_is_drawn_once() {
+        // U+0E35 twice around a tone mark: the extracted text differs from the claim. No table is
+        // in the report, so no row can be the cause and nothing is drawn again.
+        let thai =
+            "\u{0E01}\u{0E49}\u{0E32}\u{0E01}\u{0E35}\u{0E49}\u{0E35}\u{0E01}\u{0E39}\u{0E49}";
+        let id = CitationId::new();
+        let content: DocContent = serde_json::from_value(serde_json::json!({"blocks": [
+            {"type": "paragraph", "text": [{"claim": {"text": thai, "kind": "number", "cite": [id]}}]}
+        ]}))
+        .unwrap();
+        DRAWS.with(|draws| draws.set(0));
+        assert_eq!(
+            render_pdf_report(&content, &[cited_row(id)], &DocLimits::default()).map(|_| ()),
+            Err(DocError::Malformed("claim_unreadable"))
+        );
+        assert_eq!(DRAWS.with(|draws| draws.get()), 1);
+    }
+
+    /// A claim whose text the PDF does not read back as written (U+0E35 twice around a tone mark).
+    const UNREADABLE: &str =
+        "\u{0E01}\u{0E49}\u{0E32}\u{0E01}\u{0E35}\u{0E49}\u{0E35}\u{0E01}\u{0E39}\u{0E49}";
+
+    /// A table of one row: `words` uncited words, then a cited date range. A page splits it when
+    /// `words` is large, and its claim reads back when the table is alone.
+    fn long_cited_row(words: usize, sources: &mut Vec<CitationRow>) -> serde_json::Value {
+        let id = CitationId::new();
+        sources.push(cited_row(id));
+        serde_json::json!({"type": "table", "header": [], "rows": [[
+            ["alpha ".repeat(words)],
+            [{"claim": {"text": "1 ม.ค. 2569\u{2013}2 ก.พ. 2569", "kind": "date", "cite": [id]}}]
+        ]]})
+    }
+
+    fn report(blocks: Vec<serde_json::Value>) -> DocContent {
+        serde_json::from_value(serde_json::json!({ "blocks": blocks })).unwrap()
+    }
+
+    /// The row sets (`(group, row)`) the retries of a render kept whole, in order.
+    type KeptSets = Vec<BTreeSet<(usize, usize)>>;
+
+    /// What `render_pdf_report` did with `content`: its result, the draws it cost and the row sets
+    /// its retries kept whole.
+    fn render_counted(
+        content: &DocContent,
+        sources: &[CitationRow],
+    ) -> (Result<(), DocError>, usize, KeptSets) {
+        DRAWS.with(|draws| draws.set(0));
+        KEPT.with(|kept| kept.borrow_mut().clear());
+        let result = render_pdf_report(content, sources, &DocLimits::default()).map(|_| ());
+        let kept = KEPT.with(|kept| kept.borrow().clone());
+        (result, DRAWS.with(|draws| draws.get()), kept)
+    }
+
+    /// The `(group, row)` of the table rows a page splits in the last document drawn.
+    fn rows_split_in_the_last_draw() -> BTreeSet<(usize, usize)> {
+        DRAWN.with(|drawn| scan(drawn.borrow().last().expect("a draw")).split_rows)
+    }
+
+    #[test]
+    fn an_unreadable_claim_in_an_unsplit_row_is_drawn_once_when_a_later_cited_row_splits() {
+        // The Thai claim is in group 0; the row a page splits is group 1's. Keeping that row whole
+        // would not make the claim read back: it would only turn the refusal into `overflow`.
+        let mut sources = Vec::new();
+        let id = CitationId::new();
+        sources.push(cited_row(id));
+        let thai = serde_json::json!({"type": "table", "header": [], "rows": [[
+            [{"claim": {"text": UNREADABLE, "kind": "number", "cite": [id]}}]
+        ]]});
+        let long = long_cited_row(1500, &mut sources);
+        let (alone, ..) = render_counted(&report(vec![long.clone()]), &sources);
+        assert_eq!(alone, Ok(()), "the later row reads back on its own");
+        let (result, draws, kept) = render_counted(&report(vec![thai, long]), &sources);
+        assert!(rows_split_in_the_last_draw().contains(&(1, 0)));
+        assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
+        assert_eq!((draws, kept.len()), (1, 0));
+    }
+
+    #[test]
+    fn an_unreadable_paragraph_claim_is_drawn_once_when_a_cited_row_splits() {
+        let mut sources = Vec::new();
+        let id = CitationId::new();
+        sources.push(cited_row(id));
+        let paragraph = serde_json::json!({"type": "paragraph", "text": [
+            {"claim": {"text": UNREADABLE, "kind": "number", "cite": [id]}}
+        ]});
+        let long = long_cited_row(1500, &mut sources);
+        let (result, draws, kept) = render_counted(&report(vec![paragraph, long]), &sources);
+        assert!(rows_split_in_the_last_draw().contains(&(1, 0)));
+        assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
+        assert_eq!((draws, kept.len()), (1, 0));
+    }
+
+    #[test]
+    fn a_pdf_export_error_beside_a_split_row_the_writer_can_tag_is_drawn_once() {
+        // U+20000 has no glyph in the fonts: the PDF/A export fails. A cited row is split by a
+        // page, and the writer tags it: it is not the cause of the failure.
+        let mut sources = Vec::new();
+        let long = long_cited_row(1500, &mut sources);
+        let paragraph = serde_json::json!({"type": "paragraph", "text": ["alpha \u{20000} beta"]});
+        let (result, draws, kept) = render_counted(&report(vec![paragraph, long]), &sources);
+        assert!(rows_split_in_the_last_draw().contains(&(1, 0)));
+        assert_eq!(result, Err(DocError::Internal));
+        assert_eq!((draws, kept.len()), (1, 0));
+    }
+
+    #[test]
+    fn a_retry_that_fails_on_a_row_it_kept_whole_returns_the_first_error() {
+        // A tall cell with a cited claim in it, and one cited row after it: the retry keeps the row
+        // of the claim that failed whole, and the same claim fails again. A row already kept whole
+        // is no cause any more: nothing more is kept or drawn, and the first error is the answer.
+        let mut sources = Vec::new();
+        let (id, id2) = (CitationId::new(), CitationId::new());
+        sources.push(cited_row(id));
+        sources.push(cited_row(id2));
+        let words = [
+            "budget",
+            "Revenue",
+            "alpha",
+            "Cost",
+            "รายได้",
+            "period",
+            "โครงการ",
+            "ค่าใช้จ่าย",
+        ];
+        let tall: String = words
+            .iter()
+            .cycle()
+            .take(100)
+            .map(|w| format!("{w} "))
+            .collect();
+        let (a, b) = (CitationId::new(), CitationId::new());
+        sources.push(cited_row(a));
+        sources.push(cited_row(b));
+        let rows = vec![
+            serde_json::json!([
+                [tall, {"claim": {"text": "42", "kind": "number", "cite": [id]}}],
+                [{"claim": {"text": "4ก.พ.2569\u{2013}2ก.พ.2569", "kind": "date", "cite": [id2]}}]
+            ]),
+            serde_json::json!([
+                [{"claim": {"text": "1 ม.ค. 2569\u{2013}2 ก.พ. 2569", "kind": "date", "cite": [a]}}],
+                [{"claim": {"text": "1 ม.ค. 2569\u{2013}2 ก.พ. 2569", "kind": "date", "cite": [b]}}]
+            ]),
+        ];
+        let content = report(vec![
+            serde_json::json!({"type": "table", "header": [], "rows": rows}),
+        ]);
+        let (result, draws, kept) = render_counted(&content, &sources);
+        assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
+        assert_eq!(kept, [BTreeSet::from([(0, 0)])]);
+        assert_eq!(draws, 4, "main's layout and the retry, two draws each");
+    }
+
+    #[test]
+    fn the_last_resort_keeps_whole_only_the_cited_rows_of_the_tables_that_needed_a_row() {
+        let cited: BTreeSet<(usize, usize)> =
+            [(0, 1), (0, 2), (0, 3), (1, 0), (1, 4), (2, 0)].into();
+        let keep: BTreeSet<(usize, usize)> = [(0, 1), (1, 0)].into();
+        let tried: BTreeSet<(usize, usize)> = [(0, 1)].into();
+        assert_eq!(
+            last_resort(&cited, &keep, &tried),
+            Some([(0, 1), (0, 2), (0, 3), (1, 0), (1, 4)].into())
+        );
+        // Everything the last resort would keep is what the last retry kept: no draw.
+        let tried: BTreeSet<(usize, usize)> = [(0, 1), (0, 2), (0, 3)].into();
+        assert_eq!(last_resort(&cited, &[(0, 2)].into(), &tried), None);
+    }
+
+    #[test]
+    fn retries_that_keep_dividing_rows_end_with_every_cited_row_of_their_table_whole() {
+        // 60 rows of 5 spaced cells: each retry keeps the rows it found split and splits others
+        // in turn, so the retries run out and the last resort keeps all 60 rows of the table.
+        let (content, sources) = cited_grid(60, 5, true);
+        let (result, draws, kept) = render_counted(&content, &sources);
+        assert_eq!(result, Ok(()));
+        // The bound: the retries and the last resort, each render at most four draws.
+        assert_eq!(kept.len(), MAX_KEEP_RETRIES + 1, "{kept:?}");
+        assert!(draws <= 4 * (MAX_KEEP_RETRIES + 2), "{draws} draws");
+        let all: BTreeSet<(usize, usize)> = (0..60).map(|row| (0, row)).collect();
+        assert_eq!(kept.last(), Some(&all));
+    }
+
+    /// The 12x5 table of `a_retry_that_ends_in_a_named_limit_returns_the_first_error`: main's
+    /// layout ends `claim_unreadable`, so a retry follows.
+    fn first_error_fixture() -> (DocContent, Vec<CitationRow>) {
+        let (content, sources) = cited_grid(12, 5, true);
+        let mut value = serde_json::to_value(&content).unwrap();
+        value["blocks"][0]["rows"][11][0]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!("alpha ".repeat(400)));
+        (serde_json::from_value(value).unwrap(), sources)
+    }
+
+    /// Renders `content` in a job scope whose deadline and cancel token `at_retry` can end the
+    /// moment a retry is about to render.
+    fn render_with_retry_hook(
+        content: &DocContent,
+        sources: &[CitationRow],
+        at_retry: impl Fn(&tokio_util::sync::CancellationToken) + 'static,
+    ) -> Result<(), DocError> {
+        let token = tokio_util::sync::CancellationToken::new();
+        let hook_token = token.clone();
+        AT_RETRY.with(|hook| *hook.borrow_mut() = Some(Box::new(move || at_retry(&hook_token))));
+        let result = crate::docs::deadline::scope(
+            std::time::Instant::now() + std::time::Duration::from_secs(600),
+            Some(token),
+            u64::MAX,
+            || render_pdf_report(content, sources, &DocLimits::default()).map(|_| ()),
+        );
+        AT_RETRY.with(|hook| *hook.borrow_mut() = None);
+        result
+    }
+
+    #[test]
+    fn a_deadline_during_a_retry_returns_the_first_error() {
+        let (content, sources) = first_error_fixture();
+        let result = render_with_retry_hook(&content, &sources, |_| {
+            crate::docs::deadline::expire_after_checks(0);
+        });
+        assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
+    }
+
+    #[test]
+    fn a_panic_in_a_retry_returns_the_first_error() {
+        // A retry compiles a layout main never draws: a panic there must not replace main's error
+        // (the pool would map it to `Internal`).
+        let (content, sources) = first_error_fixture();
+        let result = render_with_retry_hook(&content, &sources, |_| panic!("a retry panics"));
+        assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
+    }
+
+    #[test]
+    fn a_cancellation_during_a_retry_returns_cancelled() {
+        let (content, sources) = first_error_fixture();
+        let result = render_with_retry_hook(&content, &sources, |token| token.cancel());
+        assert_eq!(result, Err(DocError::Cancelled));
+    }
+
+    type TestHook = std::cell::RefCell<Option<Box<dyn Fn()>>>;
+
+    /// `first_error_fixture` through a one-thread `DocPool` whose call timeout is four times the
+    /// first render's (at least 5 s), as the product runs it. The job holds its first retry until
+    /// `release` is dropped: the pool's own deadline, or a cancel, then ends the call while Typst
+    /// is still held. `during_hold` runs once the retry is held, with the cancel token. The pool
+    /// is returned for a second job.
+    async fn pooled_retry_held(
+        hold_at: &'static std::thread::LocalKey<TestHook>,
+        during_hold: impl FnOnce(&tokio_util::sync::CancellationToken),
+    ) -> (
+        Result<(), DocError>,
+        super::super::pool::DocPool,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        let (content, sources) = first_error_fixture();
+        let timer = std::time::Instant::now();
+        let _ = render_pdf_report(&content, &sources, &DocLimits::default());
+        let limits = DocLimits {
+            call_timeout: (timer.elapsed() * 4).max(std::time::Duration::from_secs(5)),
+            ..DocLimits::default()
+        };
+        let pool = super::super::pool::DocPool::new(1, limits).unwrap();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let (release, job_release) = std::sync::mpsc::channel::<()>();
+        let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+        let result = {
+            let call = pool.run(
+                crate::ids::WorkspaceId::new(),
+                &cancel,
+                None,
+                move |limits| {
+                    hold_at.with(|hook| {
+                        *hook.borrow_mut() = Some(Box::new(move || {
+                            let _ = held_tx.send(());
+                            // Returns when the test drops `release`.
+                            let _ = job_release.recv_timeout(std::time::Duration::from_secs(120));
+                        }));
+                    });
+                    let result = render_pdf_report(&content, &sources, limits).map(|_| ());
+                    hold_at.with(|hook| *hook.borrow_mut() = None);
+                    result
+                },
+            );
+            tokio::pin!(call);
+            let watch = async {
+                let held = tokio::task::spawn_blocking(move || {
+                    held_rx.recv_timeout(std::time::Duration::from_secs(120))
+                });
+                held.await.unwrap().expect("the retry was held");
+                during_hold(&cancel);
+                std::future::pending::<()>().await
+            };
+            tokio::select! { result = &mut call => result, () = watch => unreachable!() }
+        };
+        (result, pool, release)
+    }
+
+    #[tokio::test]
+    async fn the_pool_returns_the_first_error_when_its_deadline_fires_during_a_retry() {
+        // Nothing ends the held retry but the pool's own call timeout.
+        let (result, _pool, release) = pooled_retry_held(&AT_RETRY, |_| {}).await;
+        drop(release);
+        assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
+    }
+
+    #[tokio::test]
+    async fn the_pool_returns_the_first_error_when_its_deadline_fires_before_the_retry_is_prepared()
+    {
+        // Held right after the first render failed, before the cited rows are scanned.
+        let (result, _pool, release) = pooled_retry_held(&AT_FIRST_ERROR, |_| {}).await;
+        drop(release);
+        assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
+    }
+
+    #[tokio::test]
+    async fn a_caller_cancel_during_a_pooled_retry_returns_cancelled() {
+        let (result, _pool, release) = pooled_retry_held(&AT_RETRY, |cancel| cancel.cancel()).await;
+        drop(release);
+        assert_eq!(result, Err(DocError::Cancelled));
+    }
+
+    #[tokio::test]
+    async fn the_worker_is_free_after_the_pool_returns_the_offered_first_error() {
+        let (result, pool, release) = pooled_retry_held(&AT_RETRY, |_| {}).await;
+        assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
+        // The deadline answered while the job was still held; letting it go, it stops at its
+        // next check, and the next job gets the only worker.
+        drop(release);
+        let next = pool
+            .run(
+                crate::ids::WorkspaceId::new(),
+                &tokio_util::sync::CancellationToken::new(),
+                // A slot that is never released fails the assertion below instead of hanging.
+                Some(tokio::time::Instant::now() + std::time::Duration::from_secs(30)),
+                |_| Ok(7_u8),
+            )
+            .await;
+        assert_eq!(next, Ok(7));
+    }
+
+    #[test]
+    fn a_last_resort_that_ends_in_a_named_limit_returns_the_first_error() {
+        // The 60x5 table of the last-resort test with 400 plain words in the last row: the four
+        // narrow retries and the last resort all run, and the last resort ends as `overflow`.
+        let (content, sources) = cited_grid(60, 5, true);
+        let mut value = serde_json::to_value(&content).unwrap();
+        value["blocks"][0]["rows"][59][0]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!("alpha ".repeat(400)));
+        let content: DocContent = serde_json::from_value(value).unwrap();
+        let (result, _, kept) = render_counted(&content, &sources);
+        assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
+        assert_eq!(kept.len(), MAX_KEEP_RETRIES + 1, "{kept:?}");
+    }
+
+    #[test]
+    fn a_claim_failure_seeds_the_retry_with_its_own_row_only() {
+        // The Thai claim of row (0, 11) fails; the 1,500-word cited row of the next table is split
+        // by a page and tagged, and reads back. Keeping it whole too would end as `overflow`.
+        let (mut content, mut sources) = cited_grid(12, 5, true);
+        let long = long_cited_row(1500, &mut sources);
+        content.blocks.extend(report(vec![long]).blocks);
+        let (result, _, kept) = render_counted(&content, &sources);
+        assert_eq!(result, Ok(()));
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(
+            kept[0].len(),
+            1,
+            "only the failing claim's row: {:?}",
+            kept[0]
+        );
+        assert!(kept[0].iter().all(|&(group, _)| group == 0));
+        let rendered = render_pdf_report(&content, &sources, &DocLimits::default()).unwrap();
+        assert_eq!(rendered.claims.len(), 12 * 5 + 1);
+    }
+
+    /// A 24x4 cited table (its rows the writer cannot tag), then `paragraph`.
+    fn cited_table_then(paragraph: serde_json::Value) -> (DocContent, Vec<CitationRow>) {
+        let (mut content, mut sources) = cited_table(24);
+        let id = CitationId::new();
+        sources.push(cited_row(id));
+        let paragraph = serde_json::json!({"type": "paragraph", "text": paragraph});
+        let mut paragraph = paragraph;
+        if let Some(text) = paragraph["text"].as_array_mut()
+            && let Some(claim) = text.iter_mut().find(|t| t["claim"].is_object())
+        {
+            claim["claim"]["cite"] = serde_json::json!([id]);
+        }
+        content.blocks.extend(report(vec![paragraph]).blocks);
+        (content, sources)
+    }
+
+    #[test]
+    fn a_retry_that_exposes_an_unreadable_paragraph_is_not_drawn_again() {
+        // The first retry fixes the tagging failure and exposes the paragraph's claim, which no
+        // row explains: the first error is returned, not a growing keep set or a last resort.
+        let (content, sources) = cited_table_then(serde_json::json!([
+            {"claim": {"text": UNREADABLE, "kind": "number", "cite": []}}
+        ]));
+        let (result, draws, kept) = render_counted(&content, &sources);
+        assert_eq!(result, Err(DocError::Internal));
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert!(draws <= 4, "{draws} draws");
+    }
+
+    #[test]
+    fn a_retry_that_exposes_a_missing_glyph_is_not_drawn_again() {
+        let (content, sources) = cited_table_then(serde_json::json!(["alpha \u{20000} beta"]));
+        let (result, draws, kept) = render_counted(&content, &sources);
+        assert_eq!(result, Err(DocError::Internal));
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert!(draws <= 4, "{draws} draws");
+    }
+
+    #[test]
+    fn a_retry_that_ends_in_a_named_limit_returns_the_first_error() {
+        // The 12x5 table of `a_claim_failure_seeds_the_retry_with_its_own_row_only`, with 400
+        // plain words after the cited date of the last row's first cell. Main's layout ends as
+        // `claim_unreadable`; keeping that row whole does not fit its page, and the retry ends
+        // as `overflow`. The error of the render main would have made is the answer.
+        let (content, sources) = cited_grid(12, 5, true);
+        let mut value = serde_json::to_value(&content).unwrap();
+        value["blocks"][0]["rows"][11][0]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!("alpha ".repeat(400)));
+        let content: DocContent = serde_json::from_value(value).unwrap();
+        let (result, draws, kept) = render_counted(&content, &sources);
+        assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(draws, 4, "main's layout and the retry, two draws each");
+    }
+
+    #[test]
+    fn a_claim_whose_citation_is_missing_is_drawn_once() {
+        // The report fails before any scan ran: no row is without tags for that.
+        let (content, _) = cited_table(24);
+        let (result, draws, kept) = render_counted(&content, &[]);
+        assert_eq!(result, Err(DocError::Internal));
+        assert_eq!((draws, kept.len()), (1, 0));
+    }
+
     #[test]
     fn a_run_that_reaches_a_rule_crosses_it_and_one_inside_the_inset_does_not() {
         assert!(crosses((100.0, 150.0), 150.0, 0.0));
@@ -2281,6 +3259,8 @@ mod tests {
                 cells: std::mem::take(&mut cells),
                 cell: None,
                 cell_at: None,
+                page: index,
+                splits: Splits::default(),
             };
             walk.frame(&page.frame, Transform::identity());
             current = walk.current;

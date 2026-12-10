@@ -50,6 +50,8 @@
       for (pieces, cited) in c { w = calc.max(w, measure(pieces.join("")).width + mark(cited)) }
       w
     }
+    // On a retry a row listed in `data.keep` for this group stays whole on its page: a footnote in
+    // a cell that a page breaks cannot be tagged or read back.
     let n = b.rows.at(0).len()
     text(size: b.size * 1pt, layout(size => {
       let natural = range(n).map(j => calc.max(0pt, ..b.rows.map(r => measure(plain(r.at(j))).width)))
@@ -124,8 +126,10 @@
           if t == none { c } else { t }
         }))
       } else { rows }
+      // The rows #295 kept whole (`data.keep`) stay whole in the tied draw too.
+      let keep = data.keep.at(str(b.group), default: ())
       { [#metadata((group: b.group, differs: differs)) <kw-table>]; table(columns: columns, inset: 2pt,
-        ..rows.enumerate().map(((i, r)) => r.map(c => cell(i, c))).flatten()) }
+        ..rows.enumerate().map(((i, r)) => r.map(c => if keep.contains(i) { table.cell(breakable: false, cell(i, c)) } else { cell(i, c) })).flatten()) }
     }))
   }
 }

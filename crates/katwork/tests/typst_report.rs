@@ -3941,3 +3941,222 @@ fn a_quoted_unspaced_month_range_keeps_both_quoted_dates_whole() {
         }
     }
 }
+
+// ---- Tables in which every cell is cited ----
+
+const CITED_ABBR: [&str; 12] = [
+    "ม.ค.",
+    "ก.พ.",
+    "มี.ค.",
+    "เม.ย.",
+    "พ.ค.",
+    "มิ.ย.",
+    "ก.ค.",
+    "ส.ค.",
+    "ก.ย.",
+    "ต.ค.",
+    "พ.ย.",
+    "ธ.ค.",
+];
+const SHORT_NAME: &str = "Source document";
+const THAI_60: &str = "รายงานผลการดำเนินงานประจำปีของบริษัทเพิ่มขึ้นจากปีก่อนอย่างมีนัยสำคัญ.pdf";
+const THAI_150: &str = "รายงานผลการดำเนินงานประจำปีของบริษัทเพิ่มขึ้นจากปีก่อนอย่างมีนัยสำคัญตามที่เสนอ รายงานผลการดำเนินงานประจำปีของบริษัทเพิ่มขึ้นจากปีก่อนอย่างมีนัยสำคัญตามที่เสนอ.pdf";
+
+/// A table block of `rows` x `cols` cells, each a cited date range with its own citation (a row
+/// of `sources`) named `display`.
+fn every_cell_cited(
+    rows: usize,
+    cols: usize,
+    spaced: bool,
+    display: &str,
+    sources: &mut Vec<CitationRow>,
+) -> Value {
+    let s = if spaced { " " } else { "" };
+    let mut body = Vec::new();
+    for r in 0..rows {
+        let mut cells = Vec::new();
+        for c in 0..cols {
+            let id = CitationId::new();
+            sources.push(row(id, display));
+            let text = format!(
+                "{}{s}{}{s}2569–{}{s}{}{s}2569",
+                1 + (r + c) % 28,
+                CITED_ABBR[(r + c) % 12],
+                1 + (r * 3 + c) % 28,
+                CITED_ABBR[(r + 2 * c) % 12]
+            );
+            cells.push(json!([claim(&text, "date", &[id])]));
+        }
+        body.push(Value::Array(cells));
+    }
+    json!({"type": "table", "header": [], "rows": body})
+}
+
+/// Every one of `shapes` (rows, columns, spaced, footnote name) renders with each claim read
+/// back on a page whose text layer is `Ok`.
+fn assert_cited_tables_render(shapes: &[(usize, usize, bool, &str)]) {
+    let mut failed = Vec::new();
+    for &(rows, cols, spaced, display) in shapes {
+        let mut sources = Vec::new();
+        let table = every_cell_cited(rows, cols, spaced, display, &mut sources);
+        let c = content(json!([table]));
+        let name = format!(
+            "{rows}x{cols} spaced={spaced} name={}",
+            display.chars().count()
+        );
+        match render_pdf_report(&c, &sources, &DocLimits::default()) {
+            Ok(rendered) => {
+                if rendered.claims.len() != rows * cols || !all_pages_ok(&rendered.bytes) {
+                    failed.push(format!("{name}: rendered but not whole"));
+                }
+            }
+            Err(e) => failed.push(format!("{name}: {e:?}")),
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// The two causes of #291, in the smallest tables that show them: a footnoted row split by a
+/// page that the PDF writer cannot tag (`Internal`), and one whose claim is cut between two text
+/// blocks (`claim_unreadable`).
+#[test]
+fn a_cited_row_split_by_a_page_renders_and_reads_back() {
+    assert_cited_tables_render(&[(24, 4, false, SHORT_NAME), (12, 5, true, SHORT_NAME)]);
+}
+
+/// The full matrix of the issue: seven shapes main refuses as `Internal`, seven as
+/// `claim_unreadable` (the issue's 8 columns, 90 rows among them).
+#[test]
+#[ignore = "full #291 matrix, about 7 min in debug: cargo test -p katwork --test typst_report -- --ignored the_cited_table_shapes_of_issue_291_render_and_read_back"]
+fn the_cited_table_shapes_of_issue_291_render_and_read_back() {
+    assert_cited_tables_render(&[
+        (40, 4, false, SHORT_NAME),
+        (90, 4, false, SHORT_NAME),
+        (40, 4, false, THAI_60),
+        (90, 4, false, THAI_60),
+        (40, 4, false, THAI_150),
+        (90, 4, false, THAI_150),
+        (40, 4, true, THAI_150),
+        (40, 5, true, SHORT_NAME),
+        (40, 6, true, SHORT_NAME),
+        (40, 7, true, SHORT_NAME),
+        (90, 5, true, SHORT_NAME),
+        (90, 8, true, SHORT_NAME),
+        (40, 5, true, THAI_60),
+        (40, 6, true, THAI_60),
+    ]);
+}
+
+/// A row of 2 cells, each a cited date range with a citation of its own.
+fn cited_pair(sources: &mut Vec<CitationRow>) -> Value {
+    let (a, b) = (CitationId::new(), CitationId::new());
+    sources.push(row(a, SHORT_NAME));
+    sources.push(row(b, SHORT_NAME));
+    json!([
+        [claim("1 ม.ค. 2569–2 ก.พ. 2569", "date", &[a])],
+        [claim("1 ม.ค. 2569–2 ก.พ. 2569", "date", &[b])]
+    ])
+}
+
+/// A table of 2 columns: `before` cited rows, one row whose first cell is `words` uncited
+/// words and whose second is cited, then `before` cited rows again.
+fn cited_rows_around_a_long_cell(
+    before: usize,
+    words: usize,
+    sources: &mut Vec<CitationRow>,
+) -> Value {
+    let mut rows: Vec<Value> = (0..before).map(|_| cited_pair(sources)).collect();
+    let id = CitationId::new();
+    sources.push(row(id, SHORT_NAME));
+    rows.push(json!([
+        ["alpha ".repeat(words)],
+        [claim("1 ม.ค. 2569–2 ก.พ. 2569", "date", &[id])]
+    ]));
+    rows.extend((0..before).map(|_| cited_pair(sources)));
+    json!({"type": "table", "header": [], "rows": rows})
+}
+
+/// A retry that fails ends as the first attempt's error, whatever error the retry itself ends
+/// with.
+#[test]
+fn a_retry_that_typst_pdf_cannot_export_returns_the_first_error() {
+    // The first table needs the retry (`Internal`); the retry reads back every claim of it but
+    // not the paragraph's, which is `claim_unreadable` on its own: main's `Internal` is returned.
+    let mut sources = Vec::new();
+    let table = every_cell_cited(24, 4, false, SHORT_NAME, &mut sources);
+    let id = CitationId::new();
+    sources.push(row(id, SHORT_NAME));
+    let unreadable =
+        "\u{0E01}\u{0E49}\u{0E32}\u{0E01}\u{0E35}\u{0E49}\u{0E35}\u{0E01}\u{0E39}\u{0E49}";
+    let c = content(json!([
+        table,
+        para(vec![claim(unreadable, "number", &[id])])
+    ]));
+    assert_eq!(
+        render_pdf_report(&c, &sources, &DocLimits::default()).map(|_| ()),
+        Err(DocError::Internal)
+    );
+    // The long cell holds a cited claim: main's first attempt ends as `claim_unreadable`. Kept
+    // whole with the rows after it, the claims still do not read back: the limit that remains,
+    // tracked in #297.
+    let mut sources = Vec::new();
+    let id = CitationId::new();
+    sources.push(row(id, SHORT_NAME));
+    let id2 = CitationId::new();
+    sources.push(row(id2, SHORT_NAME));
+    let words = [
+        "budget",
+        "Revenue",
+        "alpha",
+        "Cost",
+        "รายได้",
+        "period",
+        "โครงการ",
+        "ค่าใช้จ่าย",
+    ];
+    let tall: String = words
+        .iter()
+        .cycle()
+        .take(100)
+        .map(|w| format!("{w} "))
+        .collect();
+    let mut rows = vec![json!([
+        [tall, claim("42", "number", &[id])],
+        [claim("4ก.พ.2569–2ก.พ.2569", "date", &[id2])]
+    ])];
+    rows.extend((0..5).map(|_| cited_pair(&mut sources)));
+    let c = content(json!([{"type": "table", "header": [], "rows": rows}]));
+    assert_eq!(
+        render_pdf_report(&c, &sources, &DocLimits::default()).map(|_| ()),
+        Err(DocError::Malformed("claim_unreadable"))
+    );
+}
+
+/// Two cited tables, only the first with a row the writer cannot tag: the retry keeps that row
+/// whole and draws the second as main does. The second has cited rows around a tall plain cell
+/// that a page splits and the writer tags: kept whole (with every other cited row), typst-pdf
+/// fails on it, so a retry that kept more than the row it needs would not render.
+#[test]
+fn the_retry_keeps_only_the_split_row_whole_and_draws_a_later_cited_table_as_main_does() {
+    let mut sources = Vec::new();
+    let first = every_cell_cited(24, 4, false, SHORT_NAME, &mut sources);
+    let second = cited_rows_around_a_long_cell(5, 100, &mut sources);
+    let c = content(json!([first, second]));
+    let rendered = render_pdf_report(&c, &sources, &DocLimits::default())
+        .expect("only the row the writer cannot tag is kept whole");
+    assert_eq!(rendered.claims.len(), 24 * 4 + 2 * 5 * 2 + 1);
+    assert!(all_pages_ok(&rendered.bytes));
+}
+
+/// Only the rows with a cited cell are kept whole by the retry: a plain table after a cited one
+/// that needs it still breaks its tall row across pages, as it does alone.
+#[test]
+fn the_retry_keeps_only_cited_rows_whole() {
+    let mut sources = Vec::new();
+    let first = every_cell_cited(12, 5, true, SHORT_NAME, &mut sources);
+    let plain = json!({"type": "table", "header": [], "rows": [[["word ".repeat(2500)], ["x"]]]});
+    let c = content(json!([first, plain]));
+    let rendered = render_pdf_report(&c, &sources, &DocLimits::default())
+        .expect("the tall plain row is not kept whole");
+    assert!(all_pages_ok(&rendered.bytes));
+}
