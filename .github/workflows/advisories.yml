@@ -22,6 +22,8 @@ jobs:
         with:
           fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
           persist-credentials: false
+      - name: Test advisory issue reporting
+        run: /usr/bin/python3 -IB scripts/tests/advisory-report.py
       # Compare the merge base to the PR head, including both sides of renames.
       # GitHub's workflow paths filter examines only the first 300 changed files.
       - name: Check whether the PR changes dependencies or policy
@@ -61,15 +63,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ADVISORIES: ${{ needs.scan.outputs.ids }}
         run: |
-          gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=all&per_page=100" \
-            --jq '.[] | select(.pull_request == null) | .title' > titles
+          gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=all&per_page=100" > issues.json
           for id in $ADVISORIES; do
             title="Advisory: $id"
-            if grep -Fxq "$title" titles; then
+            marker="<!-- rustsec-id: $id -->"
+            existing=$(jq -r --arg title "$title" --arg marker "$marker" '
+              .[] | select(.pull_request == null)
+              | select(.title == $title or ((.body // "") | contains($marker))) | .number
+            ' issues.json)
+            if [[ -n "$existing" ]]; then
               echo "Already tracked: $id"
               continue
             fi
-            printf 'Review the affected dependencies and track remediation here.\n\nhttps://rustsec.org/advisories/%s.html\n' "$id" > body.md
+            printf '%s\n\nReview the affected dependencies and track remediation here.\n\nhttps://rustsec.org/advisories/%s.html\n' "$marker" "$id" > body.md
             gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file body.md \
               --label bug --label needs-triage --label sp2a
           done
