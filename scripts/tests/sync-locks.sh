@@ -80,5 +80,5 @@ grep -q 'dr' "$tmp/c/sync.out"; check "unalignable drift names the crate" 0 $?
 mkrepo "$tmp/d"
 sed -i 's|^dr = "1"|dr = "1"\nmissing = { path = "../nope" }|' "$tmp/d/fuzz/Cargo.toml"
 sync "$tmp/d"; check "unresolvable manifest fails" nonzero $?
-grep -q 'failed to load source for dependency `missing`' "$tmp/d/sync.out"; check "resolver error shown" 0 $?
+grep -q 'failed to load manifest for dependency `missing`' "$tmp/d/sync.out"; check "resolver error shown" 0 $?
 exit "$fail"
