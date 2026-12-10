@@ -71,7 +71,7 @@ unicode-bidi = { version = "0.3.18", default-features = false, features = ["hard
 
 # statvfs for the artifact store's free space (f_bavail x f_frsize); std has no call for it.
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.31", default-features = false, features = ["fs"] }
+nix = { version = "0.32", default-features = false, features = ["fs"] }
 
 [dev-dependencies]
 # This crate's own tests use its test seams; no release build does.
