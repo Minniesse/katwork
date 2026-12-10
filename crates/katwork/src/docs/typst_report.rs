@@ -2569,11 +2569,14 @@ mod tests {
                 &cancel,
                 None,
                 move |limits| {
+                    // Twice the call timeout: the pool's own deadline always ends the call first,
+                    // and a job whose test is gone still lets go.
+                    let hold_for = limits.call_timeout * 2;
                     hold_at.with(|hook| {
                         *hook.borrow_mut() = Some(Box::new(move || {
                             let _ = held_tx.send(());
                             // Returns when the test drops `release`.
-                            let _ = job_release.recv_timeout(std::time::Duration::from_secs(120));
+                            let _ = job_release.recv_timeout(hold_for);
                         }));
                     });
                     let result = render_pdf_report(&content, &sources, limits).map(|_| ());
@@ -2582,15 +2585,15 @@ mod tests {
                 },
             );
             tokio::pin!(call);
-            let watch = async {
-                let held = tokio::task::spawn_blocking(move || {
-                    held_rx.recv_timeout(std::time::Duration::from_secs(120))
-                });
-                held.await.unwrap().expect("the retry was held");
-                during_hold(&cancel);
-                std::future::pending::<()>().await
-            };
-            tokio::select! { result = &mut call => result, () = watch => unreachable!() }
+            // The call's own timeout bounds this wait, so none is fixed here: a call that ends
+            // before the retry is held is the failure, with its result.
+            let held = tokio::task::spawn_blocking(move || held_rx.recv());
+            tokio::select! {
+                result = &mut call => panic!("the call ended before its retry was held: {result:?}"),
+                held = held => held.unwrap().expect("the job ended without holding its retry"),
+            }
+            during_hold(&cancel);
+            call.await
         };
         (result, pool, release)
     }
