@@ -369,6 +369,19 @@ mod tests {
 
     use super::*;
 
+    /// The longest a test waits for a worker: a regression fails the test, it does not hang it.
+    const WAIT: Duration = Duration::from_secs(60);
+
+    /// An offer that cancels the caller when `take_early` drops it: the cancel lands while the
+    /// pool takes the offer.
+    struct CancelOnDrop(CancellationToken);
+
+    impl Drop for CancelOnDrop {
+        fn drop(&mut self) {
+            self.0.cancel();
+        }
+    }
+
     #[test]
     fn a_cancel_beats_an_offered_result_at_a_deadline_stop() {
         // Both are ready at the stop: the worker's timeout (or the timer) and the caller's cancel.
@@ -403,13 +416,15 @@ mod tests {
             deadline::offer_error(DocError::Malformed("claim_unreadable"));
             let _ = offered_tx.send(());
             // Returns when the test drops `release`.
-            let _ = hold.recv();
+            let _ = hold.recv_timeout(WAIT);
             Ok(())
         });
         let mut call = std::pin::pin!(call);
         let mut cx = Context::from_waker(Waker::noop());
         assert!(call.as_mut().poll(&mut cx).is_pending());
-        offered_rx.recv().unwrap();
+        offered_rx
+            .recv_timeout(WAIT)
+            .expect("the worker picked the job up");
         tokio::time::advance(Duration::from_secs(11)).await;
         let stopped = call.as_mut().poll(&mut cx);
         drop(release);
@@ -429,18 +444,25 @@ mod tests {
         let call = pool.run(WorkspaceId::new(), &cancel, None, move |_| {
             let _ = in_tx.send(());
             // Returns when the test drops `release`.
-            let _ = hold.recv();
+            let _ = hold.recv_timeout(WAIT);
             Ok(1_u8)
         });
         let mut call = std::pin::pin!(call);
         let mut cx = Context::from_waker(Waker::noop());
         assert!(call.as_mut().poll(&mut cx).is_pending());
-        in_rx.recv().unwrap();
+        in_rx
+            .recv_timeout(WAIT)
+            .expect("the worker picked the job up");
         assert!(call.as_mut().poll(&mut cx).is_pending());
         cancel.cancel();
         drop(release);
         // The worker sends its result, then frees its slot.
+        let waited = Instant::now();
         while pool.shared.threads.available_permits() == 0 {
+            assert!(
+                waited.elapsed() < WAIT,
+                "the worker never released its slot"
+            );
             std::thread::yield_now();
         }
         assert_eq!(
@@ -464,13 +486,15 @@ mod tests {
         let (release, hold) = mpsc::channel::<()>();
         let call = pool.run(WorkspaceId::new(), &cancel, Some(at), move |_| {
             let _ = in_tx.send(());
-            let _ = hold.recv();
+            let _ = hold.recv_timeout(WAIT);
             Ok(())
         });
         let mut call = std::pin::pin!(call);
         let mut cx = Context::from_waker(Waker::noop());
         assert!(call.as_mut().poll(&mut cx).is_pending());
-        in_rx.recv().unwrap();
+        in_rx
+            .recv_timeout(WAIT)
+            .expect("the worker picked the job up");
         tokio::time::advance(Duration::from_secs(11)).await;
         let stopped = call.as_mut().poll(&mut cx);
         drop(release);
@@ -513,5 +537,61 @@ mod tests {
             unless_cancelled::<u8>(&token, Err(DocError::CallTimeout)),
             Err(DocError::Cancelled)
         );
+    }
+
+    /// `run` hand-polled on a paused clock until the job (which offers a `CancelOnDrop` and
+    /// waits) is running; then the clock moves `advance` past the stops and `run` is polled once.
+    async fn run_with_a_cancel_in_the_offer(
+        deadline: Option<Duration>,
+        polls_before_advance: usize,
+        advance: Duration,
+    ) -> Result<u8, DocError> {
+        let pool = DocPool::new(1, DocLimits::default()).unwrap();
+        let cancel = CancellationToken::new();
+        let at = deadline.map(|d| tokio::time::Instant::now() + d);
+        let offered_cancel = cancel.clone();
+        let (in_tx, in_rx) = mpsc::channel::<()>();
+        let (release, hold) = mpsc::channel::<()>();
+        let call = pool.run(WorkspaceId::new(), &cancel, at, move |_| {
+            deadline::offer(CancelOnDrop(offered_cancel));
+            let _ = in_tx.send(());
+            let _ = hold.recv_timeout(WAIT);
+            Ok(1_u8)
+        });
+        let mut call = std::pin::pin!(call);
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(call.as_mut().poll(&mut cx).is_pending());
+        in_rx
+            .recv_timeout(WAIT)
+            .expect("the worker picked the job up");
+        for _ in 1..polls_before_advance {
+            assert!(call.as_mut().poll(&mut cx).is_pending());
+        }
+        tokio::time::advance(advance).await;
+        let stopped = call.as_mut().poll(&mut cx);
+        drop(release);
+        match stopped {
+            Poll::Ready(result) => result,
+            Poll::Pending => panic!("run did not stop"),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancel_that_lands_while_the_startup_takes_the_offer_returns_cancelled() {
+        // The caller's deadline stops `run` before it saw the start; taking the offer cancels.
+        let stopped = run_with_a_cancel_in_the_offer(
+            Some(Duration::from_secs(10)),
+            1,
+            Duration::from_secs(11),
+        )
+        .await;
+        assert_eq!(stopped, Err(DocError::Cancelled));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancel_that_lands_while_the_running_stop_takes_the_offer_returns_cancelled() {
+        // The call timeout stops a running job; taking the offer cancels.
+        let stopped = run_with_a_cancel_in_the_offer(None, 2, Duration::from_secs(31)).await;
+        assert_eq!(stopped, Err(DocError::Cancelled));
     }
 }

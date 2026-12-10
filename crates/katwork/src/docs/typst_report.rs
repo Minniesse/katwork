@@ -2573,7 +2573,7 @@ mod tests {
                         *hook.borrow_mut() = Some(Box::new(move || {
                             let _ = held_tx.send(());
                             // Returns when the test drops `release`.
-                            let _ = job_release.recv();
+                            let _ = job_release.recv_timeout(std::time::Duration::from_secs(120));
                         }));
                     });
                     let result = render_pdf_report(&content, &sources, limits).map(|_| ());
@@ -2583,8 +2583,10 @@ mod tests {
             );
             tokio::pin!(call);
             let watch = async {
-                let held = tokio::task::spawn_blocking(move || held_rx.recv());
-                held.await.unwrap().unwrap();
+                let held = tokio::task::spawn_blocking(move || {
+                    held_rx.recv_timeout(std::time::Duration::from_secs(120))
+                });
+                held.await.unwrap().expect("the retry was held");
                 during_hold(&cancel);
                 std::future::pending::<()>().await
             };
