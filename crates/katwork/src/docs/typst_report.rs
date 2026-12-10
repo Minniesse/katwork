@@ -1427,6 +1427,26 @@ fn measure(
     widths[column] = widths[column].max(ink.1 - left + CELL_INSET_PT + 0.5);
 }
 
+/// The width of each column of each group in `rules` (sorted by x) that is not in `known`: the
+/// differences between the group's distinct rules, 0.01 pt apart at least (#280).
+fn column_widths(
+    rules: &[(f64, f64, f64, f64, Option<usize>)],
+    known: &BTreeMap<usize, Vec<f64>>,
+) -> BTreeMap<usize, Vec<f64>> {
+    let mut xs: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
+    for &(x, _, _, _, group) in rules {
+        if let Some(group) = group.filter(|g| !known.contains_key(g)) {
+            let xs = xs.entry(group).or_default();
+            if xs.last().is_none_or(|last| x - last > 0.01) {
+                xs.push(x);
+            }
+        }
+    }
+    xs.into_iter()
+        .map(|(group, xs)| (group, xs.windows(2).map(|w| w[1] - w[0]).collect()))
+        .collect()
+}
+
 /// Finds the lines of text whose ink crosses a vertical table rule on their page, or leaves the
 /// strokes of the cell that drew it (against the borders of that cell: a figure pushed right by
 /// leading spaces has its advance in its cell and its ink in the next), or ends past
@@ -1459,19 +1479,8 @@ fn scan(document: &PagedDocument) -> Scan {
         seen.differs = std::mem::take(&mut walk.differs);
         let right = page.frame.width().to_pt() - f64::from(PAGE_MARGIN_PT) + 2.0;
         walk.rules.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut xs: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
-        for &(x, _, _, _, group) in &walk.rules {
-            if let Some(group) = group.filter(|g| !seen.columns.contains_key(g)) {
-                let xs = xs.entry(group).or_default();
-                if xs.last().is_none_or(|last| x - last > 0.01) {
-                    xs.push(x);
-                }
-            }
-        }
-        for (group, xs) in xs {
-            seen.columns
-                .insert(group, xs.windows(2).map(|w| w[1] - w[0]).collect());
-        }
+        let found = column_widths(&walk.rules, &seen.columns);
+        seen.columns.extend(found);
         let widest = walk.rules.iter().map(|rule| rule.3).fold(0.0, f64::max);
         for line in lines(&mut walk.runs) {
             let Some(ink) = line.ink else { continue };
