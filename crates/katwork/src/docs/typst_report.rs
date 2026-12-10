@@ -2485,6 +2485,25 @@ mod tests {
     }
 
     #[test]
+    fn a_retry_that_ends_in_a_named_limit_returns_the_first_error() {
+        // The 12x5 table of `a_claim_failure_seeds_the_retry_with_its_own_row_only`, with 400
+        // plain words after the cited date of the last row's first cell. Main's layout ends as
+        // `claim_unreadable`; keeping that row whole does not fit its page, and the retry ends
+        // as `overflow`. The error of the render main would have made is the answer.
+        let (content, sources) = cited_grid(12, 5, true);
+        let mut value = serde_json::to_value(&content).unwrap();
+        value["blocks"][0]["rows"][11][0]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!("alpha ".repeat(400)));
+        let content: DocContent = serde_json::from_value(value).unwrap();
+        let (result, draws, kept) = render_counted(&content, &sources);
+        assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(draws, 4, "main's layout and the retry, two draws each");
+    }
+
+    #[test]
     fn a_claim_whose_citation_is_missing_is_drawn_once() {
         // The report fails before any scan ran: no row is without tags for that.
         let (content, _) = cited_table(24);
