@@ -9,16 +9,13 @@ import sys
 import tomllib
 
 
-ISSUE_REF = re.compile(r"(?:[\w.-]+/[\w.-]+)?#[1-9][0-9]*\b")
-TRACKING_PHRASE = re.compile(
-    r"(?:\b(?:see(?:\s+also)?|related(?:\s+to)?|cf\.)\s+)?"
-    r"(?:\b(?:the\s+)?(?:github\s+)?(?:issues?|tickets?)\s+)?"
-    rf"\[?{ISSUE_REF.pattern}\]?",
+ISSUE_REF = re.compile(
+    r"(?:https?://github\.com/[\w.-]+/[\w.-]+/issues/|(?:[\w.-]+/[\w.-]+)?#)[1-9][0-9]*\b",
     re.IGNORECASE,
 )
-REFERENCE_WORDS = set(
-    "see also refer to ref refs reference references tracked tracking in at by "
-    "the issue issues ticket tickets and or for details".split()
+CITATION_WORDS = set(
+    "see also refer ref refs reference references tracked tracking related github "
+    "the issue issues ticket tickets and for more details are".split()
 )
 
 
@@ -28,9 +25,9 @@ def check_ignores(entries, today):
             raise ValueError(f"an advisory ignore needs a reason, issue and expiry: {entry!r}")
         reason = entry.get("reason", "")
         rationale = re.sub(r"https?://[^\s)]+", " ", reason)
-        words = set(re.findall(r"[^\W\d_]+", TRACKING_PHRASE.sub(" ", rationale).casefold()))
-        if not ISSUE_REF.search(reason) or not words.difference(REFERENCE_WORDS):
-            raise ValueError(f"{entry['id']} needs a reason and tracking issue")
+        words = re.findall(r"[^\W\d_]{3,}", ISSUE_REF.sub(" ", rationale).casefold())
+        if not ISSUE_REF.search(reason) or sum(word not in CITATION_WORDS for word in words) < 3:
+            raise ValueError(f"{entry['id']} needs a tracking issue and at least three words of rationale")
         try:
             expiry = date.fromisoformat(entry.get("expiry", ""))
         except (TypeError, ValueError) as error:
