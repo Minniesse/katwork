@@ -2562,7 +2562,11 @@ mod tests {
         let pool = super::super::pool::DocPool::new(1, limits).unwrap();
         let cancel = tokio_util::sync::CancellationToken::new();
         let (release, job_release) = std::sync::mpsc::channel::<()>();
-        let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+        let (held_tx, mut held_rx) = tokio::sync::oneshot::channel::<()>();
+        // Set when the job's own fallback hold ran out: only then could the job, not the pool's
+        // deadline or a cancel, have ended the call.
+        let hold_ran_out = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let job_hold_ran_out = hold_ran_out.clone();
         let result = {
             let call = pool.run(
                 crate::ids::WorkspaceId::new(),
@@ -2573,10 +2577,17 @@ mod tests {
                     // and a job whose test is gone still lets go.
                     let hold_for = limits.call_timeout * 2;
                     hold_at.with(|hook| {
+                        let held_tx = std::cell::Cell::new(Some(held_tx));
                         *hook.borrow_mut() = Some(Box::new(move || {
-                            let _ = held_tx.send(());
+                            if let Some(held_tx) = held_tx.take() {
+                                let _ = held_tx.send(());
+                            }
                             // Returns when the test drops `release`.
-                            let _ = job_release.recv_timeout(hold_for);
+                            if job_release.recv_timeout(hold_for)
+                                == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                            {
+                                job_hold_ran_out.store(true, std::sync::atomic::Ordering::SeqCst);
+                            }
                         }));
                     });
                     let result = render_pdf_report(&content, &sources, limits).map(|_| ());
@@ -2586,14 +2597,21 @@ mod tests {
             );
             tokio::pin!(call);
             // The call's own timeout bounds this wait, so none is fixed here: a call that ends
-            // before the retry is held is the failure, with its result.
-            let held = tokio::task::spawn_blocking(move || held_rx.recv());
+            // before the retry is held is the failure, with its result. A hold signal that
+            // arrived counts first; a closed channel (the job ended early) is not a hold, and the
+            // call then reports its own result.
             tokio::select! {
+                biased;
+                Ok(()) = &mut held_rx => {}
                 result = &mut call => panic!("the call ended before its retry was held: {result:?}"),
-                held = held => held.unwrap().expect("the job ended without holding its retry"),
             }
             during_hold(&cancel);
-            call.await
+            let result = call.await;
+            assert!(
+                !hold_ran_out.load(std::sync::atomic::Ordering::SeqCst),
+                "the job's fallback hold ran out: the pool's deadline did not end the call"
+            );
+            result
         };
         (result, pool, release)
     }
