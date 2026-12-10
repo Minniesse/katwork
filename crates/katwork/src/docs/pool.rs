@@ -187,7 +187,7 @@ impl DocPool {
         let started = tokio::select! {
             biased;
             () = token.cancelled() => return Err(DocError::Cancelled),
-            () = &mut expired => return Err(DocError::Timeout),
+            () = &mut expired => return finished_or(&early, &token, DocError::Timeout),
             started = started_rx => started.map_err(|_| DocError::Internal)?,
         };
         let call_deadline = started + self.shared.limits.call_timeout;
@@ -237,12 +237,15 @@ impl DocPool {
 }
 
 /// What a deadline stop returns: the result the job offered (`deadline::offer`), if it had one
-/// (a cancel never comes here), else the stop.
+/// else the stop. An explicit cancel takes precedence over both, whichever was ready first.
 fn finished_or<T: Send + 'static>(
     early: &deadline::Early,
-    _token: &CancellationToken,
+    token: &CancellationToken,
     stop: DocError,
 ) -> Result<T, DocError> {
+    if token.is_cancelled() {
+        return Err(DocError::Cancelled);
+    }
     deadline::take_early::<T>(early).unwrap_or(Err(stop))
 }
 

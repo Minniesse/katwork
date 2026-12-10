@@ -86,12 +86,33 @@ pub fn with_early<T>(slot: Early, f: impl FnOnce() -> T) -> T {
     f()
 }
 
+/// Whether this job is past the point where the pool stops it: cancelled or past its deadline
+/// (the pool's own cutoff is the same instant). Counts no check.
+fn cut_off() -> bool {
+    SCOPE.with_borrow(|scope| {
+        scope.as_ref().is_some_and(|scope| {
+            scope
+                .cancel
+                .as_ref()
+                .is_some_and(CancellationToken::is_cancelled)
+                || scope.expire_after.is_some_and(|after| scope.checks > after)
+                || Instant::now() >= scope.deadline
+        })
+    })
+}
+
+/// Stores `offered` unless the job is past its cutoff, checked while the slot is locked: the pool
+/// takes the slot under the same lock, so an offer is either there before the pool looks or not
+/// accepted at all.
 fn put(offered: Offered) {
     EARLY.with_borrow(|early| {
         if let Some(slot) = early {
-            *slot
+            let mut slot = slot
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(offered);
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !cut_off() {
+                *slot = Some(offered);
+            }
         }
     });
 }
