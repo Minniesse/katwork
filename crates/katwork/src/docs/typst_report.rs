@@ -1515,15 +1515,23 @@ fn scan(document: &PagedDocument) -> Scan {
     seen
 }
 
-/// Test hook of the tied draw, keyed by the limits the test gives its pool (a hook of a thread
-/// would not reach a pool thread): a `max_input_bytes` of `HOLD_UNTIL_STOPPED` holds the draw until
-/// the pool's deadline or a cancel stops it.
+/// Test hook of the tied draw, keyed by the `max_input_bytes` a test gives its pool (a hook of a
+/// thread would not reach a pool thread): a registered key signals its channel when the tied draw
+/// is entered, then holds the draw until the pool's deadline or a cancel stops it.
 #[cfg(test)]
-const HOLD_UNTIL_STOPPED: u64 = 123_456_789;
+static TIED_ENTERED: std::sync::Mutex<Vec<(u64, tokio::sync::mpsc::UnboundedSender<()>)>> =
+    std::sync::Mutex::new(Vec::new());
 
 #[cfg(test)]
 fn hold_tied_draw(limits: &DocLimits) -> Result<(), DocError> {
-    if limits.max_input_bytes == HOLD_UNTIL_STOPPED {
+    let entered = TIED_ENTERED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|(key, _)| *key == limits.max_input_bytes)
+        .map(|(_, tx)| tx.clone());
+    if let Some(tx) = entered {
+        let _ = tx.send(());
         loop {
             deadline::check()?;
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -3122,55 +3130,73 @@ mod tests {
         }
     }
 
-    /// A one-thread pool for the tests that hold the tied draw.
-    fn pool_with(limits: DocLimits) -> crate::docs::pool::DocPool {
-        crate::docs::pool::DocPool::new(1, limits).unwrap()
+    /// A one-thread pool whose tied draw signals the returned receiver when it is entered, and
+    /// then holds (`hold_tied_draw`); `key` is unique to the test.
+    fn held_pool(
+        key: u64,
+        call_timeout: std::time::Duration,
+    ) -> (
+        crate::docs::pool::DocPool,
+        tokio::sync::mpsc::UnboundedReceiver<()>,
+    ) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        TIED_ENTERED.lock().unwrap().push((key, tx));
+        let limits = DocLimits {
+            call_timeout,
+            max_input_bytes: key,
+            ..DocLimits::default()
+        };
+        (crate::docs::pool::DocPool::new(1, limits).unwrap(), rx)
+    }
+
+    /// Waits for the signal that the tied draw was entered, bounded only to end a hung test.
+    async fn entered(rx: &mut tokio::sync::mpsc::UnboundedReceiver<()>) {
+        let wait = tokio::time::timeout(std::time::Duration::from_secs(300), rx.recv());
+        wait.await
+            .expect("the tied draw was never entered")
+            .unwrap();
     }
 
     #[tokio::test]
     async fn a_finished_baseline_is_returned_when_the_tied_draw_outlasts_the_pool_deadline() {
-        let limits = DocLimits {
-            call_timeout: std::time::Duration::from_secs(3),
-            max_input_bytes: HOLD_UNTIL_STOPPED,
-            ..DocLimits::default()
-        };
-        let pool = pool_with(limits);
+        let call_timeout = std::time::Duration::from_secs(30);
+        let (pool, mut rx) = held_pool(123_456_789, call_timeout);
         let c = repro();
-        // The tied draw is held until the 3 s call deadline stops it; the baseline is done by then.
-        let rendered = pool
-            .run(
-                crate::ids::WorkspaceId::new(),
-                &tokio_util::sync::CancellationToken::new(),
-                None,
-                move |limits| render_pdf_report(&c, &[], limits),
-            )
-            .await
-            .expect("the finished baseline stands");
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let run = pool.run(
+            crate::ids::WorkspaceId::new(),
+            &cancel,
+            None,
+            move |limits| render_pdf_report(&c, &[], limits),
+        );
+        // Once the held tied draw is entered, the clock jumps past the call deadline.
+        let expire = async {
+            entered(&mut rx).await;
+            tokio::time::pause();
+            tokio::time::advance(call_timeout + std::time::Duration::from_secs(1)).await;
+        };
+        let (rendered, ()) = tokio::join!(run, expire);
+        let rendered = rendered.expect("the finished baseline stands");
         assert_eq!(blocks_of(&rendered), MAIN_REPRO);
     }
 
     #[tokio::test]
     async fn an_explicit_cancel_during_the_tied_draw_is_cancelled() {
-        let limits = DocLimits {
-            max_input_bytes: HOLD_UNTIL_STOPPED,
-            ..DocLimits::default()
-        };
-        let pool = pool_with(limits);
+        let (pool, mut rx) = held_pool(123_456_790, std::time::Duration::from_secs(30));
         let cancel = tokio_util::sync::CancellationToken::new();
         let c = repro();
-        let stopper = cancel.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
-            stopper.cancel();
-        });
-        let result = pool
-            .run(
-                crate::ids::WorkspaceId::new(),
-                &cancel,
-                None,
-                move |limits| render_pdf_report(&c, &[], limits),
-            )
-            .await;
+        let run = pool.run(
+            crate::ids::WorkspaceId::new(),
+            &cancel,
+            None,
+            move |limits| render_pdf_report(&c, &[], limits),
+        );
+        // The cancel comes only after the tied draw is entered.
+        let stop = async {
+            entered(&mut rx).await;
+            cancel.cancel();
+        };
+        let (result, ()) = tokio::join!(run, stop);
         assert_eq!(result, Err(DocError::Cancelled));
     }
 }

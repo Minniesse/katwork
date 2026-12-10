@@ -1431,6 +1431,28 @@ fn every_enclosing_bracket_pair_counts_for_an_address() {
 }
 
 #[test]
+fn a_long_bracketed_file_name_and_a_nested_question_are_judged_by_their_own_tokens() {
+    // The outer pair opens more than 200 code points before the range: still its file name.
+    let long = format!(
+        "docs/({} [1 ม.ค. 2569\u{2013}31 ธ.ค. 2569] ฉบับร่าง).pdf",
+        "ร่าง ".repeat(45)
+    );
+    assert_eq!(month_date_ranges(&long), [], "{long}");
+    // A question mark that ends a sentence is not a URL query, also with a closer after it.
+    for text in [
+        "(รอบ [1 ม.ค. 2569\u{2013}31 ธ.ค. 2569 ภาพรวม]? ฉบับร่าง)",
+        "(รอบ [1 ม.ค. 2569\u{2013}31 ธ.ค. 2569]?)",
+    ] {
+        assert!(!month_date_ranges(text).is_empty(), "{text}");
+    }
+    // A `?` inside a token is a query.
+    assert_eq!(
+        month_date_ranges("(รอบ [1 ม.ค. 2569\u{2013}31 ธ.ค. 2569]?a=1)"),
+        []
+    );
+}
+
+#[test]
 fn a_chain_joined_by_a_slash_has_no_month_date_range() {
     // The scanner reads `1ม.ค.69/2ม.ค.69` as an interval: two dates, not one endpoint.
     for text in [
