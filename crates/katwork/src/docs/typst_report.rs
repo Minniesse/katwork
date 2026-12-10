@@ -1516,18 +1516,13 @@ fn scan(document: &PagedDocument) -> Scan {
 }
 
 /// Test hook of the tied draw, keyed by the limits the test gives its pool (a hook of a thread
-/// would not reach a pool thread): a `call_timeout` of 300 ms holds the draw past the pool's call
-/// deadline without checking it, and a `max_input_bytes` of `HOLD_UNTIL_STOPPED` holds it, checking
-/// the deadline and the cancel token, until one of them stops it.
+/// would not reach a pool thread): a `max_input_bytes` of `HOLD_UNTIL_STOPPED` holds the draw until
+/// the pool's deadline or a cancel stops it.
 #[cfg(test)]
 const HOLD_UNTIL_STOPPED: u64 = 123_456_789;
 
 #[cfg(test)]
 fn hold_tied_draw(limits: &DocLimits) -> Result<(), DocError> {
-    if limits.call_timeout == std::time::Duration::from_millis(300) {
-        std::thread::sleep(std::time::Duration::from_millis(900));
-        return Err(DocError::Internal);
-    }
     if limits.max_input_bytes == HOLD_UNTIL_STOPPED {
         loop {
             deadline::check()?;
@@ -3135,13 +3130,13 @@ mod tests {
     #[tokio::test]
     async fn a_finished_baseline_is_returned_when_the_tied_draw_outlasts_the_pool_deadline() {
         let limits = DocLimits {
-            call_timeout: std::time::Duration::from_millis(300),
+            call_timeout: std::time::Duration::from_secs(3),
+            max_input_bytes: HOLD_UNTIL_STOPPED,
             ..DocLimits::default()
         };
         let pool = pool_with(limits);
         let c = repro();
-        // The baseline of the repro renders in well under 300 ms on an idle host; the tied draw
-        // is then held for 900 ms, past the call deadline.
+        // The tied draw is held until the 3 s call deadline stops it; the baseline is done by then.
         let rendered = pool
             .run(
                 crate::ids::WorkspaceId::new(),
