@@ -1,21 +1,44 @@
 """Check both Cargo workspaces and export their RustSec IDs for issue reporting."""
+from datetime import date, datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
 import sys
+import tomllib
 
 
 def check_ignores(entries, today):
-    raise NotImplementedError
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError(f"an advisory ignore needs a reason, issue and expiry: {entry!r}")
+        reason = entry.get("reason", "")
+        if not re.search(r"#[1-9][0-9]*\b", reason) or not re.search(r"[a-zA-Z]", reason):
+            raise ValueError(f"{entry['id']} needs a reason and tracking issue")
+        try:
+            expiry = date.fromisoformat(entry.get("expiry", ""))
+        except (TypeError, ValueError) as error:
+            raise ValueError(f"{entry['id']} needs an absolute expiry date") from error
+        if expiry > today + timedelta(days=90):
+            raise ValueError(f"{entry['id']} expires more than 90 days from today")
 
 
 def advisory_ids(diagnostics):
-    raise NotImplementedError
-
-
-self_test = None
+    ids = set()
+    for diagnostic in diagnostics:
+        fields = diagnostic["fields"]
+        if diagnostic["type"] != "diagnostic" or fields["severity"] not in ("error", "warning"):
+            continue
+        if "advisory" in fields:
+            advisory = fields["advisory"]["id"]
+            if not re.fullmatch(r"RUSTSEC-[0-9]{4}-[0-9]{4,}", advisory):
+                raise ValueError(f"unexpected RustSec ID: {advisory!r}")
+            ids.add(advisory)
+    return ids
 
 
 def self_test():
-    from datetime import date
-
     today = date(2026, 12, 10)
     entry = {"id": "RUSTSEC-2026-0367", "reason": "Reader unused, see #167", "expiry": "2027-03-10"}
     check_ignores([entry], today)
@@ -42,5 +65,34 @@ def self_test():
     raise AssertionError("accepted invalid RustSec ID")
 
 
-if __name__ == "__main__" and sys.argv[1:] == ["--self-test"]:
-    self_test()
+def scan():
+    with Path("deny.toml").open("rb") as config:
+        check_ignores(tomllib.load(config)["advisories"].get("ignore", []), datetime.now(timezone.utc).date())
+
+    ids = set()
+    failed = False
+    for manifest in ("Cargo.toml", "fuzz/Cargo.toml"):
+        print(f"Checking advisories for {manifest}", flush=True)
+        result = subprocess.run([
+            "cargo", "deny", "--all-features", "--locked", "--manifest-path", manifest,
+            "--config", "deny.toml", "--format", "json", "check", "advisories",
+        ], text=True, stderr=subprocess.PIPE)
+        print(result.stderr, end="", file=sys.stderr)
+        failed |= result.returncode != 0
+        try:
+            ids.update(advisory_ids(json.loads(line) for line in result.stderr.splitlines()))
+        except (ValueError, KeyError) as error:
+            print(f"Invalid cargo-deny output for {manifest}: {error}", file=sys.stderr)
+            failed = True
+
+    if output := os.environ.get("GITHUB_OUTPUT"):
+        with open(output, "a", encoding="utf-8") as out:
+            print("ids=" + " ".join(sorted(ids)), file=out)
+    return int(failed)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--self-test"]:
+        self_test()
+    else:
+        sys.exit(scan())
