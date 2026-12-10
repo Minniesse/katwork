@@ -173,6 +173,7 @@ async fn workspace_read_does_not_mark_effects_started(opts: PgPoolOptions, conn:
 struct HangOnce {
     inner: Arc<dyn BlobStore>,
     reads: AtomicUsize,
+    tool_timeout: Duration,
 }
 #[async_trait]
 impl BlobStore for HangOnce {
@@ -184,6 +185,10 @@ impl BlobStore for HangOnce {
     }
     async fn read(&self, blob: &BlobRef, max_bytes: u64) -> Result<Vec<u8>, KatError> {
         if self.reads.fetch_add(1, Ordering::SeqCst) == 0 {
+            // Expire this dispatch only after its SQL lookup has reached the blob.
+            let clock = Clock::pause();
+            tokio::time::advance(self.tool_timeout).await;
+            drop(clock);
             futures::future::pending::<()>().await;
         }
         self.inner.read(blob, max_bytes).await
@@ -207,7 +212,14 @@ async fn workspace_read_timeout_retries_once_like_read(
     let pool = crate::pool::patient(opts, conn).await;
     let mut h = Harness::new(pool, vec![]).await;
     let dir = TestDir::new();
-    let core = files::core(&h.pool, &dir, DocLimits::default());
+    h.limits.tool_timeout = Duration::from_secs(120);
+    // The pool converts its std-clock deadline to Tokio time. Allow for the clock
+    // advance on the first attempt plus the retry's full dispatch window.
+    let limits = DocLimits {
+        call_timeout: 2 * h.limits.tool_timeout,
+        ..DocLimits::default()
+    };
+    let core = files::core(&h.pool, &dir, limits);
     let file = files::upload(
         &h.pool,
         &*core.blobs,
@@ -222,6 +234,7 @@ async fn workspace_read_timeout_retries_once_like_read(
     let hang = Arc::new(HangOnce {
         inner: core.blobs.clone(),
         reads: AtomicUsize::new(0),
+        tool_timeout: h.limits.tool_timeout,
     });
     let deps = ToolDeps {
         blobs: hang.clone(),
@@ -229,14 +242,10 @@ async fn workspace_read_timeout_retries_once_like_read(
     };
     allow(&mut h, &["read_file"]).await;
     h.tools.register(Arc::new(ReadFile::new(deps))).unwrap();
-    script(
-        &mut h,
-        vec![turn("", vec![read("a", file)]), turn("ok", vec![])],
-    );
-    // Real time: the pool's call timer runs on the std clock, which a paused tokio clock would
-    // leave behind. The loop's own timeout fires on the hung blob read, and the retry must finish
-    // inside the same limit, so it is far above what a loaded runner needs for one read.
-    h.limits.tool_timeout = Duration::from_secs(5);
+    h.fake = FakeProvider::scripted(vec![turn("", vec![read("a", file)]), turn("ok", vec![])]);
+    let mut e = entry(&h.fake);
+    e.timeouts = ModelTimeouts::LOCAL;
+    h.models = Registry::from_entries(vec![(e, Arc::new(h.fake.clone()))]);
     let facts = h.run().await.unwrap();
     assert_eq!(facts.final_text.as_deref(), Some("ok"));
     assert_eq!(hang.reads.load(Ordering::SeqCst), 2);
