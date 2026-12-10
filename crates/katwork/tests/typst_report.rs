@@ -3919,3 +3919,25 @@ fn a_nested_bracketed_file_name_and_nested_prose_are_tied_as_they_should() {
         .sum();
     assert_eq!(whole, 6, "{lines:?}");
 }
+
+#[test]
+fn a_quoted_unspaced_month_range_keeps_both_quoted_dates_whole() {
+    // The quotes are part of the pieces the tie measures: a date column measured without them
+    // is too narrow, and the row crosses its rule (`overflow`).
+    let text = "\u{201C}1ม.ค.2569\u{2013}31ธ.ค.2569\u{201D}";
+    for width in [6, 8] {
+        let cells: Vec<Value> = (0..width).map(|_| json!([text])).collect();
+        let c = content(json!([{"type": "table", "header": [], "rows": [cells]}]));
+        let rendered = render_pdf_report(&c, &[], &DocLimits::default())
+            .unwrap_or_else(|e| panic!("{width} columns: {e:?}"));
+        let lines = lines_of(&pdf_text(&rendered.bytes));
+        for date in ["\u{201C}1ม.ค.2569", "31ธ.ค.2569\u{201D}"] {
+            let whole: usize = lines
+                .iter()
+                .flat_map(|l| l.split('\n'))
+                .map(|l| key(l).matches(&key(date)).count())
+                .sum();
+            assert_eq!(whole, width, "{width}: {date}: {lines:?}");
+        }
+    }
+}
