@@ -10,6 +10,12 @@ import tomllib
 
 
 ISSUE_REF = re.compile(r"(?:[\w.-]+/[\w.-]+)?#[1-9][0-9]*\b")
+TRACKING_PHRASE = re.compile(
+    r"(?:\b(?:see(?:\s+also)?|related(?:\s+to)?|cf\.)\s+)?"
+    r"(?:\b(?:the\s+)?(?:github\s+)?(?:issues?|tickets?)\s+)?"
+    rf"\[?{ISSUE_REF.pattern}\]?",
+    re.IGNORECASE,
+)
 REFERENCE_WORDS = set(
     "see also refer to ref refs reference references tracked tracking in at by "
     "the issue issues ticket tickets and or for details".split()
@@ -22,7 +28,7 @@ def check_ignores(entries, today):
             raise ValueError(f"an advisory ignore needs a reason, issue and expiry: {entry!r}")
         reason = entry.get("reason", "")
         rationale = re.sub(r"https?://[^\s)]+", " ", reason)
-        words = set(re.findall(r"[^\W\d_]+", ISSUE_REF.sub(" ", rationale).casefold()))
+        words = set(re.findall(r"[^\W\d_]+", TRACKING_PHRASE.sub(" ", rationale).casefold()))
         if not ISSUE_REF.search(reason) or not words.difference(REFERENCE_WORDS):
             raise ValueError(f"{entry['id']} needs a reason and tracking issue")
         try:
