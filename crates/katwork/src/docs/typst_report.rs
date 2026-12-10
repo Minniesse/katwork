@@ -1600,12 +1600,9 @@ pub fn render_pdf_report(
             return first;
         }
         tried.clone_from(&keep);
-        #[cfg(test)]
-        {
-            KEPT.with(|kept| kept.borrow_mut().push(keep.clone()));
-            AT_RETRY.with(|hook| hook.borrow().iter().for_each(|hook| hook()));
-        }
-        match render_once(
+        // The retry is optional: before it, the first error is what a deadline answers with.
+        offer_first(&first);
+        match retry_once(
             content,
             sources,
             limits,
@@ -1625,25 +1622,50 @@ pub fn render_pdf_report(
     // The last resort, reached when the retries ran out with the failure still implicating rows:
     // every cited row of the tables that needed a kept row, so that no table the failure did not
     // touch changes. It is skipped when it would repeat the last retry. As for every retry, only a
-    // render or a deadline ends it: any other error is the first render's.
+    // render or a deadline ends it: any other error is the first render's. (`render_pdf_report`
+    // never reaches the `None`: the loop leaves only after a retry that added rows, so `last`
+    // is a strict superset of `tried`. It stays as a guard, pinned through the helper.)
     let Some(last) = last_resort(&cited, &keep, &tried) else {
         return first;
     };
-    #[cfg(test)]
-    {
-        KEPT.with(|kept| kept.borrow_mut().push(last.clone()));
-        AT_RETRY.with(|hook| hook.borrow().iter().for_each(|hook| hook()));
+    offer_first(&first);
+    let second = retry_once(
+        content,
+        sources,
+        limits,
+        (&specs, &ordinals, &places),
+        &last,
+    );
+    settle(first, second)
+}
+
+/// Offers the first render's error to the pool: if its deadline fires while a retry runs (the
+/// pool does not wait for the job), the caller gets this error, as it would from main's code.
+fn offer_first(first: &Result<Rendered, DocError>) {
+    if let Err(error) = first {
+        deadline::offer_error(*error);
     }
-    settle(
-        first,
-        render_once(
-            content,
-            sources,
-            limits,
-            (&specs, &ordinals, &places),
-            &last,
-        ),
-    )
+}
+
+/// One retry (or the last resort): `render_once` with `keep` whole. A panic in it ends as
+/// `Internal`, which the caller treats as a failure of the retry (the first error stands unless a
+/// row is implicated), not as the report's own.
+fn retry_once(
+    content: &DocContent,
+    sources: &[CitationRow],
+    limits: &DocLimits,
+    (specs, ordinals, places): (&[&ClaimSpec], &[u32], &Places),
+    keep: &BTreeSet<(usize, usize)>,
+) -> Result<Rendered, DocError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        #[cfg(test)]
+        {
+            KEPT.with(|kept| kept.borrow_mut().push(keep.clone()));
+            AT_RETRY.with(|hook| hook.borrow().iter().for_each(|hook| hook()));
+        }
+        render_once(content, sources, limits, (specs, ordinals, places), keep)
+    }))
+    .unwrap_or(Err(DocError::Internal))
 }
 
 /// The result of `render_pdf_report` once a retry (or the last resort) has ended without growing
