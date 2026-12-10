@@ -1,0 +1,83 @@
+name: RustSec advisories
+
+on:
+  schedule:
+    - cron: "43 3 * * *"
+  push:
+    branches: [main]
+  workflow_dispatch:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      ids: ${{ steps.deny.outputs.ids }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+          persist-credentials: false
+      - name: Test advisory issue reporting
+        run: /usr/bin/python3 -IB scripts/tests/advisory-report.py
+      # Compare the merge base to the PR head, including both sides of renames.
+      # GitHub's workflow paths filter examines only the first 300 changed files.
+      - name: Check whether the PR changes dependencies or policy
+        if: github.event_name == 'pull_request'
+        id: changes
+        run: |
+          if git diff --quiet --no-renames HEAD^1...HEAD^2 -- ':(glob)**/Cargo.lock' ':(glob)**/Cargo.toml' deny.toml; then
+            echo 'skip=true' >> "$GITHUB_OUTPUT"
+          else
+            test "$?" -eq 1
+          fi
+      - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2
+        if: steps.changes.outputs.skip != 'true'
+        with:
+          tool: cargo-deny@0.22.1
+          fallback: none
+      - name: Check the root and fuzz lockfiles
+        id: deny
+        if: steps.changes.outputs.skip != 'true'
+        run: |
+          python3 -IB scripts/check-advisories.py --self-test
+          python3 -IB scripts/check-advisories.py
+
+  report:
+    needs: scan
+    if: >-
+      ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+          && needs.scan.outputs.ids != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open one issue per new RustSec ID
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ADVISORIES: ${{ needs.scan.outputs.ids }}
+        shell: bash
+        run: |
+          for id in $ADVISORIES; do
+            title="Advisory: $id"
+            marker="<!-- rustsec-id: $id -->"
+            # Simultaneous reports can both create an issue if both lookups finish before either write.
+            existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=all&per_page=100" |
+              jq -r --arg title "$title" --arg marker "$marker" '
+                .[] | select(.pull_request == null and .user.login == "github-actions[bot]")
+                | select(.title == $title or
+                    ((.body // "" | split("\n")[0] // "" | rtrimstr("\r")) == $marker))
+                | .number')
+            if [[ -n "$existing" ]]; then
+              echo "Already tracked: $id"
+              continue
+            fi
+            printf '%s\n\nReview the affected dependencies and track remediation here.\n\nhttps://rustsec.org/advisories/%s.html\n' "$marker" "$id" > body.md
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file body.md \
+              --label bug --label needs-triage --label sp2a
+          done
