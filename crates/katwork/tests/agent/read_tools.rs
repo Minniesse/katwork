@@ -172,6 +172,7 @@ async fn workspace_read_does_not_mark_effects_started(opts: PgPoolOptions, conn:
 /// A blob store whose first read never returns.
 struct HangOnce {
     inner: Arc<dyn BlobStore>,
+    pool: PgPool,
     reads: AtomicUsize,
     tool_timeout: Duration,
 }
@@ -185,10 +186,12 @@ impl BlobStore for HangOnce {
     }
     async fn read(&self, blob: &BlobRef, max_bytes: u64) -> Result<Vec<u8>, KatError> {
         if self.reads.fetch_add(1, Ordering::SeqCst) == 0 {
-            // Expire this dispatch only after its SQL lookup has reached the blob.
+            // Wait for SQLx's return ping, then hold the only connection until time resumes.
+            let conn = self.pool.acquire().await.unwrap();
             let clock = Clock::pause();
             tokio::time::advance(self.tool_timeout).await;
             drop(clock);
+            drop(conn);
             futures::future::pending::<()>().await;
         }
         self.inner.read(blob, max_bytes).await
@@ -209,7 +212,7 @@ async fn workspace_read_timeout_retries_once_like_read(
     opts: PgPoolOptions,
     conn: PgConnectOptions,
 ) {
-    let pool = crate::pool::patient(opts, conn).await;
+    let pool = crate::pool::patient(opts.max_connections(1), conn).await;
     let mut h = Harness::new(pool, vec![]).await;
     let dir = TestDir::new();
     h.limits.tool_timeout = Duration::from_secs(120);
@@ -233,6 +236,7 @@ async fn workspace_read_timeout_retries_once_like_read(
     .id;
     let hang = Arc::new(HangOnce {
         inner: core.blobs.clone(),
+        pool: h.pool.clone(),
         reads: AtomicUsize::new(0),
         tool_timeout: h.limits.tool_timeout,
     });
