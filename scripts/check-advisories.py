@@ -79,6 +79,20 @@ def self_test():
     finding = {"type": "diagnostic", "fields": {"severity": "error", "advisory": {"id": entry["id"]}}}
     ignored = {"type": "diagnostic", "fields": {"severity": "note", "advisory": {"id": "RUSTSEC-2024-0436"}}}
     unused = {"type": "diagnostic", "fields": {"severity": "warning", "code": "advisory-not-detected"}}
+    # A stale lock file fails the scan, and the failure names scripts/sync-locks.sh.
+    def stale(*args, **kwargs):
+        return subprocess.CompletedProcess(
+            args, 101, stderr="error: cannot update the lock file fuzz/Cargo.lock because --locked was passed\n")
+    import contextlib, io  # kept here: imports are not tests, this block is
+    errors = io.StringIO()
+    saved = os.environ.pop("GITHUB_OUTPUT", None)  # the fake scan must not write step outputs
+    with contextlib.redirect_stderr(errors), contextlib.redirect_stdout(io.StringIO()):
+        status = scan(run=stale)
+    if saved is not None:
+        os.environ["GITHUB_OUTPUT"] = saved
+    assert status == 1, status
+    assert "scripts/sync-locks.sh" in errors.getvalue(), errors.getvalue()
+
     summary = {"type": "summary", "fields": {"advisories": {"errors": 1}}}
     assert advisory_ids([finding, ignored, unused, summary, finding]) == {entry["id"]}
     try:
