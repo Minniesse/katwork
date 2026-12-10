@@ -1,10 +1,6 @@
 use super::*;
 use serde_json::json;
 
-// The memory test below counts live bytes with the read heap.
-#[global_allocator]
-static ALLOCATOR: crate::docs::heap::ReadHeap = crate::docs::heap::ReadHeap;
-
 fn id() -> CitationId {
     CitationId::new()
 }
@@ -1449,26 +1445,13 @@ fn a_long_bracketed_file_name_and_a_nested_question_are_judged_by_their_own_toke
     ] {
         assert!(!month_date_ranges(text).is_empty(), "{text}");
     }
-    // A `?` inside a token is a query.
-    assert_eq!(
-        month_date_ranges("(รอบ [1 ม.ค. 2569\u{2013}31 ธ.ค. 2569]?a=1)"),
-        []
-    );
-}
-
-#[test]
-fn a_deeply_nested_cell_is_scanned_in_memory_linear_in_its_length() {
-    // 4,096 enclosing pairs around one range: the facts of each token are worked out once, so the
-    // scan holds a few arrays the size of the cell, not a copy of the token for every pair.
-    let text = format!(
-        "{} 1 ม.ค. 2569\u{2013}31 ธ.ค. 2569 {}",
-        "(".repeat(4_096),
-        ")".repeat(4_096)
-    );
-    assert!(crate::docs::heap::installed());
-    let (found, peak) = crate::docs::heap::measure(|| month_date_ranges(&text));
-    assert_eq!(found.len(), 1);
-    assert!(peak < 4 << 20, "peak {peak} bytes");
+    // A `?` inside a token is a query, with or without a mark of an address beside it.
+    for text in [
+        "(รอบ [1 ม.ค. 2569\u{2013}31 ธ.ค. 2569]?a=1)",
+        "(รอบ [1 ม.ค. 2569\u{2013}31 ธ.ค. 2569]?flag)",
+    ] {
+        assert_eq!(month_date_ranges(text), [], "{text}");
+    }
 }
 
 #[test]

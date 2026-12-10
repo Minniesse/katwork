@@ -438,6 +438,8 @@ thread_local! {
     static TIMEOUT_TIED_DRAW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static PANIC_TIED_DRAW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static NARROW_TIE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    // The rows kept whole that each tied draw on this thread was given.
+    static TIED_KEEP: std::cell::RefCell<Vec<BTreeSet<(usize, usize)>>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 // Compiles `draw` has made on this thread: a test counts the layouts a report cost.
@@ -1681,6 +1683,7 @@ fn draw(
     DRAWS.with(|draws| draws.set(draws.get() + 1));
     #[cfg(test)]
     if !tie.is_empty() {
+        TIED_KEEP.with(|kept| kept.borrow_mut().push(keep.clone()));
         hold_tied_draw(limits)?;
         if FAIL_TIED_DRAW.with(|hook| hook.get()) {
             return Err(DocError::Internal);
@@ -2652,6 +2655,20 @@ mod tests {
         // the retry is one render: never a third. The dates of this table are ranges, so the
         // report also gets the one tied draw (#280), after the recovery: five draws.
         assert_eq!(DRAWS.with(|draws| draws.get()), 5);
+    }
+
+    #[test]
+    fn the_tied_draw_keeps_whole_the_rows_the_recovery_kept() {
+        // The table needs #295's retry (a cited row a page splits) and holds date ranges, so the
+        // tied draw runs after it: with the rows the retry kept whole, never with none.
+        let (content, sources) = cited_table(24);
+        KEPT.with(|kept| kept.borrow_mut().clear());
+        TIED_KEEP.with(|kept| kept.borrow_mut().clear());
+        render_pdf_report(&content, &sources, &DocLimits::default()).expect("the report renders");
+        let retried = KEPT.with(|kept| kept.borrow().clone());
+        let tied = TIED_KEEP.with(|kept| kept.borrow().clone());
+        assert!(!retried.is_empty() && !retried[0].is_empty(), "{retried:?}");
+        assert_eq!(tied, vec![retried.last().unwrap().clone()]);
     }
 
     #[test]
