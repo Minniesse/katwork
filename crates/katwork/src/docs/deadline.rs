@@ -54,6 +54,93 @@ pub fn scope<T>(
     f()
 }
 
+/// What a job has already settled on and may still improve: a finished result (`offer`) or the
+/// error it would return as things stand (`offer_error`). The pool returns it if the job is then
+/// stopped by its deadline (not by a cancel), so a deadline never throws away an answer the job
+/// already has.
+pub type Early = std::sync::Arc<std::sync::Mutex<Option<Offered>>>;
+
+/// One offer: the job's output (any type, the pool downcasts it) or an error.
+pub type Offered = Result<Box<dyn std::any::Any + Send>, DocError>;
+
+thread_local! {
+    static EARLY: RefCell<Option<Early>> = const { RefCell::new(None) };
+}
+
+/// A new, empty slot for `with_early`.
+pub fn early_slot() -> Early {
+    std::sync::Arc::default()
+}
+
+/// Runs `f` with `slot` as this thread's early result, and removes it after `f`.
+pub fn with_early<T>(slot: Early, f: impl FnOnce() -> T) -> T {
+    let outer = EARLY.with_borrow_mut(|early| early.replace(slot));
+    struct Back(Option<Early>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            let outer = self.0.take();
+            EARLY.with_borrow_mut(|early| *early = outer);
+        }
+    }
+    let _back = Back(outer);
+    f()
+}
+
+/// Whether this job is past the point where the pool stops it: cancelled or past its deadline
+/// (the pool's own cutoff is the same instant). Counts no check.
+fn cut_off() -> bool {
+    SCOPE.with_borrow(|scope| {
+        scope.as_ref().is_some_and(|scope| {
+            scope
+                .cancel
+                .as_ref()
+                .is_some_and(CancellationToken::is_cancelled)
+                || scope.expire_after.is_some_and(|after| scope.checks > after)
+                || Instant::now() >= scope.deadline
+        })
+    })
+}
+
+/// Stores `offered` unless the job is past its cutoff, checked while the slot is locked: the pool
+/// takes the slot under the same lock, so an offer is either there before the pool looks or not
+/// accepted at all.
+fn put(offered: Offered) {
+    EARLY.with_borrow(|early| {
+        if let Some(slot) = early {
+            let mut slot = slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !cut_off() {
+                *slot = Some(offered);
+            }
+        }
+    });
+}
+
+/// Offers `value`, the job's output, as its result for the case that the job is stopped by its
+/// deadline before it returns; the last offer stands. Nothing outside a pool job.
+pub fn offer<T: std::any::Any + Send>(value: T) {
+    put(Ok(Box::new(value)));
+}
+
+/// Offers `error` as the job's result for the same case: the error the job would return now, if
+/// what it still does fails or does not finish.
+pub fn offer_error(error: DocError) {
+    put(Err(error));
+}
+
+/// The result offered in `slot`: an error, or the output if it is a `T`.
+pub fn take_early<T: std::any::Any>(slot: &Early) -> Option<Result<T, DocError>> {
+    let offered = slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()?;
+    match offered {
+        Err(error) => Some(Err(error)),
+        Ok(value) => value.downcast::<T>().ok().map(|value| Ok(*value)),
+    }
+}
+
 /// `Ok` outside a scope (the fuzz targets run readers without a pool), `Err(Cancelled)` once the
 /// scope's token is cancelled, `Err(Timeout)` once its deadline has passed, and
 /// `Err(TooComplex("memory"))` once the job holds more than its `max_read_bytes`.
@@ -98,4 +185,38 @@ pub fn expire_after_checks(n: u32) {
 #[doc(hidden)]
 pub fn checks_made() -> u32 {
     SCOPE.with_borrow(|scope| scope.as_ref().map_or(0, |scope| scope.checks))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What `take_early` finds after `offer_error` ran in a scope that ends at `deadline`.
+    fn offered_in(
+        deadline: Instant,
+        cancel: Option<CancellationToken>,
+    ) -> Option<Result<(), DocError>> {
+        let slot = early_slot();
+        with_early(slot.clone(), || {
+            scope(deadline, cancel, u64::MAX, || {
+                offer_error(DocError::Malformed("claim_unreadable"));
+            });
+        });
+        take_early::<()>(&slot)
+    }
+
+    #[test]
+    fn an_offer_after_the_cutoff_is_not_kept() {
+        let far = Instant::now() + std::time::Duration::from_secs(3600);
+        assert_eq!(
+            offered_in(far, None),
+            Some(Err(DocError::Malformed("claim_unreadable")))
+        );
+        // The deadline passed: the pool stops at this instant, so the offer is too late.
+        assert_eq!(offered_in(Instant::now(), None), None);
+        // The caller cancelled.
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        assert_eq!(offered_in(far, Some(cancelled)), None);
+    }
 }
