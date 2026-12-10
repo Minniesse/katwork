@@ -22,8 +22,8 @@ use super::pdf_layer::StrayMarks;
 use super::{
     Block, DocError, DocLimits, Locator, MediaKind, PageInfo, Rendered,
     content::{
-        ContentBlock, DocContent, Inline, PlacedClaim, UNIT_WINDOW, WrittenContent, block_runs,
-        cited_ordinals, claim_specs, clean_text, first_stray_in_run, is_bidi_control,
+        ClaimSpec, ContentBlock, DocContent, Inline, PlacedClaim, UNIT_WINDOW, WrittenContent,
+        block_runs, cited_ordinals, claim_specs, clean_text, first_stray_in_run, is_bidi_control,
         uncited_claims, unit_len,
     },
     deadline,
@@ -190,7 +190,7 @@ fn ends_run(c: char) -> bool {
 /// unbreakable run wider than its line runs off the page, where the reader hides it. The
 /// zero-width space is invisible to `match_key`, so a claim still reads back whole.
 fn soften(text: &str, fit: usize) -> String {
-    soften_runs(text, fit, false, false)
+    soften_runs(text, fit, false, Draw::Old)
 }
 
 /// `text` with a zero-width space before a Thai syllable (a consonant or a leading vowel) or a
@@ -418,25 +418,106 @@ fn join_figure_units(text: &str) -> String {
     out
 }
 
+/// Which text of a table cell a draw of its table uses (`soften_runs`, `cell_figures`): `Old` is
+/// what every draw used before #275, the only one a retry uses; `New` is the first draw of a
+/// table without room (#275): a date range may break after its dash and a Thai digit belongs to
+/// its figure; `Tied` is `New` and also each date range with a Thai month name, as two dates
+/// that never break inside (#280), which the template draws only where their widths fit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Draw {
+    Old,
+    New,
+    Tied,
+}
+
 /// `soften`, but with `keep_figures` a figure is never given a break, however long: a table
 /// cell must not split a number into two. A figure wider than the page then runs off it, and
-/// the overflow check after the export refuses the report. `new` (with `keep_figures`) is the
-/// text of the first draw of a table without room: a date range may break after its dash and a
-/// Thai digit belongs to its figure (#275). Every other draw uses `new` false, the text as it was
-/// before, so that a table which drew then draws still.
-fn soften_runs(text: &str, fit: usize, keep_figures: bool, new: bool) -> String {
+/// the overflow check after the export refuses the report. `draw` says which text of the cell.
+fn soften_runs(text: &str, fit: usize, keep_figures: bool, draw: Draw) -> String {
+    if !keep_figures {
+        return soften_clusters(text, fit, false, Draw::Old);
+    }
+    cell_segments(text, draw)
+        .into_iter()
+        .map(|segment| match segment {
+            Segment::Plain(plain) => soften_clusters(&plain, fit, true, draw),
+            Segment::Range(first, second) => format!("{first}\u{200B}{second}"),
+        })
+        .collect()
+}
+
+/// A stretch of the text of a table cell: text the break rules read run by run, or a date range
+/// with a Thai month name in it, as its two dates (the first ends with the dash).
+enum Segment {
+    Plain(String),
+    Range(String, String),
+}
+
+/// The stretches of a table cell. A zero-width character inside a figure is a place Typst may
+/// break it, and the scanner reads the figure through it (`1<ZWSP>234`): in a cell it is dropped,
+/// which `match_key` ignores. With `Draw::Tied` each date range written with a Thai month name
+/// (`1 \u{0E21}.\u{0E04}. 2569\u{2013}31 \u{0E18}.\u{0E04}. 2569`) is a stretch of its own: its spaces are no-break spaces, so each date
+/// stays on one line.
+fn cell_segments(text: &str, draw: Draw) -> Vec<Segment> {
+    let joined = join_figure_units(&drop_joined_zero_widths(text));
+    let ranges = if draw == Draw::Tied {
+        super::content::month_date_ranges(&joined)
+    } else {
+        Vec::new()
+    };
+    if ranges.is_empty() {
+        return vec![Segment::Plain(joined)];
+    }
+    let chars: Vec<char> = joined.chars().collect();
+    let tie = |part: &[char]| -> String {
+        part.iter()
+            .map(|&c| if c.is_whitespace() { '\u{A0}' } else { c })
+            .collect()
+    };
+    let mut out = Vec::new();
+    let mut from = 0;
+    let limits: Vec<usize> = ranges
+        .iter()
+        .map(|r| r.0)
+        .skip(1)
+        .chain([chars.len()])
+        .collect();
+    for ((start, stop, after), limit) in ranges.into_iter().zip(limits) {
+        // What touches the range (a bracket, a quote, a comma) goes with its date.
+        let mut start = start;
+        while start > from && !chars[start - 1].is_whitespace() {
+            start -= 1;
+        }
+        let mut stop = stop;
+        while stop < limit && !chars[stop].is_whitespace() {
+            stop += 1;
+        }
+        if start > from {
+            out.push(Segment::Plain(chars[from..start].iter().collect()));
+        }
+        // The spaces after the dash stay ordinary spaces, where the line breaks.
+        let dash = (start..after)
+            .rev()
+            .find(|&i| !chars[i].is_whitespace())
+            .map_or(start, |i| i + 1);
+        out.push(Segment::Range(
+            tie(&chars[start..dash]) + &chars[dash..after].iter().collect::<String>(),
+            tie(&chars[after..stop]),
+        ));
+        from = stop;
+    }
+    if from < chars.len() {
+        out.push(Segment::Plain(chars[from..].iter().collect()));
+    }
+    out
+}
+
+/// `soften_runs` over text that `cell_segments` has already prepared.
+fn soften_clusters(text: &str, fit: usize, keep_figures: bool, draw: Draw) -> String {
     use unicode_segmentation::UnicodeSegmentation;
+    let new = draw != Draw::Old;
     let mut out = String::with_capacity(text.len());
     let mut run: Vec<&str> = Vec::new();
-    // A zero-width character inside a figure is a place Typst may break it, and the scanner reads
-    // the figure through it (`1<ZWSP>234`): in a cell it is dropped, which `match_key` ignores.
-    let joined;
-    let text = if keep_figures {
-        joined = join_figure_units(&drop_joined_zero_widths(text));
-        joined.as_str()
-    } else {
-        text
-    };
     let flush = |run: &mut Vec<&str>, out: &mut String| {
         if run.len() > fit && keep_figures && run.iter().any(|c| c.chars().any(|c| c.is_numeric()))
         {
@@ -555,13 +636,13 @@ const CELL_INSET_PT: f64 = 2.0;
 /// Average glyph width of a wide-ish Latin character, in ems.
 const GLYPH_EMS: f64 = 1.0;
 
-fn inlines_value(inlines: &[Inline], fit: usize, keep_figures: bool, new: bool) -> Value {
+fn inlines_value(inlines: &[Inline], fit: usize, keep_figures: bool, draw: Draw) -> Value {
     inlines
         .iter()
         .map(|inline| match inline {
-            Inline::Text(text) => json!(soften_runs(text, fit, keep_figures, new)),
+            Inline::Text(text) => json!(soften_runs(text, fit, keep_figures, draw)),
             Inline::Claim(c) => {
-                json!({"claim": {"text": soften_runs(&c.claim.text, fit, keep_figures, new), "cite": c.claim.cite}})
+                json!({"claim": {"text": soften_runs(&c.claim.text, fit, keep_figures, draw), "cite": c.claim.cite}})
             }
         })
         .collect()
@@ -589,7 +670,7 @@ fn tokens(softened: &str) -> impl Iterator<Item = Vec<String>> + '_ {
 /// widest piece, or of its widest whole token where the table has room for that. `new` is
 /// `soften_runs`'s: the pieces of the first draw of a table without room, else those of every
 /// other draw.
-fn cell_figures(inlines: &[Inline], fit: usize, new: bool) -> Value {
+fn cell_figures(inlines: &[Inline], fit: usize, draw: Draw) -> Value {
     inlines
         .iter()
         .flat_map(|inline| {
@@ -597,13 +678,21 @@ fn cell_figures(inlines: &[Inline], fit: usize, new: bool) -> Value {
                 Inline::Text(text) => (text, false),
                 Inline::Claim(c) => (&c.claim.text, !c.claim.cite.is_empty()),
             };
-            tokens(&soften_runs(text, fit, true, new))
-                // A word with a digit in it, cut at every character, reserves no width: it breaks.
-                .filter(|pieces| {
-                    pieces.iter().any(|p| p.chars().any(char::is_numeric))
-                        && (pieces.len() == 1 || pieces.iter().any(|p| p.chars().count() > 1))
+            cell_segments(text, draw)
+                .into_iter()
+                .flat_map(move |segment| match segment {
+                    // A date range with spaces or Thai letters: its two dates, each whole.
+                    Segment::Range(first, second) => vec![json!([[first, second], cited])],
+                    Segment::Plain(plain) => tokens(&soften_clusters(&plain, fit, true, draw))
+                        // A word with a digit in it, cut at every character, reserves no width: it breaks.
+                        .filter(|pieces| {
+                            pieces.iter().any(|p| p.chars().any(char::is_numeric))
+                                && (pieces.len() == 1
+                                    || pieces.iter().any(|p| p.chars().count() > 1))
+                        })
+                        .map(move |pieces| json!([pieces, cited]))
+                        .collect::<Vec<_>>(),
                 })
-                .map(move |pieces| json!([pieces, cited]))
                 .collect::<Vec<_>>()
         })
         .collect()
@@ -626,17 +715,17 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
     for (index, block) in content.blocks.iter().enumerate() {
         match block {
             ContentBlock::Heading { level, text } => {
-                blocks.push(json!({"type": "heading", "level": level, "text": inlines_value(text, HEADING_FIT, false, false)}));
+                blocks.push(json!({"type": "heading", "level": level, "text": inlines_value(text, HEADING_FIT, false, Draw::Old)}));
             }
             ContentBlock::Paragraph { text } => {
                 blocks.push(
-                    json!({"type": "paragraph", "text": inlines_value(text, BODY_FIT, false, false)}),
+                    json!({"type": "paragraph", "text": inlines_value(text, BODY_FIT, false, Draw::Old)}),
                 );
             }
             ContentBlock::List { ordered, items } => {
                 let items: Vec<Value> = items
                     .iter()
-                    .map(|i| inlines_value(i, BODY_FIT, false, false))
+                    .map(|i| inlines_value(i, BODY_FIT, false, Draw::Old))
                     .collect();
                 blocks.push(json!({"type": "list", "ordered": ordered, "items": items}));
             }
@@ -684,10 +773,10 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
                         for c in first..last {
                             match row.get(c).zip(starts[r].get(c)) {
                                 Some((cell, &at)) => {
-                                    cells.push(inlines_value(cell, fit, true, false));
-                                    cell_figs.push(cell_figures(cell, fit, false));
-                                    cells_new.push(inlines_value(cell, fit, true, true));
-                                    cell_new.push(cell_figures(cell, fit, true));
+                                    cells.push(inlines_value(cell, fit, true, Draw::Old));
+                                    cell_figs.push(cell_figures(cell, fit, Draw::Old));
+                                    cells_new.push(inlines_value(cell, fit, true, Draw::New));
+                                    cell_new.push(cell_figures(cell, fit, Draw::New));
                                     order.extend(at..at + claims_in(cell));
                                 }
                                 None => {
@@ -804,7 +893,7 @@ fn check_cell_figures(content: &DocContent) -> Result<(), DocError> {
             if figure_runs(&text)
                 .iter()
                 .any(|run| run.chars().count() > MAX_CELL_FIGURE_CHARS)
-                || tokens(&soften_runs(&text, 1, true, false))
+                || tokens(&soften_runs(&text, 1, true, Draw::Old))
                     .flatten()
                     .any(|piece| piece.chars().count() > MAX_CELL_FIGURE_CHARS)
             {
@@ -1373,6 +1462,52 @@ fn draw(
     Ok((bytes, extracted, order))
 }
 
+/// Each cited claim on the first page, from the previous claim's, that holds its text and
+/// footnote markers, in the order the template draws them.
+fn place_claims(
+    extracted: &super::Extracted,
+    order: &[usize],
+    specs: &[&ClaimSpec],
+    ordinals: &[u32],
+) -> Result<Vec<PlacedClaim>, DocError> {
+    let pages = PdfPages::new(extracted, true)?;
+    let last = extracted.pages.len() as u32;
+    let mut claims: Vec<Option<PlacedClaim>> = vec![None; specs.len()];
+    let mut page = 1u32;
+    let mut footnote = 0usize;
+    // In the order the template draws the claims: its footnotes are numbered, and its pages
+    // run, in that order.
+    for &index in order {
+        deadline::check()?;
+        let (spec, ordinal) = (specs[index], ordinals[index]);
+        let marks: String = (1..=spec.cite.len())
+            .map(|k| format!("[{}]", footnote + k))
+            .collect();
+        footnote += spec.cite.len();
+        let found = (page..=last)
+            .find(|&p| pages.holds(p, &format!("{}{marks}", spec.text)))
+            .or_else(|| (page..=last).find(|&p| pages.holds(p, &spec.text)))
+            // The drawn text differs from the claim (Thai marks the font stacks into others): the
+            // Kat's own text, so a named refusal.
+            .ok_or(DocError::Malformed("claim_unreadable"))?;
+        page = found;
+        claims[index] = Some(PlacedClaim {
+            ordinal,
+            kind: spec.kind,
+            text: spec.text.clone(),
+            location: format!("page:{found}"),
+            cite: spec.cite.clone(),
+            derive: spec.derive.clone(),
+            cited: true,
+        });
+    }
+    let claims: Vec<PlacedClaim> = claims
+        .into_iter()
+        .collect::<Option<_>>()
+        .ok_or(DocError::Internal)?;
+    Ok(claims)
+}
+
 /// Renders `content` as an A4 PDF/A-2b report, with each citation a footnote after its claim.
 /// In order: refuses more than `MAX_FOOTNOTES` citation references and an estimate far past
 /// `limits.max_output_pages`; compiles (the World's font hook is the deadline's backstop);
@@ -1445,41 +1580,7 @@ pub fn render_pdf_report(
         }
         drawn => drawn?,
     };
-    let pages = PdfPages::new(&extracted, true)?;
-    let last = extracted.pages.len() as u32;
-    let mut claims: Vec<Option<PlacedClaim>> = vec![None; specs.len()];
-    let mut page = 1u32;
-    let mut footnote = 0usize;
-    // In the order the template draws the claims: its footnotes are numbered, and its pages
-    // run, in that order.
-    for &index in &order {
-        deadline::check()?;
-        let (spec, ordinal) = (specs[index], ordinals[index]);
-        let marks: String = (1..=spec.cite.len())
-            .map(|k| format!("[{}]", footnote + k))
-            .collect();
-        footnote += spec.cite.len();
-        let found = (page..=last)
-            .find(|&p| pages.holds(p, &format!("{}{marks}", spec.text)))
-            .or_else(|| (page..=last).find(|&p| pages.holds(p, &spec.text)))
-            // The drawn text differs from the claim (Thai marks the font stacks into others): the
-            // Kat's own text, so a named refusal.
-            .ok_or(DocError::Malformed("claim_unreadable"))?;
-        page = found;
-        claims[index] = Some(PlacedClaim {
-            ordinal,
-            kind: spec.kind,
-            text: spec.text.clone(),
-            location: format!("page:{found}"),
-            cite: spec.cite.clone(),
-            derive: spec.derive.clone(),
-            cited: true,
-        });
-    }
-    let claims: Vec<PlacedClaim> = claims
-        .into_iter()
-        .collect::<Option<_>>()
-        .ok_or(DocError::Internal)?;
+    let claims = place_claims(&extracted, &order, &specs, &ordinals)?;
     let own_pdf = Some(OwnPdf::of(&bytes));
     Ok(Rendered {
         bytes,
@@ -1684,7 +1785,7 @@ mod tests {
         // The renderer's retry would hide a missing reservation, so check the template's input:
         // the figure, which the cell's column is made as wide as; the Thai unit word may break.
         for figure in ["1,000บาท", "๑,๒๓๔บาท", "12,345,678บาท"] {
-            let found = cell_figures(&[Inline::Text(figure.to_owned())], 40, false);
+            let found = cell_figures(&[Inline::Text(figure.to_owned())], 40, Draw::Old);
             let pieces: Vec<String> = found
                 .as_array()
                 .unwrap()

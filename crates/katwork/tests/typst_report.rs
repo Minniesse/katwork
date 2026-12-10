@@ -3730,7 +3730,10 @@ fn an_uneven_table_beside_a_range_is_laid_out_as_before() {
     assert!(text_lines <= 15, "{text_lines}: {lines:?}");
     // The split below is main's (cde1220), read from a run on main: the Approval text of each
     // of the three rows is cut after `committee`.
-    let split = lines.join("\n").matches("Regional planning committee\nreview pending").count();
+    let split = lines
+        .join("\n")
+        .matches("Regional planning committee\nreview pending")
+        .count();
     assert_eq!(split, 3, "{lines:?}");
 }
 
