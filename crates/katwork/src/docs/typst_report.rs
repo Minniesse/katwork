@@ -1840,10 +1840,6 @@ fn render_once(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    };
 
     #[test]
     fn a_long_run_of_letters_costs_the_unit_join_a_bounded_number_of_steps() {
@@ -2536,15 +2532,15 @@ mod tests {
 
     /// `first_error_fixture` through a one-thread `DocPool` whose call timeout is four times the
     /// first render's (at least 5 s), as the product runs it. The job holds its first retry until
-    /// `release` is set: the pool's own deadline, or a cancel, then ends the call while Typst
-    /// is still held. `during_hold` runs once the retry is held, with the cancel token and
-    /// `release`; the pool is returned for a second job.
+    /// `release` is dropped: the pool's own deadline, or a cancel, then ends the call while Typst
+    /// is still held. `during_hold` runs once the retry is held, with the cancel token. The pool
+    /// is returned for a second job.
     async fn pooled_retry_held(
-        during_hold: impl FnOnce(&tokio_util::sync::CancellationToken, &Arc<AtomicBool>),
+        during_hold: impl FnOnce(&tokio_util::sync::CancellationToken),
     ) -> (
         Result<(), DocError>,
         super::super::pool::DocPool,
-        Arc<AtomicBool>,
+        std::sync::mpsc::Sender<()>,
     ) {
         let (content, sources) = first_error_fixture();
         let timer = std::time::Instant::now();
@@ -2555,9 +2551,8 @@ mod tests {
         };
         let pool = super::super::pool::DocPool::new(1, limits).unwrap();
         let cancel = tokio_util::sync::CancellationToken::new();
-        let release = Arc::new(AtomicBool::new(false));
+        let (release, job_release) = std::sync::mpsc::channel::<()>();
         let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
-        let job_release = release.clone();
         let result = {
             let call = pool.run(
                 crate::ids::WorkspaceId::new(),
@@ -2567,12 +2562,8 @@ mod tests {
                     AT_RETRY.with(|hook| {
                         *hook.borrow_mut() = Some(Box::new(move || {
                             let _ = held_tx.send(());
-                            let held_at = std::time::Instant::now();
-                            while !job_release.load(Ordering::SeqCst)
-                                && held_at.elapsed() < std::time::Duration::from_secs(300)
-                            {
-                                std::thread::sleep(std::time::Duration::from_millis(1));
-                            }
+                            // Returns when the test drops `release`.
+                            let _ = job_release.recv();
                         }));
                     });
                     let result = render_pdf_report(&content, &sources, limits).map(|_| ());
@@ -2584,7 +2575,7 @@ mod tests {
             let watch = async {
                 let held = tokio::task::spawn_blocking(move || held_rx.recv());
                 held.await.unwrap().unwrap();
-                during_hold(&cancel, &release);
+                during_hold(&cancel);
                 std::future::pending::<()>().await
             };
             tokio::select! { result = &mut call => result, () = watch => unreachable!() }
@@ -2595,25 +2586,25 @@ mod tests {
     #[tokio::test]
     async fn the_pool_returns_the_first_error_when_its_deadline_fires_during_a_retry() {
         // Nothing ends the held retry but the pool's own call timeout.
-        let (result, _pool, release) = pooled_retry_held(|_, _| {}).await;
-        release.store(true, Ordering::SeqCst);
+        let (result, _pool, release) = pooled_retry_held(|_| {}).await;
+        drop(release);
         assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
     }
 
     #[tokio::test]
     async fn a_caller_cancel_during_a_pooled_retry_returns_cancelled() {
-        let (result, _pool, release) = pooled_retry_held(|cancel, _| cancel.cancel()).await;
-        release.store(true, Ordering::SeqCst);
+        let (result, _pool, release) = pooled_retry_held(|cancel| cancel.cancel()).await;
+        drop(release);
         assert_eq!(result, Err(DocError::Cancelled));
     }
 
     #[tokio::test]
     async fn the_worker_is_free_after_the_pool_returns_the_offered_first_error() {
-        let (result, pool, release) = pooled_retry_held(|_, _| {}).await;
+        let (result, pool, release) = pooled_retry_held(|_| {}).await;
         assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
         // The deadline answered while the job was still held; letting it go, it stops at its
         // next check, and the next job gets the only worker.
-        release.store(true, Ordering::SeqCst);
+        drop(release);
         let next = pool
             .run(
                 crate::ids::WorkspaceId::new(),
