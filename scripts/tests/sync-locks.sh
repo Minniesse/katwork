@@ -21,7 +21,7 @@ python3 -I - "$tmp/reg" <<'PY'
 import hashlib, io, json, sys, tarfile
 root = sys.argv[1]
 lines = []
-for v in ("1.0.0", "1.0.1"):
+for v in ("1.0.0", "1.0.1", "2.0.0"):
     path = f"{root}/crates/dr-{v}.crate"
     with tarfile.open(path, "w:gz") as t:
         for name, data in ((f"dr-{v}/Cargo.toml", f'[package]\nname = "dr"\nversion = "{v}"\nedition = "2021"\n'.encode()),
@@ -46,6 +46,11 @@ mkrepo() {
   printf '[package]\nname = "fz"\nversion = "0.1.0"\nedition = "2021"\n[workspace]\n[dependencies]\ncore = { path = ".." }\ndr = "1"\n' >"$r/fuzz/Cargo.toml"
   : >"$r/src/lib.rs"; : >"$r/fuzz/src/lib.rs"
   (cd "$r" && cargo generate-lockfile && cd fuzz && cargo generate-lockfile) >/dev/null 2>&1
+  if [ "${2:-}" = multi ]; then # root also uses dr 2: product holds dr 1 and dr 2, fuzz (via core) too
+    printf 'dr2 = { package = "dr", version = "2" }\n' >>"$r/Cargo.toml"
+    (cd "$r" && cargo generate-lockfile && cd fuzz && cargo generate-lockfile) >/dev/null 2>&1
+    (cd "$r" && cargo update -p dr@1.0.1 --precise 1.0.0) >/dev/null 2>&1
+  fi
   [ "${2:-}" = drift ] && (cd "$r" && cargo update -p dr --precise 1.0.0) >/dev/null 2>&1
   (cd "$r" && git init -q && git add -A && git -c user.name=t -c user.email=t@example.com commit -qm base) >/dev/null
 }
@@ -74,7 +79,14 @@ sync "$tmp/b"; check "drift is aligned" 0 $?
 mkrepo "$tmp/c" drift
 sed -i 's/^dr = "1"/dr = "=1.0.1"/' "$tmp/c/fuzz/Cargo.toml"
 sync "$tmp/c"; check "unalignable drift fails" nonzero $?
-grep -q 'dr' "$tmp/c/sync.out"; check "unalignable drift names the crate" 0 $?
+grep -q "drifted: dr \['1.0.1'\]" "$tmp/c/sync.out"; check "unalignable drift names the crate and version" 0 $?
+
+# 4b. Several product versions (dr 1.0.0 and 2.0.0), fuzz on dr 1.0.1: only the same-major one fits.
+mkrepo "$tmp/e" multi
+seen=$(cd "$tmp/e" && python3 -IB scripts/check-fuzz-lock.py)
+[[ $seen == *"dr ['1.0.1'], product ['1.0.0', '2.0.0']"* ]]; check "multi-version drift is seen" 0 $?
+sync "$tmp/e"; check "multi-version drift is aligned" 0 $?
+(cd "$tmp/e" && python3 -IB scripts/check-fuzz-lock.py >/dev/null); check "parity holds with two product versions" 0 $?
 
 # 5. A manifest that cannot resolve (missing local path): the script fails with the resolver's error.
 mkrepo "$tmp/d"
