@@ -50,12 +50,7 @@ def advisory_ids(diagnostics):
     return ids
 
 
-STALE_LOCK = "cannot update the lock file"
-SYNC_HINT = "A lock file is out of date: run scripts/sync-locks.sh, review and commit both lock files."
-
-
 def self_test():
-    assert STALE_LOCK in "error: cannot update the lock file fuzz/Cargo.lock because --locked was passed"
     today = date(2026, 12, 10)
     entry = {"id": "RUSTSEC-2026-0367", "reason": "Reader code unused, see #167", "expiry": "2027-03-10"}
     check_ignores([entry], today)
@@ -107,8 +102,6 @@ def scan():
         ], text=True, stderr=subprocess.PIPE)
         print(result.stderr, end="", file=sys.stderr)
         failed |= result.returncode != 0
-        if result.returncode != 0 and STALE_LOCK in result.stderr:
-            print(f"{manifest}: {SYNC_HINT}", file=sys.stderr)
         try:
             ids.update(advisory_ids(json.loads(line) for line in result.stderr.splitlines()))
         except (ValueError, KeyError) as error:
