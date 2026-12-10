@@ -2541,6 +2541,7 @@ mod tests {
     /// is still held. `during_hold` runs once the retry is held, with the cancel token. The pool
     /// is returned for a second job.
     async fn pooled_retry_held(
+        hold_at: &'static std::thread::LocalKey<std::cell::RefCell<Option<Box<dyn Fn()>>>>,
         during_hold: impl FnOnce(&tokio_util::sync::CancellationToken),
     ) -> (
         Result<(), DocError>,
@@ -2564,7 +2565,7 @@ mod tests {
                 &cancel,
                 None,
                 move |limits| {
-                    AT_RETRY.with(|hook| {
+                    hold_at.with(|hook| {
                         *hook.borrow_mut() = Some(Box::new(move || {
                             let _ = held_tx.send(());
                             // Returns when the test drops `release`.
@@ -2572,7 +2573,7 @@ mod tests {
                         }));
                     });
                     let result = render_pdf_report(&content, &sources, limits).map(|_| ());
-                    AT_RETRY.with(|hook| *hook.borrow_mut() = None);
+                    hold_at.with(|hook| *hook.borrow_mut() = None);
                     result
                 },
             );
@@ -2591,21 +2592,30 @@ mod tests {
     #[tokio::test]
     async fn the_pool_returns_the_first_error_when_its_deadline_fires_during_a_retry() {
         // Nothing ends the held retry but the pool's own call timeout.
-        let (result, _pool, release) = pooled_retry_held(|_| {}).await;
+        let (result, _pool, release) = pooled_retry_held(&AT_RETRY, |_| {}).await;
+        drop(release);
+        assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
+    }
+
+    #[tokio::test]
+    async fn the_pool_returns_the_first_error_when_its_deadline_fires_before_the_retry_is_prepared()
+    {
+        // Held right after the first render failed, before the cited rows are scanned.
+        let (result, _pool, release) = pooled_retry_held(&AT_FIRST_ERROR, |_| {}).await;
         drop(release);
         assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
     }
 
     #[tokio::test]
     async fn a_caller_cancel_during_a_pooled_retry_returns_cancelled() {
-        let (result, _pool, release) = pooled_retry_held(|cancel| cancel.cancel()).await;
+        let (result, _pool, release) = pooled_retry_held(&AT_RETRY, |cancel| cancel.cancel()).await;
         drop(release);
         assert_eq!(result, Err(DocError::Cancelled));
     }
 
     #[tokio::test]
     async fn the_worker_is_free_after_the_pool_returns_the_offered_first_error() {
-        let (result, pool, release) = pooled_retry_held(|_| {}).await;
+        let (result, pool, release) = pooled_retry_held(&AT_RETRY, |_| {}).await;
         assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
         // The deadline answered while the job was still held; letting it go, it stops at its
         // next check, and the next job gets the only worker.

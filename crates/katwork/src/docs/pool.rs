@@ -370,4 +370,62 @@ mod tests {
             Poll::Ready(Err(DocError::Malformed("claim_unreadable")))
         );
     }
+
+    #[tokio::test]
+    async fn a_cancel_beats_a_result_that_is_ready_with_it() {
+        // The job has returned and the caller has cancelled before `run` looks at either.
+        let pool = DocPool::new(1, DocLimits::default()).unwrap();
+        let cancel = CancellationToken::new();
+        let (in_tx, in_rx) = mpsc::channel::<()>();
+        let (release, hold) = mpsc::channel::<()>();
+        let call = pool.run(WorkspaceId::new(), &cancel, None, move |_| {
+            let _ = in_tx.send(());
+            // Returns when the test drops `release`.
+            let _ = hold.recv();
+            Ok(1_u8)
+        });
+        let mut call = std::pin::pin!(call);
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(call.as_mut().poll(&mut cx).is_pending());
+        in_rx.recv().unwrap();
+        assert!(call.as_mut().poll(&mut cx).is_pending());
+        cancel.cancel();
+        drop(release);
+        // The worker sends its result, then frees its slot.
+        while pool.shared.threads.available_permits() == 0 {
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            call.as_mut().poll(&mut cx),
+            Poll::Ready(Err(DocError::Cancelled))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_call_timeout_is_the_stop_when_it_came_before_the_caller_deadline() {
+        // The worker started; the call timeout (5 s) and then the caller's deadline (10 s) pass
+        // before `run` polls again. Both are ready at its next poll: the stop is the earlier one.
+        let limits = DocLimits {
+            call_timeout: Duration::from_secs(5),
+            ..DocLimits::default()
+        };
+        let pool = DocPool::new(1, limits).unwrap();
+        let cancel = CancellationToken::new();
+        let at = tokio::time::Instant::now() + Duration::from_secs(10);
+        let (in_tx, in_rx) = mpsc::channel::<()>();
+        let (release, hold) = mpsc::channel::<()>();
+        let call = pool.run(WorkspaceId::new(), &cancel, Some(at), move |_| {
+            let _ = in_tx.send(());
+            let _ = hold.recv();
+            Ok(())
+        });
+        let mut call = std::pin::pin!(call);
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(call.as_mut().poll(&mut cx).is_pending());
+        in_rx.recv().unwrap();
+        tokio::time::advance(Duration::from_secs(11)).await;
+        let stopped = call.as_mut().poll(&mut cx);
+        drop(release);
+        assert_eq!(stopped, Poll::Ready(Err(DocError::CallTimeout)));
+    }
 }
