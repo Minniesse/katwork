@@ -2658,6 +2658,26 @@ mod tests {
     }
 
     #[test]
+    fn a_baseline_that_fails_for_another_reason_than_its_layout_gets_no_tied_draw() {
+        // An unreadable claim is no layout the tied widths could cure: the baseline's one draw is
+        // its answer, though the report holds a date range that offers a tie.
+        let mut sources = Vec::new();
+        let id = CitationId::new();
+        sources.push(cited_row(id));
+        let paragraph = serde_json::json!({"type": "paragraph", "text": [
+            {"claim": {"text": UNREADABLE, "kind": "number", "cite": [id]}}
+        ]});
+        let dates = serde_json::json!({"type": "table", "header": [], "rows": [[
+            ["1 \u{0E21}.\u{0E04}. 2569\u{2013}31 \u{0E18}.\u{0E04}. 2569"], ["x"]
+        ]]});
+        TIED_KEEP.with(|kept| kept.borrow_mut().clear());
+        let (result, draws, _) = render_counted(&report(vec![paragraph, dates]), &sources);
+        assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
+        assert_eq!(draws, 1);
+        assert!(TIED_KEEP.with(|kept| kept.borrow().is_empty()));
+    }
+
+    #[test]
     fn the_tied_draw_keeps_whole_the_rows_the_recovery_kept() {
         // The table needs #295's retry (a cited row a page splits) and holds date ranges, so the
         // tied draw runs after it: with the rows the retry kept whole, never with none.
