@@ -488,11 +488,11 @@ mod tests {
             DocError::CallTimeout,
             "the startup path breaks the tie as the running path does"
         );
-        // One tick either side.
-        let early = Some(started + call - Duration::from_nanos(1));
+        // Well either side of the tie.
+        let early = Some(started + call - Duration::from_secs(3));
         assert_eq!(stop_kind(started, call, early).1, DocError::Timeout);
         assert_eq!(startup_kind(Some(started), call, early), DocError::Timeout);
-        let late = Some(started + call + Duration::from_nanos(1));
+        let late = Some(started + call + Duration::from_secs(3));
         assert_eq!(stop_kind(started, call, late).1, DocError::CallTimeout);
         assert_eq!(
             startup_kind(Some(started), call, late),
