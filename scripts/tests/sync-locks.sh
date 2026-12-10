@@ -20,16 +20,25 @@ mkdir -p "$tmp/reg/crates" "$tmp/reg/idx/2"
 python3 -I - "$tmp/reg" <<'PY'
 import hashlib, io, json, sys, tarfile
 root = sys.argv[1]
-lines = []
-for v in ("1.0.0", "1.0.1", "2.0.0"):
-    path = f"{root}/crates/dr-{v}.crate"
+# name, version, dependencies as (name, requirement)
+CRATES = [("dr", "1.0.0", []), ("dr", "1.0.1", []), ("dr", "2.0.0", []),
+          ("nd", "1.0.0", []), ("nd", "1.0.1", []),
+          ("tw", "1.0.0", [("nd", "1")]), ("tw", "1.0.1", [])]
+index = {}
+for name, v, deps in CRATES:
+    path = f"{root}/crates/{name}-{v}.crate"
+    manifest = f'[package]\nname = "{name}"\nversion = "{v}"\nedition = "2021"\n[dependencies]\n'
+    manifest += "".join(f'{d} = "{req}"\n' for d, req in deps)
     with tarfile.open(path, "w:gz") as t:
-        for name, data in ((f"dr-{v}/Cargo.toml", f'[package]\nname = "dr"\nversion = "{v}"\nedition = "2021"\n'.encode()),
-                           (f"dr-{v}/src/lib.rs", b"")):
-            info = tarfile.TarInfo(name); info.size = len(data); t.addfile(info, io.BytesIO(data))
+        for member, data in ((f"{name}-{v}/Cargo.toml", manifest.encode()), (f"{name}-{v}/src/lib.rs", b"")):
+            info = tarfile.TarInfo(member); info.size = len(data); t.addfile(info, io.BytesIO(data))
     cksum = hashlib.sha256(open(path, "rb").read()).hexdigest()
-    lines.append(json.dumps({"name": "dr", "vers": v, "deps": [], "cksum": cksum, "features": {}, "yanked": False}))
-open(f"{root}/idx/2/dr", "w").write("\n".join(lines) + "\n")
+    index.setdefault(name, []).append(json.dumps({
+        "name": name, "vers": v, "cksum": cksum, "features": {}, "yanked": False,
+        "deps": [{"name": d, "req": req, "features": [], "optional": False, "default_features": True,
+                  "target": None, "kind": "normal"} for d, req in deps]}))
+for name, lines in index.items():
+    open(f"{root}/idx/2/{name}", "w").write("\n".join(lines) + "\n")
 json.dump({"dl": f"file://{root}/crates/{{crate}}-{{version}}.crate"}, open(f"{root}/idx/config.json", "w"))
 PY
 (cd "$tmp/reg/idx" && git init -q && git add -A && git -c user.name=t -c user.email=t@example.com commit -qm index)
@@ -45,7 +54,22 @@ mkrepo() {
   printf '[package]\nname = "core"\nversion = "0.1.0"\nedition = "2021"\n[workspace]\n[dependencies]\ndr = "1"\n' >"$r/Cargo.toml"
   printf '[package]\nname = "fz"\nversion = "0.1.0"\nedition = "2021"\n[workspace]\n[dependencies]\ncore = { path = ".." }\ndr = "1"\n' >"$r/fuzz/Cargo.toml"
   : >"$r/src/lib.rs"; : >"$r/fuzz/src/lib.rs"
-  (cd "$r" && cargo generate-lockfile && cd fuzz && cargo generate-lockfile) >/dev/null 2>&1
+  if [ "${2:-}" = trans ]; then # root on tw 1.0.0 (pulls nd 1.0.0); fuzz resolves tw 1.0.1, which has no deps
+    sed -i 's/^dr = "1"/tw = "1"/' "$r/Cargo.toml" "$r/fuzz/Cargo.toml"
+    (cd "$r" && cargo generate-lockfile && cargo update -p tw --precise 1.0.0 && cargo update -p nd --precise 1.0.0) >/dev/null 2>&1
+    (cd "$r/fuzz" && cargo generate-lockfile) >/dev/null 2>&1
+  elif [ "${2:-}" = git ]; then # a git crate: the root lock holds its first commit, fuzz its second
+    local g="$r.gd"; mkdir -p "$g/src"; : >"$g/src/lib.rs"
+    printf '[package]\nname = "gd"\nversion = "1.0.0"\nedition = "2021"\n' >"$g/Cargo.toml"
+    (cd "$g" && git init -q && git add -A && git -c user.name=t -c user.email=t@example.com commit -qm one && git tag 1.0.0)
+    sed -i "s|^dr = \"1\"|gd = { git = \"file://$g\" }|" "$r/Cargo.toml" "$r/fuzz/Cargo.toml"
+    (cd "$r" && cargo generate-lockfile) >/dev/null 2>&1
+    sed -i 's/1.0.0/1.0.1/' "$g/Cargo.toml"
+    (cd "$g" && git -c user.name=t -c user.email=t@example.com commit -qam two)
+    (cd "$r/fuzz" && cargo generate-lockfile) >/dev/null 2>&1
+  else
+    (cd "$r" && cargo generate-lockfile && cd fuzz && cargo generate-lockfile) >/dev/null 2>&1
+  fi
   if [ "${2:-}" = multi ]; then # root also uses dr 2: product holds dr 1 and dr 2, fuzz (via core) too
     printf 'dr2 = { package = "dr", version = "2" }\n' >>"$r/Cargo.toml"
     (cd "$r" && cargo generate-lockfile && cd fuzz && cargo generate-lockfile) >/dev/null 2>&1
@@ -87,6 +111,21 @@ seen=$(cd "$tmp/e" && python3 -IB scripts/check-fuzz-lock.py)
 [[ $seen == *"dr ['1.0.1'], product ['1.0.0', '2.0.0']"* ]]; check "multi-version drift is seen" 0 $?
 sync "$tmp/e"; check "multi-version drift is aligned" 0 $?
 (cd "$tmp/e" && python3 -IB scripts/check-fuzz-lock.py >/dev/null); check "parity holds with two product versions" 0 $?
+
+# 4c. A repair that brings in new drift: fuzz tw 1.0.1 -> 1.0.0 pulls nd 1.0.1 (root holds nd 1.0.0);
+#     one run must align nd too.
+mkrepo "$tmp/f" trans
+(cd "$tmp/f" && python3 -IB scripts/check-fuzz-lock.py >/dev/null); check "transitive fixture drifts on tw" 1 $?
+sync "$tmp/f"; check "repair that introduces drift converges in one run" 0 $?
+(cd "$tmp/f" && python3 -IB scripts/check-fuzz-lock.py >/dev/null); check "parity holds after the second pass" 0 $?
+
+# 4d. Git-source drift is never rewound by version: fuzz stays on its commit, sync reports and fails.
+mkrepo "$tmp/g" git
+(cd "$tmp/g" && python3 -IB scripts/check-fuzz-lock.py >/dev/null); check "git fixture drifts on gd" 1 $?
+cp "$tmp/g/fuzz/Cargo.lock" "$tmp/g.fuzz.lock"
+sync "$tmp/g"; check "git-source drift fails" nonzero $?
+cmp -s "$tmp/g/fuzz/Cargo.lock" "$tmp/g.fuzz.lock"; check "git-source crate left untouched" 0 $?
+grep -q 'skipped gd' "$tmp/g/sync.out"; check "git-source drift reported as skipped" 0 $?
 
 # 5. A manifest that cannot resolve (missing local path): the script fails with the resolver's error.
 mkrepo "$tmp/d"
