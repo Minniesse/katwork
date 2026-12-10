@@ -1352,8 +1352,6 @@ pub(crate) fn figure_breaks(run: &str, ranges: bool) -> Vec<u32> {
 
 /// The longest date span `range_breaks` looks into (shortcut: a longer one is never split, which
 /// bounds the rescans; raise it when a real date range is longer).
-/// How far from a range the brackets around it are looked for.
-const BRACKET_SPAN_MAX: usize = 200;
 const RANGE_SPAN_MAX: usize = 64;
 
 /// The break after the en or em dash of each date range in `found` (`1/2/2569\u{2013}31/12/2569`),
@@ -1479,6 +1477,17 @@ pub(crate) fn month_date_ranges(text: &str) -> Vec<(usize, usize, usize)> {
                         .any(|w| word.eq_ignore_ascii_case(w))
                 })
     };
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    let mut openers: Vec<usize> = Vec::new();
+    for (i, &c) in chars.iter().enumerate() {
+        if matches!(c, '(' | '[' | '{') {
+            openers.push(i);
+        } else if matches!(c, ')' | ']' | '}')
+            && let Some(open) = openers.pop()
+        {
+            pairs.push((open, i));
+        }
+    }
     let mut out = Vec::new();
     for &(start, stop, _) in found.iter().filter(|f| f.2 == ClaimKind::Date) {
         let (start, stop) = (start as usize, stop as usize);
@@ -1505,54 +1514,31 @@ pub(crate) fn month_date_ranges(text: &str) -> Vec<(usize, usize, usize)> {
                 .take_while(|c| !c.is_whitespace())
                 .collect()
         };
-        let is_open = |c: char| matches!(c, '(' | '[' | '{');
-        let is_close = |c: char| matches!(c, ')' | ']' | '}');
-        // Every enclosing bracket pair, innermost first: the i-th unmatched opener to the left
-        // pairs with the i-th unmatched closer to the right.
-        let mut depth = 0usize;
-        let opens: Vec<usize> = (start.saturating_sub(BRACKET_SPAN_MAX)..start)
-            .rev()
-            .filter(|&i| {
-                if is_close(chars[i]) {
-                    depth += 1;
-                } else if is_open(chars[i]) {
-                    if depth == 0 {
-                        return true;
-                    }
-                    depth -= 1;
-                }
-                false
-            })
+        // Every enclosing bracket pair of the whole cell text, innermost first.
+        let mut enclosing: Vec<(usize, usize)> = pairs
+            .iter()
+            .copied()
+            .filter(|&(open, close)| open < start && close >= stop)
             .collect();
-        depth = 0;
-        let closes: Vec<usize> = (stop..chars.len().min(stop + BRACKET_SPAN_MAX))
-            .filter(|&i| {
-                if is_open(chars[i]) {
-                    depth += 1;
-                } else if is_close(chars[i]) {
-                    if depth == 0 {
-                        return true;
-                    }
-                    depth -= 1;
-                }
-                false
-            })
-            .collect();
-        let mut before = token_before(start);
-        let mut after = token_after(stop);
+        enclosing.sort_by_key(|&(open, _)| std::cmp::Reverse(open));
+        // The tokens next to the range: its own, then those that open and close each pair. A
+        // `?` ends a sentence only at the end of its own token, so each is checked alone.
+        let mut befores = vec![token_before(start)];
+        let mut afters = vec![token_after(stop)];
         // Where a file extension may follow: the end of the token that closes a bracket.
         let mut endings: Vec<String> = Vec::new();
-        for (&open, &close) in opens.iter().zip(&closes) {
-            before = format!("{} {before}", token_before(open + 1));
+        for &(open, close) in &enclosing {
+            befores.push(token_before(open + 1));
             let ending = token_after(close);
-            after = format!("{after} {ending}");
+            afters.push(ending.clone());
             endings.push(ending);
         }
         if endings.is_empty() {
-            endings.push(after.clone());
+            endings.push(afters[0].clone());
         }
-        let outside = format!("{before} {after}");
-        let query = before.contains('?') || after.trim_end_matches('?').contains('?');
+        let outside = format!("{} {}", befores.join(" "), afters.join(" "));
+        let query = befores.iter().any(|t| t.contains('?'))
+            || afters.iter().any(|t| t.trim_end_matches('?').contains('?'));
         let extension = endings.iter().any(|ending| {
             ending
                 .split('.')

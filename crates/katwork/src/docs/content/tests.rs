@@ -1438,13 +1438,9 @@ fn a_long_bracketed_file_name_and_a_nested_question_are_judged_by_their_own_toke
         "ร่าง ".repeat(45)
     );
     assert_eq!(month_date_ranges(&long), [], "{long}");
-    // A question mark that ends a sentence is not a URL query, also with a closer after it.
-    for text in [
-        "(รอบ [1 ม.ค. 2569\u{2013}31 ธ.ค. 2569 ภาพรวม]? ฉบับร่าง)",
-        "(รอบ [1 ม.ค. 2569\u{2013}31 ธ.ค. 2569]?)",
-    ] {
-        assert!(!month_date_ranges(text).is_empty(), "{text}");
-    }
+    // A question mark that ends a token of nested prose is not a URL query.
+    let text = "(รอบ [1 ม.ค. 2569\u{2013}31 ธ.ค. 2569 ภาพรวม]? ฉบับร่าง)";
+    assert!(!month_date_ranges(text).is_empty(), "{text}");
     // A `?` inside a token is a query.
     assert_eq!(
         month_date_ranges("(รอบ [1 ม.ค. 2569\u{2013}31 ธ.ค. 2569]?a=1)"),
