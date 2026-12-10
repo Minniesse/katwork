@@ -1477,7 +1477,91 @@ pub(crate) fn month_date_ranges(text: &str) -> Vec<(usize, usize, usize)> {
                         .any(|w| word.eq_ignore_ascii_case(w))
                 })
     };
+    if !found.iter().any(|f| f.2 == ClaimKind::Date) {
+        return Vec::new();
+    }
+    // The facts about the cell that every range and every enclosing bracket pair asks for, worked
+    // out once, so a cell nested thousands deep costs time and memory linear in its length.
+    let n = chars.len();
+    let space = |i: usize| chars[i].is_whitespace();
+    let mut token_start = vec![0usize; n];
+    let mut token_end = vec![0usize; n];
+    for i in 0..n {
+        token_start[i] = if space(i) {
+            i
+        } else if i > 0 && !space(i - 1) {
+            token_start[i - 1]
+        } else {
+            i
+        };
+    }
+    for i in (0..n).rev() {
+        token_end[i] = if space(i) {
+            i
+        } else if i + 1 < n && !space(i + 1) {
+            token_end[i + 1]
+        } else {
+            i + 1
+        };
+    }
+    // Prefix counts: marks of an address, `www.`, question marks and a `.` before a letter.
+    let (mut mark, mut www, mut ques, mut dot) = (
+        vec![0usize; n + 1],
+        vec![0usize; n + 1],
+        vec![0usize; n + 1],
+        vec![0usize; n + 1],
+    );
+    let mut last_kept = vec![usize::MAX; n];
+    for i in 0..n {
+        mark[i + 1] = mark[i] + usize::from(matches!(chars[i], '/' | '\\' | '@' | '='));
+        www[i + 1] = www[i] + usize::from(chars[i..].starts_with(&['w', 'w', 'w', '.']));
+        ques[i + 1] = ques[i] + usize::from(chars[i] == '?');
+        dot[i + 1] = dot[i]
+            + usize::from(chars[i] == '.' && chars.get(i + 1).is_some_and(|c| c.is_alphanumeric()));
+        last_kept[i] = if matches!(chars[i], '?' | ')' | ']' | '}') {
+            if i > 0 { last_kept[i - 1] } else { usize::MAX }
+        } else {
+            i
+        };
+    }
+    // A token's piece `[a, b)` holds a mark of an address (`/`, `\`, `@`, `=`, `www.`).
+    let address =
+        |(a, b): (usize, usize)| mark[b] - mark[a] > 0 || (b >= a + 4 && www[b - 3] - www[a] > 0);
+    // A `?` ends a sentence only at the end of its own token, before any closing brackets.
+    let query_before = |(a, b): (usize, usize)| ques[b] - ques[a] > 0;
+    let query_after = |(a, b): (usize, usize)| {
+        b > a && last_kept[b - 1] != usize::MAX && last_kept[b - 1] >= a && {
+            let kept = last_kept[b - 1] + 1;
+            ques[kept] - ques[a] > 0
+        }
+    };
+    // A file extension in the piece: a `.` and then a letter or digit.
+    let extension = |(a, b): (usize, usize)| b > a && dot[b - 1] - dot[a] > 0;
+    // The piece of the token that ends at `end`, and the piece that starts at `from`.
+    let before = |end: usize| {
+        (
+            if end == 0 || space(end - 1) {
+                end
+            } else {
+                token_start[end - 1]
+            },
+            end,
+        )
+    };
+    let after = |from: usize| {
+        (
+            from,
+            if from >= n || space(from) {
+                from
+            } else {
+                token_end[from]
+            },
+        )
+    };
+    // Matching brackets of the whole cell text: each pair, its parent pair and the innermost pair
+    // around every position. A pair is bad when its opening or closing token says "address".
     let mut pairs: Vec<(usize, usize)> = Vec::new();
+    let (mut opener_pair, mut closer_pair) = (vec![usize::MAX; n], vec![usize::MAX; n]);
     let mut openers: Vec<usize> = Vec::new();
     for (i, &c) in chars.iter().enumerate() {
         if matches!(c, '(' | '[' | '{') {
@@ -1485,8 +1569,35 @@ pub(crate) fn month_date_ranges(text: &str) -> Vec<(usize, usize, usize)> {
         } else if matches!(c, ')' | ']' | '}')
             && let Some(open) = openers.pop()
         {
+            opener_pair[open] = pairs.len();
+            closer_pair[i] = pairs.len();
             pairs.push((open, i));
         }
+    }
+    let mut parent = vec![usize::MAX; pairs.len()];
+    let mut cover = vec![usize::MAX; n];
+    let mut stack: Vec<usize> = Vec::new();
+    for i in 0..n {
+        cover[i] = stack.last().copied().unwrap_or(usize::MAX);
+        if opener_pair[i] != usize::MAX {
+            parent[opener_pair[i]] = cover[i];
+            stack.push(opener_pair[i]);
+        } else if closer_pair[i] != usize::MAX {
+            stack.pop();
+        }
+    }
+    // Inner pairs close first, so a parent has the larger id: a pair is bad when it or any pair
+    // around it is.
+    let mut bad = vec![false; pairs.len()];
+    for id in (0..pairs.len()).rev() {
+        let (open, close) = pairs[id];
+        let (opening, closing) = (before(open + 1), after(close));
+        bad[id] = address(opening)
+            || address(closing)
+            || query_before(opening)
+            || query_after(closing)
+            || extension(closing)
+            || (parent[id] != usize::MAX && bad[parent[id]]);
     }
     let mut out = Vec::new();
     for &(start, stop, _) in found.iter().filter(|f| f.2 == ClaimKind::Date) {
@@ -1498,55 +1609,23 @@ pub(crate) fn month_date_ranges(text: &str) -> Vec<(usize, usize, usize)> {
         // (up to the spaces around it) is a file name, a path or an address when it holds a mark
         // of one, or a file extension after the closing bracket. The spaces inside a bracketed
         // span do not end the token: its bracket opens a token (`docs/(`) and closes one (`).pdf`).
-        let token_before = |end: usize| -> String {
-            chars[..end]
-                .iter()
-                .rev()
-                .take_while(|c| !c.is_whitespace())
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect()
-        };
-        let token_after = |from: usize| -> String {
-            chars[from..]
-                .iter()
-                .take_while(|c| !c.is_whitespace())
-                .collect()
-        };
-        // Every enclosing bracket pair of the whole cell text, innermost first.
-        let mut enclosing: Vec<(usize, usize)> = pairs
-            .iter()
-            .copied()
-            .filter(|&(open, close)| open < start && close >= stop)
-            .collect();
-        enclosing.sort_by_key(|&(open, _)| std::cmp::Reverse(open));
-        // The tokens next to the range: its own, then those that open and close each pair. A
-        // `?` ends a sentence only at the end of its own token, so each is checked alone.
-        let mut befores = vec![token_before(start)];
-        let mut afters = vec![token_after(stop)];
-        // Where a file extension may follow: the end of the token that closes a bracket.
-        let mut endings: Vec<String> = Vec::new();
-        for &(open, close) in &enclosing {
-            befores.push(token_before(open + 1));
-            let ending = token_after(close);
-            afters.push(ending.clone());
-            endings.push(ending);
+        // Every enclosing bracket pair of the whole cell text counts; the pairs that close inside
+        // the range (at most RANGE_SPAN_MAX of them) do not enclose it.
+        let (own_before, own_after) = (before(start), after(stop));
+        let mut pair = cover[start];
+        while pair != usize::MAX && pairs[pair].1 < stop {
+            pair = parent[pair];
         }
-        if endings.is_empty() {
-            endings.push(afters[0].clone());
-        }
-        let outside = format!("{} {}", befores.join(" "), afters.join(" "));
-        let query = befores.iter().any(|t| t.contains('?'))
-            || afters.iter().any(|t| t.trim_end_matches('?').contains('?'));
-        let extension = endings.iter().any(|ending| {
-            ending
-                .split('.')
-                .skip(1)
-                .any(|ext| ext.chars().next().is_some_and(char::is_alphanumeric))
-        });
-        if outside.contains(['/', '\\', '@', '=']) || outside.contains("www.") || query || extension
-        {
+        let hidden = address(own_before)
+            || address(own_after)
+            || query_before(own_before)
+            || query_after(own_after)
+            || if pair == usize::MAX {
+                extension(own_after)
+            } else {
+                bad[pair]
+            };
+        if hidden {
             continue;
         }
         let dashes: Vec<usize> = (start + 1..stop.saturating_sub(1))
