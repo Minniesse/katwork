@@ -1560,6 +1560,8 @@ pub fn render_pdf_report(
     ) {
         return first;
     }
+    // From here on the first error is what a deadline answers with (the retries come later).
+    offer_first(&first);
     #[cfg(test)]
     AT_FIRST_ERROR.with(|hook| hook.borrow().iter().for_each(|hook| hook()));
     let cited = cited_rows(&blocks);

@@ -189,7 +189,19 @@ impl DocPool {
         let started = tokio::select! {
             biased;
             () = token.cancelled() => return Err(DocError::Cancelled),
-            () = &mut expired => return finished_or(&early, &token, DocError::Timeout),
+            () = &mut expired => {
+                // A worker that started before the caller's deadline passed may have hit the
+                // call timeout first: settle on whichever came first.
+                let stop = match (started_rx.try_recv(), caller_deadline) {
+                    (Ok(started), Some(at))
+                        if started + self.shared.limits.call_timeout < at =>
+                    {
+                        DocError::CallTimeout
+                    }
+                    _ => DocError::Timeout,
+                };
+                return finished_or(&early, &token, stop);
+            }
             started = &mut started_rx => started.map_err(|_| DocError::Internal)?,
         };
         let call_deadline = started + self.shared.limits.call_timeout;
@@ -197,17 +209,23 @@ impl DocPool {
             Some(at) if at < call_deadline => (at, DocError::Timeout),
             _ => (call_deadline, DocError::CallTimeout),
         };
-        tokio::select! {
+        // An explicit cancel comes first, whatever else is ready, and is looked at again after the
+        // result or the offer was chosen.
+        let stopped = tokio::select! {
             biased;
+            () = token.cancelled() => Err(DocError::Cancelled),
             // A job that saw its deadline pass (it checks the earlier of the two) stopped for the
             // same reason the timer below would have fired.
             result = result_rx => match result.unwrap_or(Err(DocError::Internal)) {
                 Err(DocError::Timeout) => finished_or(&early, &token, stop),
                 other => other,
             },
-            () = token.cancelled() => Err(DocError::Cancelled),
             () = tokio::time::sleep_until(tokio::time::Instant::from_std(stop_at)) => finished_or(&early, &token, stop),
+        };
+        if token.is_cancelled() {
+            return Err(DocError::Cancelled);
         }
+        stopped
     }
 
     /// When every thread has run one job for more than three call timeouts: the instant that
