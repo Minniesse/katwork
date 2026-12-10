@@ -2537,13 +2537,15 @@ mod tests {
         assert_eq!(result, Err(DocError::Cancelled));
     }
 
+    type TestHook = std::cell::RefCell<Option<Box<dyn Fn()>>>;
+
     /// `first_error_fixture` through a one-thread `DocPool` whose call timeout is four times the
     /// first render's (at least 5 s), as the product runs it. The job holds its first retry until
     /// `release` is dropped: the pool's own deadline, or a cancel, then ends the call while Typst
     /// is still held. `during_hold` runs once the retry is held, with the cancel token. The pool
     /// is returned for a second job.
     async fn pooled_retry_held(
-        hold_at: &'static std::thread::LocalKey<std::cell::RefCell<Option<Box<dyn Fn()>>>>,
+        hold_at: &'static std::thread::LocalKey<TestHook>,
         during_hold: impl FnOnce(&tokio_util::sync::CancellationToken),
     ) -> (
         Result<(), DocError>,
