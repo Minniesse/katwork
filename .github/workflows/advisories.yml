@@ -70,7 +70,10 @@ jobs:
             existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=all&per_page=100" |
               jq -r --arg title "$title" --arg marker "$marker" '
                 .[] | select(.pull_request == null)
-                | select(.title == $title or ((.body // "") | contains($marker))) | .number')
+                | select(.title == $title or
+                    (.user.login == "github-actions[bot]" and
+                     ((.body // "" | split("\n")[0] // "" | rtrimstr("\r")) == $marker)))
+                | .number')
             if [[ -n "$existing" ]]; then
               echo "Already tracked: $id"
               continue
