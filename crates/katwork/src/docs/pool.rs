@@ -306,3 +306,63 @@ pub mod smoke {
         Ok(true)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        future::Future,
+        task::{Context, Poll, Waker},
+    };
+
+    use super::*;
+
+    #[test]
+    fn a_cancel_beats_an_offered_result_at_a_deadline_stop() {
+        // Both are ready at the stop: the worker's timeout (or the timer) and the caller's cancel.
+        let early = deadline::early_slot();
+        deadline::with_early(early.clone(), || {
+            deadline::offer_error(DocError::Malformed("claim_unreadable"));
+        });
+        let token = CancellationToken::new();
+        token.cancel();
+        let stopped: Result<u8, DocError> = finished_or(&early, &token, DocError::CallTimeout);
+        assert_eq!(stopped, Err(DocError::Cancelled));
+        // Not cancelled: the offer is what the stop returns.
+        deadline::with_early(early.clone(), || {
+            deadline::offer_error(DocError::Malformed("claim_unreadable"));
+        });
+        let stopped: Result<u8, DocError> =
+            finished_or(&early, &CancellationToken::new(), DocError::CallTimeout);
+        assert_eq!(stopped, Err(DocError::Malformed("claim_unreadable")));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_caller_deadline_ready_with_the_startup_returns_the_offered_error() {
+        // The job has started and offered; the caller's deadline passes before `run` looks at
+        // either, so both are ready at its next poll. The clock is paused and `run` is polled by
+        // hand: nothing but this test decides when that is.
+        let pool = DocPool::new(1, DocLimits::default()).unwrap();
+        let cancel = CancellationToken::new();
+        let at = tokio::time::Instant::now() + Duration::from_secs(10);
+        let (offered_tx, offered_rx) = mpsc::channel::<()>();
+        let (release, hold) = mpsc::channel::<()>();
+        let call = pool.run(WorkspaceId::new(), &cancel, Some(at), move |_| {
+            deadline::offer_error(DocError::Malformed("claim_unreadable"));
+            let _ = offered_tx.send(());
+            // Returns when the test drops `release`.
+            let _ = hold.recv();
+            Ok(())
+        });
+        let mut call = std::pin::pin!(call);
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(call.as_mut().poll(&mut cx).is_pending());
+        offered_rx.recv().unwrap();
+        tokio::time::advance(Duration::from_secs(11)).await;
+        let stopped = call.as_mut().poll(&mut cx);
+        drop(release);
+        assert_eq!(
+            stopped,
+            Poll::Ready(Err(DocError::Malformed("claim_unreadable")))
+        );
+    }
+}

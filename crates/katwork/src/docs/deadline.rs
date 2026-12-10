@@ -165,3 +165,37 @@ pub fn expire_after_checks(n: u32) {
 pub fn checks_made() -> u32 {
     SCOPE.with_borrow(|scope| scope.as_ref().map_or(0, |scope| scope.checks))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What `take_early` finds after `offer_error` ran in a scope that ends at `deadline`.
+    fn offered_in(
+        deadline: Instant,
+        cancel: Option<CancellationToken>,
+    ) -> Option<Result<(), DocError>> {
+        let slot = early_slot();
+        with_early(slot.clone(), || {
+            scope(deadline, cancel, u64::MAX, || {
+                offer_error(DocError::Malformed("claim_unreadable"));
+            });
+        });
+        take_early::<()>(&slot)
+    }
+
+    #[test]
+    fn an_offer_after_the_cutoff_is_not_kept() {
+        let far = Instant::now() + std::time::Duration::from_secs(3600);
+        assert_eq!(
+            offered_in(far, None),
+            Some(Err(DocError::Malformed("claim_unreadable")))
+        );
+        // The deadline passed: the pool stops at this instant, so the offer is too late.
+        assert_eq!(offered_in(Instant::now(), None), None);
+        // The caller cancelled.
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        assert_eq!(offered_in(far, Some(cancelled)), None);
+    }
+}
