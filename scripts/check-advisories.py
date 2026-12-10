@@ -42,10 +42,12 @@ def self_test():
     today = date(2026, 12, 10)
     entry = {"id": "RUSTSEC-2026-0367", "reason": "Reader unused, see #167", "expiry": "2027-03-10"}
     check_ignores([entry], today)
+    check_ignores([dict(entry, reason="Unreachable (#167)")], today)
     for invalid in (
         entry["id"], {"id": entry["id"], "reason": entry["reason"]},
         dict(entry, expiry="P90D"), dict(entry, expiry="2027-03-11"),
         dict(entry, reason="No tracking issue"), dict(entry, reason="#167"),
+        dict(entry, reason="See #167"), dict(entry, reason="Tracked in issues #167 and #174."),
     ):
         try:
             check_ignores([invalid], today)
