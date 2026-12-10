@@ -1515,6 +1515,28 @@ fn scan(document: &PagedDocument) -> Scan {
     seen
 }
 
+/// Test hook of the tied draw, keyed by the limits the test gives its pool (a hook of a thread
+/// would not reach a pool thread): a `call_timeout` of 300 ms holds the draw past the pool's call
+/// deadline without checking it, and a `max_input_bytes` of `HOLD_UNTIL_STOPPED` holds it, checking
+/// the deadline and the cancel token, until one of them stops it.
+#[cfg(test)]
+const HOLD_UNTIL_STOPPED: u64 = 123_456_789;
+
+#[cfg(test)]
+fn hold_tied_draw(limits: &DocLimits) -> Result<(), DocError> {
+    if limits.call_timeout == std::time::Duration::from_millis(300) {
+        std::thread::sleep(std::time::Duration::from_millis(900));
+        return Err(DocError::Internal);
+    }
+    if limits.max_input_bytes == HOLD_UNTIL_STOPPED {
+        loop {
+            deadline::check()?;
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    Ok(())
+}
+
 /// One compile and export of `content`. The compiled document is checked first: a line of text whose ink
 /// crosses a vertical table rule is `overflow` (`seen` keeps what `scan` found). The PDF is then
 /// read back and checked for text off the page or lines on top of each other, which stay as
@@ -1538,6 +1560,7 @@ fn draw(
     DRAWS.with(|draws| draws.set(draws.get() + 1));
     #[cfg(test)]
     if !tie.is_empty() {
+        hold_tied_draw(limits)?;
         if FAIL_TIED_DRAW.with(|hook| hook.get()) {
             return Err(DocError::Internal);
         }
@@ -3090,5 +3113,57 @@ mod tests {
         for j in 0..5 {
             assert!((tied[j] - main[j]).abs() < 0.01, "{j}: {main:?} {tied:?}");
         }
+    }
+
+    /// A one-thread pool for the tests that hold the tied draw.
+    fn pool_with(limits: DocLimits) -> crate::docs::pool::DocPool {
+        crate::docs::pool::DocPool::new(1, limits).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_finished_baseline_is_returned_when_the_tied_draw_outlasts_the_pool_deadline() {
+        let limits = DocLimits {
+            call_timeout: std::time::Duration::from_millis(300),
+            ..DocLimits::default()
+        };
+        let pool = pool_with(limits);
+        let c = repro();
+        // The baseline of the repro renders in well under 300 ms on an idle host; the tied draw
+        // is then held for 900 ms, past the call deadline.
+        let rendered = pool
+            .run(
+                crate::ids::WorkspaceId::new(),
+                &tokio_util::sync::CancellationToken::new(),
+                None,
+                move |limits| render_pdf_report(&c, &[], limits),
+            )
+            .await
+            .expect("the finished baseline stands");
+        assert_eq!(blocks_of(&rendered), MAIN_REPRO);
+    }
+
+    #[tokio::test]
+    async fn an_explicit_cancel_during_the_tied_draw_is_cancelled() {
+        let limits = DocLimits {
+            max_input_bytes: HOLD_UNTIL_STOPPED,
+            ..DocLimits::default()
+        };
+        let pool = pool_with(limits);
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let c = repro();
+        let stopper = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+            stopper.cancel();
+        });
+        let result = pool
+            .run(
+                crate::ids::WorkspaceId::new(),
+                &cancel,
+                None,
+                move |limits| render_pdf_report(&c, &[], limits),
+            )
+            .await;
+        assert_eq!(result, Err(DocError::Cancelled));
     }
 }
