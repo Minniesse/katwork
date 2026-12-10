@@ -3029,4 +3029,66 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn column_widths_ignore_rules_a_hair_apart_and_known_groups() {
+        // Group 0: a rule drawn twice 0.004 pt apart is one rule; group 1 is known already.
+        let rule = |x: f64, group: usize| (x, 0.0, 10.0, 0.5, Some(group));
+        let rules = [
+            rule(10.0, 0),
+            rule(10.004, 0),
+            rule(30.0, 0),
+            rule(10.0, 1),
+            rule(20.0, 1),
+        ];
+        let known = BTreeMap::from([(1usize, vec![5.0])]);
+        let found = column_widths(&rules, &known);
+        assert_eq!(found.keys().copied().collect::<Vec<_>>(), [0]);
+        assert_eq!(found[&0], [20.0]);
+    }
+
+    #[test]
+    fn a_spaced_dash_is_tied_to_its_first_date_and_a_chain_is_not_a_range() {
+        let range = "1 ม.ค. 2569 \u{2013} 31 ธ.ค. 2569";
+        let [Segment::Range(first, second)] = &cell_segments(range, Draw::Tied)[..] else {
+            panic!("one range");
+        };
+        // The spaces before the dash are no-break spaces: it never starts a line; those after it
+        // stay spaces, where the line breaks.
+        assert_eq!(first, "1\u{a0}ม.ค.\u{a0}2569\u{a0}\u{2013} ");
+        assert_eq!(second, "31\u{a0}ธ.ค.\u{a0}2569");
+        let quoted = "\u{201C}1 ม.ค. 2569\u{2013}31 ธ.ค. 2569\u{201D}";
+        let [Segment::Range(first, second)] = &cell_segments(quoted, Draw::Tied)[..] else {
+            panic!("one range");
+        };
+        assert!(first.starts_with('\u{201C}') && second.ends_with('\u{201D}'));
+        // Each side of a dash of a chain holds a range: the cell stays one plain stretch.
+        let chain = "1 ม.ค. 69\u{2013}2 ม.ค. 69\u{2013}3 ม.ค. 69";
+        assert!(matches!(
+            &cell_segments(chain, Draw::Tied)[..],
+            [Segment::Plain(_)]
+        ));
+    }
+
+    #[test]
+    fn a_tied_draw_keeps_the_widths_beside_url_columns() {
+        // The URL row of the integration test: the columns without a tied date keep main's widths.
+        let c = table_of(json!([[
+            ["ok"],
+            ["สรุปผลการประเมิน"],
+            ["งบประมาณ"],
+            ["https://example.com/20กุมภาพันธ์2569~7พฤษภาคม2569,"],
+            ["https://example.com/12 มกราคม 2569\u{2013}23 กันยายน 69/x"],
+            ["\"25 ธ.ค. 2569\u{2013}13 ก.ค. 69,"],
+        ]]));
+        DRAWN.with(|drawn| drawn.borrow_mut().clear());
+        render_pdf_report(&c, &[], &DocLimits::default()).expect("renders");
+        let drawn = DRAWN.with(|drawn| drawn.borrow().clone());
+        assert!(drawn.len() >= 2, "{} draws", drawn.len());
+        let main = widths_between(&rule_rows(&drawn[drawn.len() - 2])[0]);
+        let tied = widths_between(&rule_rows(&drawn[drawn.len() - 1])[0]);
+        for j in 0..5 {
+            assert!((tied[j] - main[j]).abs() < 0.01, "{j}: {main:?} {tied:?}");
+        }
+    }
 }
