@@ -9,12 +9,17 @@ import sys
 import tomllib
 
 
+ISSUE_REF = re.compile(r"#[1-9][0-9]*\b")
+REFERENCE_WORDS = set("see also refer to ref refs tracked tracking in by issue issues and or for details".split())
+
+
 def check_ignores(entries, today):
     for entry in entries:
         if not isinstance(entry, dict):
             raise ValueError(f"an advisory ignore needs a reason, issue and expiry: {entry!r}")
         reason = entry.get("reason", "")
-        if not re.search(r"#[1-9][0-9]*\b", reason) or not re.search(r"[a-zA-Z]", reason):
+        words = set(re.findall(r"[^\W\d_]+", ISSUE_REF.sub(" ", reason).casefold()))
+        if not ISSUE_REF.search(reason) or not words.difference(REFERENCE_WORDS):
             raise ValueError(f"{entry['id']} needs a reason and tracking issue")
         try:
             expiry = date.fromisoformat(entry.get("expiry", ""))
