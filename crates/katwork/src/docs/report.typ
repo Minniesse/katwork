@@ -50,6 +50,8 @@
       for (pieces, cited) in c { w = calc.max(w, measure(pieces.join("")).width + mark(cited)) }
       w
     }
+    // On a retry a row listed in `data.keep` for this group stays whole on its page: a footnote in
+    // a cell that a page breaks cannot be tagged or read back.
     let n = b.rows.at(0).len()
     text(size: b.size * 1pt, layout(size => {
       let natural = range(n).map(j => calc.max(0pt, ..b.rows.map(r => measure(plain(r.at(j))).width)))
@@ -88,7 +90,7 @@
       // The marker tells the renderer which table the text after it belongs to, and whether the
       // old widths would lay it out differently: not the fresh draw, whose retry is the old one.
       { [#metadata((group: b.group, differs: not fresh and columns != pick(false))) <kw-table>]; table(columns: columns, inset: 2pt,
-        ..rows.enumerate().map(((i, r)) => r.map(c => cell(i, c))).flatten()) }
+        ..rows.enumerate().map(((i, r)) => r.map(c => if data.keep.at(str(b.group), default: ()).contains(i) { table.cell(breakable: false, cell(i, c)) } else { cell(i, c) })).flatten()) }
     }))
   }
 }
