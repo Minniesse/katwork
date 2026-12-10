@@ -1507,10 +1507,12 @@ pub(crate) fn month_date_ranges(text: &str) -> Vec<(usize, usize, usize)> {
         };
         let is_open = |c: char| matches!(c, '(' | '[' | '{');
         let is_close = |c: char| matches!(c, ')' | ']' | '}');
+        // Every enclosing bracket pair, innermost first: the i-th unmatched opener to the left
+        // pairs with the i-th unmatched closer to the right.
         let mut depth = 0usize;
-        let open = (start.saturating_sub(BRACKET_SPAN_MAX)..start)
+        let opens: Vec<usize> = (start.saturating_sub(BRACKET_SPAN_MAX)..start)
             .rev()
-            .find(|&i| {
+            .filter(|&i| {
                 if is_close(chars[i]) {
                     depth += 1;
                 } else if is_open(chars[i]) {
@@ -1520,34 +1522,43 @@ pub(crate) fn month_date_ranges(text: &str) -> Vec<(usize, usize, usize)> {
                     depth -= 1;
                 }
                 false
-            });
+            })
+            .collect();
         depth = 0;
-        let close = (stop..chars.len().min(stop + BRACKET_SPAN_MAX)).find(|&i| {
-            if is_open(chars[i]) {
-                depth += 1;
-            } else if is_close(chars[i]) {
-                if depth == 0 {
-                    return true;
+        let closes: Vec<usize> = (stop..chars.len().min(stop + BRACKET_SPAN_MAX))
+            .filter(|&i| {
+                if is_open(chars[i]) {
+                    depth += 1;
+                } else if is_close(chars[i]) {
+                    if depth == 0 {
+                        return true;
+                    }
+                    depth -= 1;
                 }
-                depth -= 1;
-            }
-            false
-        });
+                false
+            })
+            .collect();
         let mut before = token_before(start);
         let mut after = token_after(stop);
-        // Where a file extension may follow: the end of the token that closes the brackets.
-        let mut ending = after.clone();
-        if let (Some(open), Some(close)) = (open, close) {
+        // Where a file extension may follow: the end of the token that closes a bracket.
+        let mut endings: Vec<String> = Vec::new();
+        for (&open, &close) in opens.iter().zip(&closes) {
             before = format!("{} {before}", token_before(open + 1));
-            ending = token_after(close);
+            let ending = token_after(close);
             after = format!("{after} {ending}");
+            endings.push(ending);
+        }
+        if endings.is_empty() {
+            endings.push(after.clone());
         }
         let outside = format!("{before} {after}");
         let query = before.contains('?') || after.trim_end_matches('?').contains('?');
-        let extension = ending
-            .split('.')
-            .skip(1)
-            .any(|ext| ext.chars().next().is_some_and(char::is_alphanumeric));
+        let extension = endings.iter().any(|ending| {
+            ending
+                .split('.')
+                .skip(1)
+                .any(|ext| ext.chars().next().is_some_and(char::is_alphanumeric))
+        });
         if outside.contains(['/', '\\', '@', '=']) || outside.contains("www.") || query || extension
         {
             continue;
