@@ -726,27 +726,29 @@ const TIE_REPORT_CELLS_MAX: usize = 4_000;
 /// Whether the report is drawn once more with its Thai month-name date ranges tied (#280): it
 /// holds at most `TIE_REPORT_CELLS_MAX` table cells, and a table cell holds such a range.
 fn offers_tie(content: &DocContent) -> bool {
-    let mut cells = 0usize;
-    let mut range = false;
-    for block in &content.blocks {
-        if let ContentBlock::Table { header, rows } = block {
-            for cell in std::iter::once(header).chain(rows.iter()).flatten() {
-                cells += 1;
-                range = range
-                    || cell.iter().any(|inline| {
-                        let text = match inline {
-                            Inline::Text(text) => text,
-                            Inline::Claim(c) => &c.claim.text,
-                        };
-                        !super::content::month_date_ranges(&join_figure_units(
-                            &drop_joined_zero_widths(text),
-                        ))
-                        .is_empty()
-                    });
+    let tables = || {
+        content.blocks.iter().filter_map(|block| match block {
+            ContentBlock::Table { header, rows } => {
+                Some(std::iter::once(header).chain(rows.iter()))
             }
-        }
-    }
-    range && cells <= TIE_REPORT_CELLS_MAX
+            _ => None,
+        })
+    };
+    // The cap first: a table over it costs no scan.
+    let cells: usize = tables().flatten().map(|row| row.len()).sum();
+    cells <= TIE_REPORT_CELLS_MAX
+        && tables().flatten().flatten().any(|cell| {
+            cell.iter().any(|inline| {
+                let text = match inline {
+                    Inline::Text(text) => text,
+                    Inline::Claim(c) => &c.claim.text,
+                };
+                !super::content::month_date_ranges(&join_figure_units(&drop_joined_zero_widths(
+                    text,
+                )))
+                .is_empty()
+            })
+        })
 }
 
 /// The blocks as the template reads them, and the claims' indexes (in `claim_specs` order) in
@@ -828,20 +830,25 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>) {
                                     cells_new.push(inlines_value(cell, fit, true, Draw::New));
                                     cell_new.push(cell_figures(cell, fit, Draw::New));
                                     // A tied cell is one whose dates are tied: null for any other.
-                                    let (text, figs) = (
-                                        inlines_value(cell, fit, true, Draw::Tied),
-                                        cell_figures(cell, fit, Draw::Tied),
-                                    );
-                                    if tie
-                                        && (cells_new.last() != Some(&text)
-                                            || cell_new.last() != Some(&figs))
-                                    {
-                                        any_tied = true;
-                                        cells_tied.push(text);
-                                        cell_tied.push(figs);
-                                    } else {
-                                        cells_tied.push(Value::Null);
-                                        cell_tied.push(Value::Null);
+                                    let tied = tie.then(|| {
+                                        (
+                                            inlines_value(cell, fit, true, Draw::Tied),
+                                            cell_figures(cell, fit, Draw::Tied),
+                                        )
+                                    });
+                                    match tied.filter(|(text, figs)| {
+                                        cells_new.last() != Some(text)
+                                            || cell_new.last() != Some(figs)
+                                    }) {
+                                        Some((text, figs)) => {
+                                            any_tied = true;
+                                            cells_tied.push(text);
+                                            cell_tied.push(figs);
+                                        }
+                                        None => {
+                                            cells_tied.push(Value::Null);
+                                            cell_tied.push(Value::Null);
+                                        }
                                     }
                                     order.extend(at..at + claims_in(cell));
                                 }
@@ -2928,7 +2935,7 @@ mod tests {
             let _ = render_pdf_report(c, &[], &DocLimits::default());
             DRAWS.with(|draws| draws.get())
         };
-        // The counts of main cde1220, read from runs on main.
+        // The counts of main cde1220, read from runs on the structure commit, which draws as main.
         let ascii: Vec<serde_json::Value> = (0..6)
             .map(|_| json!(["1 Jan 2569\u{2013}31 Dec 2569"]))
             .collect();
