@@ -102,7 +102,11 @@ def self_test():
     raise AssertionError("accepted invalid RustSec ID")
 
 
-def scan():
+STALE_LOCK = "cannot update the lock file"
+SYNC_HINT = "A lock file is out of date: run scripts/sync-locks.sh, review and commit both lock files."
+
+
+def scan(run=subprocess.run):
     with Path("deny.toml").open("rb") as config:
         check_ignores(tomllib.load(config)["advisories"].get("ignore", []), datetime.now(timezone.utc).date())
 
@@ -110,12 +114,14 @@ def scan():
     failed = False
     for manifest in ("Cargo.toml", "fuzz/Cargo.toml"):
         print(f"Checking advisories for {manifest}", flush=True)
-        result = subprocess.run([
+        result = run([
             "cargo", "deny", "--all-features", "--locked", "--manifest-path", manifest,
             "--config", "deny.toml", "--format", "json", "check", "advisories",
         ], text=True, stderr=subprocess.PIPE)
         print(result.stderr, end="", file=sys.stderr)
         failed |= result.returncode != 0
+        if result.returncode != 0 and STALE_LOCK in result.stderr:
+            print(f"{manifest}: {SYNC_HINT}", file=sys.stderr)
         try:
             ids.update(advisory_ids(json.loads(line) for line in result.stderr.splitlines()))
         except (ValueError, KeyError) as error:
