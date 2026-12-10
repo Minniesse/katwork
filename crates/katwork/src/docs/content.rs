@@ -7,8 +7,8 @@
 use std::{collections::HashSet, ops::Range};
 
 use katwork_thai::{
-    Normalized, NumberRole, TooLong, find_dates, find_numbers, fix_sara_am_order, match_key,
-    normalize_th,
+    DateValue, Normalized, NumberRole, TooLong, find_dates, find_numbers, fix_sara_am_order,
+    match_key, normalize_th,
 };
 use serde::{Deserialize, Serialize};
 use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
@@ -1352,6 +1352,8 @@ pub(crate) fn figure_breaks(run: &str, ranges: bool) -> Vec<u32> {
 
 /// The longest date span `range_breaks` looks into (shortcut: a longer one is never split, which
 /// bounds the rescans; raise it when a real date range is longer).
+/// How far from a range the brackets around it are looked for.
+const BRACKET_SPAN_MAX: usize = 200;
 const RANGE_SPAN_MAX: usize = 64;
 
 /// The break after the en or em dash of each date range in `found` (`1/2/2569\u{2013}31/12/2569`),
@@ -1360,6 +1362,15 @@ const RANGE_SPAN_MAX: usize = 64;
 /// second part holds no date (`FY2024\u{2013}26`) stays whole. The dash ends the first piece (a line
 /// breaks after a dash); the slash and hyphen of a date are no break.
 fn range_breaks(found: &[(u32, u32, ClaimKind)], chars: &[char]) -> Vec<u32> {
+    date_ranges(found, chars)
+        .into_iter()
+        .map(|(_, _, after)| after as u32)
+        .collect()
+}
+
+/// Each date range in `found` as its span and the offset after its dash: both sides of the dash
+/// one whole date, which a stretch longer than `RANGE_SPAN_MAX` never is.
+fn date_ranges(found: &[(u32, u32, ClaimKind)], chars: &[char]) -> Vec<(usize, usize, usize)> {
     let ctx = scan_ctx();
     let one_date = |part: &[char]| {
         let text: String = part.iter().collect();
@@ -1378,8 +1389,193 @@ fn range_breaks(found: &[(u32, u32, ClaimKind)], chars: &[char]) -> Vec<u32> {
                 && one_date(&chars[start..at])
                 && one_date(&chars[at + 1..stop])
             {
-                out.push(at as u32 + 1);
+                out.push((start, stop, at + 1));
             }
+        }
+    }
+    out
+}
+
+/// The date ranges of `text` with a Thai month name (`1 \u{0E21}.\u{0E04}. 2569\u{2013}31
+/// \u{0E18}.\u{0E04}. 2569`) that can be tied (#280): each as its code-point span and the offset
+/// after its dash and the spaces that follow it. The run of a table cell ends at each letter and
+/// each space, so `figure_breaks` never reads such a range whole. A range is a span with one dash
+/// between two single dates (spaces around the dash allowed), or a bare first day and a date
+/// (`1\u{2013}31 \u{0E21}.\u{0E04}. 2569`); a chain of dates, a span in a URL and a pair of years
+/// with an era (`\u{0E1E}.\u{0E28}. 2567\u{2013}\u{0E1E}.\u{0E28}. 2569`) are none. Empty when the scan is too long.
+pub(crate) fn month_date_ranges(text: &str) -> Vec<(usize, usize, usize)> {
+    if !text.contains(['\u{2013}', '\u{2014}']) {
+        return Vec::new();
+    }
+    let Ok(found) = spans(text, |_, _| false) else {
+        return Vec::new();
+    };
+    let chars: Vec<char> = text.chars().collect();
+    let ctx = scan_ctx();
+    let dash = |c: char| matches!(c, '\u{2013}' | '\u{2014}');
+    // One date that names a day or a month: no year alone, no era, no range inside it.
+    let date = |part: &[char]| {
+        let text: String = part.iter().collect();
+        find_dates(&text, &ctx).is_ok_and(|dates| {
+            matches!(dates.as_slice(), [d] if d.start == 0
+                && d.end as usize == part.len()
+                && matches!(d.value, DateValue::Day { .. } | DateValue::Month { .. }))
+        })
+    };
+    let bare_day = |part: &[char]| {
+        (1..=2).contains(&part.len()) && part.iter().all(|&c| katwork_thai::fold_digit(c).is_some())
+    };
+    // A span that a letter, a digit or a mark of an address (`/`, `\`, `.`, `_`, `-`, `:`, `=`)
+    // touches is part of a word, a host, a path or a file name, not a date of a table: only
+    // spaces, brackets, quotes and sentence punctuation may be next to it.
+    let apart = |at: usize| {
+        at >= chars.len() || {
+            let c = chars[at];
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '(' | ')'
+                        | '['
+                        | ']'
+                        | '{'
+                        | '}'
+                        | ','
+                        | ';'
+                        | '!'
+                        | '?'
+                        | '"'
+                        | '\''
+                        | '\u{201C}'
+                        | '\u{201D}'
+                        | '\u{2018}'
+                        | '\u{2019}'
+                        | '\u{00AB}'
+                        | '\u{00BB}'
+                )
+        }
+    };
+    // The scanner reads `a~b` and `a ถึง b` as one date hit, so an endpoint that holds such a
+    // connector is a range itself: a chain.
+    let joined = |part: &[char]| {
+        let text: String = part.iter().collect();
+        text.contains(['~', '\u{2192}', '-'])
+            // `1ม.ค.69/2ม.ค.69` is read as one interval: two dates, not one endpoint.
+            || text
+                .split('/')
+                .filter(|piece| find_dates(piece, &ctx).is_ok_and(|dates| !dates.is_empty()))
+                .count()
+                > 1
+            || [
+                "\u{0E16}\u{0E36}\u{0E07}",
+                "\u{0E08}\u{0E19}\u{0E01}\u{0E23}\u{0E30}\u{0E17}\u{0E31}\u{0E48}\u{0E07}",
+            ]
+            .iter()
+            .any(|word| text.contains(word))
+            || text
+                .split(|c: char| !c.is_alphabetic() || ('\u{0E01}'..='\u{0E7F}').contains(&c))
+                .any(|word| {
+                    ["to", "through", "thru", "till", "until", "up"]
+                        .iter()
+                        .any(|w| word.eq_ignore_ascii_case(w))
+                })
+    };
+    let mut out = Vec::new();
+    for &(start, stop, _) in found.iter().filter(|f| f.2 == ClaimKind::Date) {
+        let (start, stop) = (start as usize, stop as usize);
+        if stop - start > RANGE_SPAN_MAX || !(start == 0 || apart(start - 1)) || !apart(stop) {
+            continue;
+        }
+        // Brackets and a `?` next to the range do not hide an address: the whole token it is in
+        // (up to the spaces around it) is a file name, a path or an address when it holds a mark
+        // of one, or a file extension after the closing bracket. The spaces inside a bracketed
+        // span do not end the token: its bracket opens a token (`docs/(`) and closes one (`).pdf`).
+        let token_before = |end: usize| -> String {
+            chars[..end]
+                .iter()
+                .rev()
+                .take_while(|c| !c.is_whitespace())
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect()
+        };
+        let token_after = |from: usize| -> String {
+            chars[from..]
+                .iter()
+                .take_while(|c| !c.is_whitespace())
+                .collect()
+        };
+        let is_open = |c: char| matches!(c, '(' | '[' | '{');
+        let is_close = |c: char| matches!(c, ')' | ']' | '}');
+        let mut depth = 0usize;
+        let open = (start.saturating_sub(BRACKET_SPAN_MAX)..start)
+            .rev()
+            .find(|&i| {
+                if is_close(chars[i]) {
+                    depth += 1;
+                } else if is_open(chars[i]) {
+                    if depth == 0 {
+                        return true;
+                    }
+                    depth -= 1;
+                }
+                false
+            });
+        depth = 0;
+        let close = (stop..chars.len().min(stop + BRACKET_SPAN_MAX)).find(|&i| {
+            if is_open(chars[i]) {
+                depth += 1;
+            } else if is_close(chars[i]) {
+                if depth == 0 {
+                    return true;
+                }
+                depth -= 1;
+            }
+            false
+        });
+        let mut before = token_before(start);
+        let mut after = token_after(stop);
+        // Where a file extension may follow: the end of the token that closes the brackets.
+        let mut ending = after.clone();
+        if let (Some(open), Some(close)) = (open, close) {
+            before = format!("{} {before}", token_before(open + 1));
+            ending = token_after(close);
+            after = format!("{after} {ending}");
+        }
+        let outside = format!("{before} {after}");
+        let query = before.contains('?') || after.trim_end_matches('?').contains('?');
+        let extension = ending
+            .split('.')
+            .skip(1)
+            .any(|ext| ext.chars().next().is_some_and(char::is_alphanumeric));
+        if outside.contains(['/', '\\', '@', '=']) || outside.contains("www.") || query || extension
+        {
+            continue;
+        }
+        let dashes: Vec<usize> = (start + 1..stop.saturating_sub(1))
+            .filter(|&at| dash(chars[at]))
+            .collect();
+        let &[at] = dashes.as_slice() else {
+            continue;
+        };
+        let left_end = (start..at)
+            .rev()
+            .find(|&i| !chars[i].is_whitespace())
+            .map_or(start, |i| i + 1);
+        let right_start = (at + 1..stop)
+            .find(|&i| !chars[i].is_whitespace())
+            .unwrap_or(stop);
+        let (left, right) = (&chars[start..left_end], &chars[right_start..stop]);
+        let has_letter = chars[start..stop].iter().any(|&c| {
+            ('\u{0E01}'..='\u{0E7F}').contains(&c) && !('\u{0E50}'..='\u{0E59}').contains(&c)
+        });
+        if has_letter
+            && !joined(left)
+            && !joined(right)
+            && date(right)
+            && (date(left) || bare_day(left))
+        {
+            out.push((start, stop, right_start));
         }
     }
     out
