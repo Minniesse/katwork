@@ -1786,6 +1786,15 @@ pub fn render_pdf_report(
     );
     let tied = match last.into_inner() {
         Some((fixed, need, whole, columns)) if !stop && offers_tie(content) => {
+            // The finished baseline stands for the caller if the pool stops this job by its
+            // deadline during the optional draw.
+            if let Ok((bytes, _, claims)) = &main {
+                deadline::offer(Rendered {
+                    own_pdf: Some(OwnPdf::of(bytes)),
+                    bytes: bytes.clone(),
+                    claims: claims.clone(),
+                });
+            }
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let (bytes, extracted, order) = draw(
                     content,
@@ -1804,7 +1813,10 @@ pub fn render_pdf_report(
         }
         _ => None,
     };
-    // A tied draw that failed or panicked is no reason to refuse what main drew.
+    // A tied draw that failed or panicked is no reason to refuse what main drew; a cancel stands.
+    if let Some(Err(DocError::Cancelled)) = tied {
+        return Err(DocError::Cancelled);
+    }
     let tied = tied.and_then(Result::ok);
     let (bytes, _, claims) = match (main, tied) {
         (Ok(main), Some(tied))

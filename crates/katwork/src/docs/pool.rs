@@ -153,6 +153,8 @@ impl DocPool {
         }
         let (started_tx, started_rx) = oneshot::channel::<Instant>();
         let (result_tx, result_rx) = oneshot::channel::<Result<T, DocError>>();
+        let early = deadline::early_slot();
+        let job_early = early.clone();
         let shared = self.shared.clone();
         let caller_deadline = deadline.map(tokio::time::Instant::into_std);
         let job_token = token.clone();
@@ -171,7 +173,7 @@ impl DocPool {
                     job_deadline,
                     Some(job_token),
                     shared.limits.max_read_bytes,
-                    || job(&shared.limits),
+                    || deadline::with_early(job_early, || job(&shared.limits)),
                 )
             }))
             .unwrap_or(Err(DocError::Internal));
@@ -198,11 +200,11 @@ impl DocPool {
             // A job that saw its deadline pass (it checks the earlier of the two) stopped for the
             // same reason the timer below would have fired.
             result = result_rx => match result.unwrap_or(Err(DocError::Internal)) {
-                Err(DocError::Timeout) => Err(stop),
+                Err(DocError::Timeout) => finished_or(&early, stop),
                 other => other,
             },
             () = token.cancelled() => Err(DocError::Cancelled),
-            () = tokio::time::sleep_until(tokio::time::Instant::from_std(stop_at)) => Err(stop),
+            () = tokio::time::sleep_until(tokio::time::Instant::from_std(stop_at)) => finished_or(&early, stop),
         }
     }
 
@@ -232,6 +234,12 @@ impl DocPool {
     pub fn wedged(&self) -> bool {
         self.wedged_since().is_some()
     }
+}
+
+/// What a deadline stop returns: a result the job offered (`deadline::offer`) when it had
+/// finished one and was improving it, else the stop.
+fn finished_or<T: Send + 'static>(early: &deadline::Early, stop: DocError) -> Result<T, DocError> {
+    deadline::take_early::<T>(early).ok_or(stop)
 }
 
 impl Shared {

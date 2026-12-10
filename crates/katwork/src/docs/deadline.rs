@@ -54,6 +54,54 @@ pub fn scope<T>(
     f()
 }
 
+/// A result a job has finished and may still improve: what the pool returns if the job is then
+/// stopped by its deadline (not by a cancel), so a deadline never throws away a finished render.
+pub type Early = std::sync::Arc<std::sync::Mutex<Option<Box<dyn std::any::Any + Send>>>>;
+
+thread_local! {
+    static EARLY: RefCell<Option<Early>> = const { RefCell::new(None) };
+}
+
+/// A new, empty slot for `with_early`.
+pub fn early_slot() -> Early {
+    std::sync::Arc::default()
+}
+
+/// Runs `f` with `slot` as this thread's early result, and removes it after `f`.
+pub fn with_early<T>(slot: Early, f: impl FnOnce() -> T) -> T {
+    let outer = EARLY.with_borrow_mut(|early| early.replace(slot));
+    struct Back(Option<Early>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            let outer = self.0.take();
+            EARLY.with_borrow_mut(|early| *early = outer);
+        }
+    }
+    let _back = Back(outer);
+    f()
+}
+
+/// Offers `value` as the job's result for the case that the job is stopped by its deadline
+/// before it returns; the last offer stands. Nothing outside a pool job.
+pub fn offer<T: std::any::Any + Send>(value: T) {
+    EARLY.with_borrow(|early| {
+        if let Some(slot) = early {
+            *slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(value));
+        }
+    });
+}
+
+/// The value offered in `slot`, if it is a `T`.
+pub fn take_early<T: std::any::Any>(slot: &Early) -> Option<T> {
+    let offered = slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()?;
+    offered.downcast::<T>().ok().map(|value| *value)
+}
+
 /// `Ok` outside a scope (the fuzz targets run readers without a pool), `Err(Cancelled)` once the
 /// scope's token is cancelled, `Err(Timeout)` once its deadline has passed, and
 /// `Err(TooComplex("memory"))` once the job holds more than its `max_read_bytes`.
