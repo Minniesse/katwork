@@ -1504,6 +1504,10 @@ fn scan(document: &PagedDocument) -> Scan {
 /// read back and checked for text off the page or lines on top of each other, which stay as
 /// backstops. `fixed` lists the groups whose tables the template gives every figure column only
 /// its widest piece; `need` the widths it gives the columns of the groups listed (`Scan::need`). Returns the PDF, what the reader found in it and the order the claims are drawn in.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "`tie` is the eighth: the draw parameters stay separate so that #295 merges cleanly"
+)]
 fn draw(
     content: &DocContent,
     sources: &[CitationRow],
