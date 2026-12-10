@@ -192,23 +192,16 @@ impl DocPool {
             () = &mut expired => {
                 // A worker that started before the caller's deadline passed may have hit the
                 // call timeout first: settle on whichever came first.
-                let stop = match (started_rx.try_recv(), caller_deadline) {
-                    (Ok(started), Some(at))
-                        if started + self.shared.limits.call_timeout < at =>
-                    {
-                        DocError::CallTimeout
-                    }
-                    _ => DocError::Timeout,
-                };
+                let stop = startup_kind(
+                    started_rx.try_recv().ok(),
+                    self.shared.limits.call_timeout,
+                    caller_deadline,
+                );
                 return finished_or(&early, &token, stop);
             }
             started = &mut started_rx => started.map_err(|_| DocError::Internal)?,
         };
-        let call_deadline = started + self.shared.limits.call_timeout;
-        let (stop_at, stop) = match caller_deadline {
-            Some(at) if at < call_deadline => (at, DocError::Timeout),
-            _ => (call_deadline, DocError::CallTimeout),
-        };
+        let (stop_at, stop) = stop_kind(started, self.shared.limits.call_timeout, caller_deadline);
         // An explicit cancel comes first, whatever else is ready, and is looked at again after the
         // result or the offer was chosen.
         let stopped = tokio::select! {
@@ -222,10 +215,7 @@ impl DocPool {
             },
             () = tokio::time::sleep_until(tokio::time::Instant::from_std(stop_at)) => finished_or(&early, &token, stop),
         };
-        if token.is_cancelled() {
-            return Err(DocError::Cancelled);
-        }
-        stopped
+        unless_cancelled(&token, stopped)
     }
 
     /// When every thread has run one job for more than three call timeouts: the instant that
@@ -253,6 +243,46 @@ impl DocPool {
 
     pub fn wedged(&self) -> bool {
         self.wedged_since().is_some()
+    }
+}
+
+/// `result`, unless the caller has cancelled: a cancel that lands while `run` picks between a
+/// result, an offer and a timer still wins.
+fn unless_cancelled<T>(
+    token: &CancellationToken,
+    result: Result<T, DocError>,
+) -> Result<T, DocError> {
+    if token.is_cancelled() {
+        Err(DocError::Cancelled)
+    } else {
+        result
+    }
+}
+
+/// When a started job is stopped and why: the earlier of the call timeout (`CallTimeout`) and the
+/// caller's deadline (`Timeout`).
+fn stop_kind(
+    started: Instant,
+    call_timeout: Duration,
+    caller_deadline: Option<Instant>,
+) -> (Instant, DocError) {
+    let call_deadline = started + call_timeout;
+    match caller_deadline {
+        Some(at) if at < call_deadline => (at, DocError::Timeout),
+        _ => (call_deadline, DocError::CallTimeout),
+    }
+}
+
+/// The stop of a caller deadline seen before the job's start was: `Timeout` when the worker has
+/// not started, else the earlier of the two deadlines.
+fn startup_kind(
+    started: Option<Instant>,
+    call_timeout: Duration,
+    caller_deadline: Option<Instant>,
+) -> DocError {
+    match (started, caller_deadline) {
+        (Some(started), Some(at)) if started + call_timeout < at => DocError::CallTimeout,
+        _ => DocError::Timeout,
     }
 }
 
