@@ -2560,8 +2560,10 @@ mod tests {
             ..DocLimits::default()
         };
         // Fails the test if the call has not returned by then, whatever the worker is doing: the
-        // pool's own call timeout ends a call well inside it, startup and hold included.
-        let watchdog = tokio::time::sleep(limits.call_timeout * 3);
+        // pool's own call timeout ends a call well inside it. It covers the startup and the wait
+        // for the hold; the hold arriving restarts it for the wait for the call's return.
+        let call_timeout = limits.call_timeout;
+        let watchdog = tokio::time::sleep(call_timeout * 3);
         let pool = super::super::pool::DocPool::new(1, limits).unwrap();
         let cancel = tokio_util::sync::CancellationToken::new();
         let (release, job_release) = std::sync::mpsc::channel::<()>();
@@ -2600,8 +2602,13 @@ mod tests {
                 result = &mut call => panic!("the call ended before its retry was held: {result:?}"),
                 () = &mut watchdog => panic!("the retry was never held"),
             }
+            watchdog
+                .as_mut()
+                .reset(tokio::time::Instant::now() + call_timeout * 3);
             during_hold(&cancel);
+            // A result that is ready beats the watchdog.
             tokio::select! {
+                biased;
                 result = &mut call => result,
                 () = &mut watchdog => panic!("the call did not return: nothing ended the held retry"),
             }
