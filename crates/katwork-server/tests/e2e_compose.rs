@@ -253,8 +253,8 @@ impl Stack {
     fn compose(&self) -> Command {
         self.compose_within(30)
     }
-    /// `docker compose`, stopped by `timeout` after `seconds`; `up` and `down` get longer.
-    fn compose_within(&self, seconds: u32) -> Command {
+    /// Stop `docker compose` after `seconds`, with ten more seconds before a forced kill.
+    fn compose_within(&self, seconds: u64) -> Command {
         let mut cmd = Command::new("timeout");
         cmd.current_dir(ROOT)
             .args([
@@ -296,6 +296,23 @@ impl Stack {
             _ => 30,
         };
         checked(self.compose_within(seconds).args(args))
+    }
+    fn copy_dump_to_postgres(&self, archive: &str) {
+        let backup = self.dir.join("backups").join(archive);
+        // Allow two minutes for Docker on a busy disk, then one second per 64 KiB transferred.
+        let seconds = 120 + backup.metadata().unwrap().len().div_ceil(64 * 1024);
+        let staged = self.dir.join("restore.dump");
+        checked(
+            self.compose_within(seconds)
+                .args(["cp", &format!("backup:/backups/{archive}")])
+                .arg(&staged),
+        );
+        checked(
+            self.compose_within(seconds)
+                .arg("cp")
+                .arg(staged)
+                .arg("postgres:/tmp/restore.dump"),
+        );
     }
     fn sql(&self, sql: &str) -> String {
         self.run(&[
@@ -1305,17 +1322,7 @@ async fn backup_archive_restores_seeded_data() {
     stack.run(&[
         "exec", "-T", "postgres", "createdb", "-U", "katwork", "-O", "katwork", "restored",
     ]);
-    let restored_archive = stack.dir.join("restore.dump");
-    stack.run(&[
-        "cp",
-        &format!("backup:/backups/{archive}"),
-        restored_archive.to_str().unwrap(),
-    ]);
-    stack.run(&[
-        "cp",
-        restored_archive.to_str().unwrap(),
-        "postgres:/tmp/restore.dump",
-    ]);
+    stack.copy_dump_to_postgres(archive);
     stack.run(&[
         "exec",
         "-T",
