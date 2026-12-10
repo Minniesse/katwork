@@ -461,12 +461,10 @@ mod tests {
         cancel.cancel();
         drop(release);
         // The worker sends its result, then frees its slot.
-        let waited = Instant::now();
+        let mut spins = 0_u32;
         while pool.shared.threads.available_permits() == 0 {
-            assert!(
-                waited.elapsed() < WAIT,
-                "the worker never released its slot"
-            );
+            spins += 1;
+            assert!(spins < 20_000_000, "the worker never released its slot");
             std::thread::yield_now();
         }
         assert_eq!(
