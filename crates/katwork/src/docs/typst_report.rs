@@ -1535,9 +1535,9 @@ pub fn render_pdf_report(
     // The report is drawn again only when that failure can be put down to such a row: a tagging
     // failure of the PDF writer, or a claim of a table row that the scan found split across pages
     // or without tags (the row of the failing claim itself, not any other row). The retry keeps
-    // whole the rows the scan found split or untagged, and the rows that split in turn, a few
-    // times at most. If that never works, in any way that is not a named limit, the first
-    // failure is the answer.
+    // whole those rows, and the rows later failures implicate, a few times at most. Only a render
+    // (or the deadline) ends it: whatever else the retries end in, a named limit included, the
+    // first failure is the answer.
     let (blocks, _, places) = lay_out(content);
     RETRY.with(|retry| *retry.borrow_mut() = Retry::default());
     let none = BTreeSet::new();
@@ -1613,12 +1613,19 @@ pub fn render_pdf_report(
                 }
                 keep.extend(more);
             }
-            second => return second,
+            Err(stop @ (DocError::Timeout | DocError::CallTimeout | DocError::Cancelled)) => {
+                return Err(stop);
+            }
+            Ok(done) => return Ok(done),
+            // A named limit only the kept rows hit (`overflow`, `pages`, `too large`) is not the
+            // error of the report as main lays it out: the first one is the answer.
+            Err(_) => return first,
         }
     }
     // The last resort, reached when the retries ran out with the failure still implicating rows:
     // every cited row of the tables that needed a kept row, so that no table the failure did not
-    // touch changes. It is skipped when it would repeat the last retry.
+    // touch changes. It is skipped when it would repeat the last retry. As for every retry, only a
+    // render or a deadline ends it: any other error is the first render's.
     let Some(last) = last_resort(&cited, &keep, &tried) else {
         return first;
     };
@@ -1631,8 +1638,9 @@ pub fn render_pdf_report(
         (&specs, &ordinals, &places),
         &last,
     ) {
-        Err(DocError::Internal | DocError::Malformed(_)) => first,
-        second => second,
+        Err(stop @ (DocError::Timeout | DocError::CallTimeout | DocError::Cancelled)) => Err(stop),
+        Ok(done) => Ok(done),
+        Err(_) => first,
     }
 }
 
