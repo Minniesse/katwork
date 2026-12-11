@@ -515,7 +515,8 @@ fn an_ineligible_match_records_no_owner() {
 #[test]
 fn first_eligible_candidate_wins() {
     // T15: a joined figure comes before or after the standalone one; T30: a comparator or a
-    // sign failure comes first. The owner is always the standalone figure.
+    // sign failure comes first. The owner is always the standalone figure (the claim itself may
+    // stay held on the other figure's comparator, T30a: this test reads the number check only).
     let blocks = [
         (
             "revenue 1,250",
@@ -563,6 +564,12 @@ fn only_a_sign_pair_bracket_joins_thai_runs() {
         (
             "sign pair bracket",
             number("กำไรขาดทุนสุทธิ 1,254", "กำไร (ขาดทุน) สุทธิ 1,254"),
+            NUM,
+        ),
+        // The pair in the other order bridges too.
+        (
+            "loss first",
+            number("ขาดทุนกำไรสุทธิ 1,254", "ขาดทุน (กำไร) สุทธิ 1,254"),
             NUM,
         ),
         // Any other bracketed word keeps the runs apart.

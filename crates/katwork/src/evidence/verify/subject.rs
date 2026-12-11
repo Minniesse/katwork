@@ -426,9 +426,9 @@ pub(super) fn runs(text: &str) -> Vec<Term> {
             let (a, b) = (match_key(a).text, match_key(b).text);
             super::bind::SIGN_PAIRS
                 .iter()
-                .any(|(x, y)| a == *x && b == *y)
+                .any(|(x, y)| (a == *x && b == *y) || (a == *y && b == *x))
         };
-        // Only a sign pair written with brackets, gain word first, bridges (`กำไร (ขาดทุน) สุทธิ`): the word after
+        // Only a sign pair written with brackets bridges (`กำไร (ขาดทุน) สุทธิ`): the word after
         // the pair's second word joins it too.
         let bridged = !shape.is_empty()
             && between.iter().any(|c| matches!(c, '(' | ')' | '[' | ']'))

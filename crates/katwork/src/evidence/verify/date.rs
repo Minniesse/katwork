@@ -138,8 +138,8 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
     };
     // A different date contradicts the claim only as a fact about the claim's subject: the
     // clause of one differing date of the quote holds the claim's words (a deadline in another
-    // clause is not a fact about the meeting). A claim with no subject words, and a date that is
-    // not in the quote (a cell's serial or fact), is read against the whole ref.
+    // clause is not a fact about the meeting). A claim with no subject words, and a quote with no
+    // differing date (the date is a cell's serial or fact), is read against the whole ref.
     let contradicted = || -> Result<(), Miss> {
         let differs = |d: &Found<DateValue>| {
             d.conf >= MIN_CONF && subject::compare(&date.value, &d.value) == PeriodCmp::Different
