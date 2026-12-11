@@ -84,7 +84,7 @@ good | sed "s/runs-on: \[self-hosted, Linux, X64, agentos\]/runs-on: [self-hoste
 case_ 1 "a PR build job naming agentos-publish" prjob
 good | sed "s/runs-on: \[self-hosted, agentos-publish\]/runs-on: [self-hosted, agentos-publish, agentos]/" | tree extralabel
 case_ 1 "publish with an extra agentos label" extralabel
-good | sed "s/cancel-in-progress: false/cancel-in-progress: true/" | sed '/queue: max/d' | tree cancel
+good | sed "s/cancel-in-progress: false/cancel-in-progress: true/" | tree cancel
 case_ 1 "cancel-in-progress true" cancel
 good | sed "/queue: max/d" | tree noqueue
 case_ 1 "the craft concurrency group without queue: max" noqueue
@@ -97,9 +97,10 @@ sed -i '/^  build:/,/^  publish:/ s/      contents: read/      contents: read\n 
 case_ 1 "id-token: write on a job running on agentos" good2
 sed -i 's/id-token: write/packages: write/' "$tmp/good2/craft-image.yml"
 case_ 1 "packages: write on a job running on agentos" good2
-good | sed 's/^name: craft-image/name: craft-image\npermissions:\n  id-token: write/' | tree inherited
+good | sed 's/^name: craft-image/name: craft-image\npermissions:\n  id-token: write/' | awk '/^  build:/ { b = 1 } /^  publish:/ { b = 0 } !(b && /^    permissions:|^      contents: read/) { print }' | tree inherited
 case_ 1 "id-token: write inherited from the workflow by an agentos job" inherited
-tree other <<'YML'
+good | tree other
+cat > "$tmp/other/other.yml" <<'YML'
 name: other
 on: push
 jobs:
@@ -108,7 +109,6 @@ jobs:
     steps:
       - run: echo
 YML
-good > "$tmp/other/craft-image.yml"
 case_ 1 "another workflow naming agentos-publish" other
 tree empty <<'YML'
 name: empty
