@@ -772,6 +772,59 @@ jobs:
 YML
 case_ 1 "a caller job holding a group that a job in its callee requests" heldB "already holds"
 
+# YAML 1.1 booleans (no, off, yes, true) are plain job ids to GitHub: none may hide another job.
+good | tree boolids
+put boolids b.yml <<'YML'
+name: b
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  no:
+    runs-on: [self-hosted, agentos-publish]
+    permissions:
+      id-token: write
+      packages: write
+    steps:
+      - run: echo
+  off:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo
+YML
+case_ 1 "a job id no that a later job id off would hide" boolids "b.yml:no:"
+sed -i 's/^  no:/  yes:/;s/^  off:/  true:/' "$tmp/boolids/b.yml"
+case_ 1 "a job id yes that a later job id true would hide" boolids "b.yml:yes:"
+
+# Shapes the checker cannot read are violations.
+good | tree shapeconc
+put shapeconc s.yml <<'YML'
+name: s
+on: push
+permissions:
+  contents: read
+concurrency: [a, b]
+jobs:
+  x:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo
+YML
+case_ 1 "a concurrency value that is a list" shapeconc "concurrency is not a mapping"
+good | tree shapedoc
+printf -- '- a\n- b\n' > "$tmp/shapedoc/d.yml"
+case_ 1 "a workflow file that is a list" shapedoc "not a workflow mapping"
+good | tree shapejob
+put shapejob j.yml <<'YML'
+name: j
+on: push
+permissions:
+  contents: read
+jobs:
+  x: just-a-string
+YML
+case_ 1 "a job that is not a mapping" shapejob "not a mapping"
+
 # A duplicate key is a parse error, so no fixture can pass or fail on a silently dropped key.
 good | tree dupkey
 sed -i 's/^      id-token: write$/      id-token: write\n      id-token: write/' "$tmp/dupkey/craft-image.yml"
