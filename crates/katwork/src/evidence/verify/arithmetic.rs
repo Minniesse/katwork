@@ -6,7 +6,9 @@ use katwork_thai::{Ctx, Unit};
 use rust_decimal::Decimal;
 use serde_json::json;
 
-use super::number::{self, ClaimSide, Compared, Qty, round_to, settle, stopped};
+use super::bind::Group;
+use super::bind::sign::Sign;
+use super::number::{self, ClaimSide, Compared, Per, Qty, round_to, settle, stopped};
 use super::scan::{self, Scan};
 use super::subject::{self, OP_WORDS, Source};
 use super::{
@@ -80,6 +82,15 @@ pub(super) fn check(
     let Some((_, value)) = &side.figure else {
         return vec![];
     };
+    // The claim's signs bound once (`− 50%`, `− + 50%`): conflicting ones state no direction.
+    if value.sign_held {
+        return open("arithmetic_mismatch", json!({"reason": "direction"}));
+    }
+    // A claim figure the scanner read with another reading (a Thai sign word) has no direction.
+    // (A lone dash only marks the figure ambiguous for a source, which keeps its own reading.)
+    if value.ambiguous && value.sign != Some(Sign::Dash) {
+        return open("number_ambiguous", json!({"reason": "claim_figure"}));
+    }
     let distinct: BTreeSet<u8> = derive.args.iter().copied().collect();
     if distinct.len() != derive.args.len() {
         return open("operand_missing", json!({"reason": "repeated_operand"}));
@@ -88,7 +99,10 @@ pub(super) fn check(
         return open("too_many_refs", json!({"operands": distinct.len()}));
     }
     let mut scans: Vec<Scan> = Vec::new();
+    let mut sources: Vec<Source> = Vec::new();
     let mut operands: Vec<Qty> = Vec::new();
+    let mut entities: Vec<BTreeSet<String>> = Vec::new();
+    let mut partial = false;
     for &arg in &derive.args {
         let index = usize::from(arg);
         let Some(r) = claim.refs.get(index).filter(|r| is_resolved(r)) else {
@@ -119,7 +133,49 @@ pub(super) fn check(
         if qty.ambiguous {
             return open("number_ambiguous", json!({"arg": arg}));
         }
+        // The subject an operand holds is what its own anchor owns, never the rest of the quote
+        // (a cell's value, which has no anchor, reads the whole ref).
+        let source = match qty.index {
+            None => scan.source.clone(),
+            Some(at) => {
+                let Some(sides) = scan.part(at) else {
+                    return open(
+                        "subject_not_in_source",
+                        json!({"arg": arg, "reason": "figure_not_located"}),
+                    );
+                };
+                // A figure cut from a range, a product or an alternative is no operand.
+                if sides.group != Group::Standalone {
+                    return open(
+                        "operand_missing",
+                        json!({"arg": arg, "reason": "not_standalone"}),
+                    );
+                }
+                let owned: Vec<String> = [sides.label, sides.figure]
+                    .into_iter()
+                    .flatten()
+                    .map(|span| scan.text(span))
+                    .collect();
+                let owned = if owned.is_empty() {
+                    vec![scan.text(sides.own)]
+                } else {
+                    owned
+                };
+
+                let fields: Vec<(&str, bool)> = owned.iter().map(|t| (t.as_str(), true)).collect();
+                let Ok(mut source) = Source::read(&fields, ctx) else {
+                    return open("text_too_long", json!({"arg": arg}));
+                };
+                source.extend(scan.headers.clone());
+                source
+            }
+        };
         operands.push(qty.clone());
+        // Who the operand is about: its quote and its headers, a cell's row and column too.
+        let texts = scan.field_texts();
+        partial |= side.subject.partial(&texts);
+        entities.push(side.subject.others(&texts));
+        sources.push(source);
         scans.push(scan);
     }
     let mut out: Vec<CheckOutcome> = Vec::new();
@@ -132,7 +188,26 @@ pub(super) fn check(
         DeriveOp::Share | DeriveOp::PercentChange => Some(&Unit::Percent),
         DeriveOp::Ratio => None,
     };
+    // A relative change or a share is a percent: a bare number is also an absolute change.
+    if matches!(derive.op, DeriveOp::Share | DeriveOp::PercentChange)
+        && value.per == Per::Unit
+        && value.unit.is_none()
+    {
+        return open(
+            "operand_units_differ",
+            json!({"reason": "percent_unstated"}),
+        );
+    }
     let claim_unit_differs = value.unit.as_ref().is_some_and(|u| Some(u) != expected);
+    // One operand's unit is never lent to another, whatever the operation.
+    if !units.is_empty() && operands.iter().any(|q| q.unit.is_none()) {
+        let code = if mixed_scales(derive.op, value, &operands) {
+            "scale_unstated"
+        } else {
+            "operand_units_differ"
+        };
+        return open(code, json!({"reason": "operand_unit_unstated"}));
+    }
     if units.len() > 1 || claim_unit_differs {
         return open(
             "operand_units_differ",
@@ -140,6 +215,37 @@ pub(super) fn check(
                 "units": units.iter().map(|u| format!("{u:?}")).collect::<Vec<_>>(),
                 "claim": value.unit.as_ref().map(|u| format!("{u:?}")),
             }),
+        );
+    }
+    // Operands count the same thing: percent, or points, or basis points.
+    let mut pers: Vec<Per> = operands.iter().map(|q| q.per).collect();
+    pers.dedup();
+    if pers.len() > 1 {
+        return open(
+            "operand_units_differ",
+            json!({"per": pers.iter().map(|p| p.name()).collect::<Vec<_>>()}),
+        );
+    }
+    // What the result counts: a change or a share is a relative percent, a difference of two
+    // percent levels stated in points is in points, anything else keeps the operands' count.
+    let percent_levels = operands
+        .iter()
+        .all(|q| q.unit == Some(Unit::Percent) && q.per == Per::Unit);
+    let result_per = match derive.op {
+        DeriveOp::Share | DeriveOp::PercentChange | DeriveOp::Ratio => Per::Unit,
+        DeriveOp::Difference if percent_levels && value.per == Per::Points => Per::Points,
+        DeriveOp::Sum | DeriveOp::Difference => operands.first().map_or(Per::Unit, |q| q.per),
+    };
+    if value.per != result_per {
+        // A claim that states no unit against points leaves the scale open.
+        let code = if value.per == Per::Unit && value.unit.is_none() {
+            "scale_unstated"
+        } else {
+            "operand_units_differ"
+        };
+        return open(
+            code,
+            json!({"claim": value.per.name(), "result": result_per.name()}),
         );
     }
     let values: Vec<Decimal> = operands.iter().map(|q| q.effective).collect();
@@ -153,6 +259,17 @@ pub(super) fn check(
     if derive.op == DeriveOp::PercentChange && values[0].is_sign_negative() {
         return open("arithmetic_mismatch", json!({"reason": "negative_base"}));
     }
+    // The claim's direction words must agree with each other and with its own sign
+    // (`increased -50%`, `decreased +50%`): an inconsistent claim is held before comparing.
+    if (increase && decrease)
+        || (increase && (value.effective.is_sign_negative() || value.sign == Some(Sign::Dash)))
+        || (decrease && value.sign == Some(Sign::Plus))
+    {
+        return open("arithmetic_mismatch", json!({"reason": "direction"}));
+    }
+    // A change of zero goes neither way: a direction word about it is wrong.
+    let mut wrong_way =
+        derive.op == DeriveOp::PercentChange && result.is_zero() && (increase || decrease);
     let (claimed, result) = match derive.op {
         // A decrease word gives the change its minus sign.
         DeriveOp::PercentChange if decrease && value.effective.is_sign_positive() => {
@@ -167,7 +284,14 @@ pub(super) fn check(
         DeriveOp::Difference if increase || decrease => {
             let rose = values[1] > values[0];
             let fell = values[1] < values[0];
-            if (increase && !rose) || (decrease && !fell) || (increase && decrease) {
+            // The size of a change carries no sign of its own beside a direction word.
+            if value.effective.is_sign_negative() {
+                return open("arithmetic_mismatch", json!({"reason": "direction"}));
+            }
+            // The change goes the other way from the word: contradicted once the rest binds,
+            // that is when the size is the change's size (R13); any other size stays held.
+            wrong_way = (increase && !rose) || (decrease && !fell);
+            if wrong_way && round_to(result.abs(), value.exp) != Some(value.effective) {
                 return open("arithmetic_mismatch", json!({"reason": "direction"}));
             }
             (value.effective, result.abs())
@@ -179,11 +303,21 @@ pub(super) fn check(
         "claim": claimed.to_string(),
         "result": result.to_string(),
         "operands": values.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        "operand_owners": scans
+            .iter()
+            .zip(&operands)
+            .map(|(scan, qty)| scan.owner_at(qty.index))
+            .collect::<Vec<_>>(),
     });
+    // The figure's own points word (`5 pp`) is its unit, not a word the operands must hold.
     let words: Vec<_> = side
-        .subject
-        .words
+        .before
         .iter()
+        .chain(
+            side.after
+                .iter()
+                .filter(|w| value.per == Per::Unit || w.at >= side.after_from),
+        )
         .filter(|w| !OP_WORDS.contains(&w.text.as_str()))
         .cloned()
         .collect();
@@ -191,17 +325,17 @@ pub(super) fn check(
     // Every operand holds the claim's words; a sum's periods hold for every operand too, a
     // change's or a ratio's may come from the union (it spans two periods).
     let met = if derive.op == DeriveOp::Sum {
-        scans
+        sources
             .iter()
-            .try_for_each(|scan| subject::check(&words, periods, &scan.source, false))
+            .try_for_each(|source| subject::check(&words, periods, source, false))
     } else {
-        scans
+        sources
             .iter()
-            .try_for_each(|scan| subject::check(&words, &[], &scan.source, false))
+            .try_for_each(|source| subject::check(&words, &[], source, false))
             .and_then(|()| {
                 let mut union = Source::default();
-                for scan in &scans {
-                    union.extend(scan.source.clone());
+                for source in &sources {
+                    union.extend(source.clone());
                 }
                 subject::check(&[], periods, &union, false)
             })
@@ -211,13 +345,26 @@ pub(super) fn check(
         miss.verdict = CheckVerdict::Inconclusive;
         miss
     });
+    // Every operand is about the same entity (`France 10` and `Germany 15` are no change), once
+    // the subject binds.
+    if met.is_ok() && (partial || entities.windows(2).any(|w| w[0] != w[1])) {
+        return open("number_ambiguous", json!({"reason": "operand_entities"}));
+    }
     let qualified = !side.counts.is_empty() || scans.iter().any(|s| !s.counts.is_empty());
     for scan in &scans {
         out.extend(number::field_qualifiers(&side.counts, scan));
     }
     // A claim of one significant digit against a result it does not equal exactly.
     let coarse = number::digits(value.raw) < 10 && result != claimed;
-    let first = if rounded == Some(claimed) && coarse {
+    let first = if wrong_way {
+        settle(
+            Compared::Differs("arithmetic_mismatch", qualified),
+            met,
+            CheckMethod::Arithmetic,
+            None,
+            detail,
+        )
+    } else if rounded == Some(claimed) && coarse {
         stopped((CheckMethod::Arithmetic, "precision_differs", detail), None)
     } else if rounded == Some(claimed) {
         settle(

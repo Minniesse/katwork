@@ -796,3 +796,49 @@ fn a_tone_still_moves_when_a_thanthakhat_follows_it() {
         );
     }
 }
+
+#[test]
+fn a_sign_gap_is_white_space_or_anything_the_normaliser_hides() {
+    use katwork_thai::is_gap;
+    for c in [
+        ' ',
+        '\t',
+        '\n',
+        '\u{a0}',
+        '\u{3000}',
+        '\u{200b}',
+        '\u{ad}',
+        '\u{feff}',
+        '\u{2060}',
+        '\u{115f}',
+        '\u{1160}',
+        '\u{3164}',
+        '\u{ffa0}',
+        '\u{2800}',
+        '\u{e0001}',
+        '\u{202e}',
+    ] {
+        assert!(is_gap(c), "U+{:04X}", c as u32);
+    }
+    for c in [
+        '-', '+', '\u{2212}', '5', '\u{0e55}', '\u{ff15}', 'a', '(', '.',
+    ] {
+        assert!(!is_gap(c), "U+{:04X}", c as u32);
+    }
+}
+
+/// One source of truth: every code point the normaliser deletes or turns into a space is a gap
+/// (U+001C-001F included), and no letter, digit or sign is.
+#[test]
+fn every_code_point_the_normaliser_hides_or_spaces_is_a_gap() {
+    use katwork_thai::is_gap;
+    for u in 0..=0x10ffff_u32 {
+        let Some(c) = char::from_u32(u) else { continue };
+        let out = normalize_pass(&format!("a{c}b"));
+        let hidden = out == "ab" || out == "a b";
+        assert!(!hidden || is_gap(c), "U+{u:04X} is hidden but no gap");
+    }
+    for c in ['\u{1c}', '\u{1d}', '\u{1e}', '\u{1f}'] {
+        assert!(is_gap(c), "U+{:04X}", c as u32);
+    }
+}

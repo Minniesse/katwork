@@ -16,47 +16,11 @@ use katwork_thai::MAX_SCAN_CODE_POINTS;
 
 use CheckVerdict::{Contradicted, Inconclusive, Supported, Unsupported};
 
+#[path = "support/verify_fixture.rs"]
+mod fixture;
+use fixture::{facts, in_block, q};
+
 // ---------------------------------------------------------------- helpers
-
-/// A full-quality ref whose quote is the first occurrence of `exact` in `block`.
-fn in_block(exact: &str, block: &str) -> ResolvedRef {
-    let chars: Vec<char> = block.chars().collect();
-    let needle: Vec<char> = exact.chars().collect();
-    let start = (0..=chars.len().saturating_sub(needle.len()))
-        .find(|&i| chars[i..].starts_with(&needle))
-        .unwrap_or_else(|| panic!("{exact:?} not in {block:?}"));
-    ResolvedRef::Ok {
-        exact: exact.into(),
-        block_text: block.into(),
-        quote_start: start as u32,
-        quote_end: (start + needle.len()) as u32,
-        unit_context: None,
-        cell: None,
-        sheet: None,
-        quality: RefQuality::Full,
-    }
-}
-
-/// A full-quality ref that quotes its whole block.
-fn q(text: &str) -> ResolvedRef {
-    in_block(text, text)
-}
-
-fn facts(kind: CellKind, cached: Option<&str>) -> CellFacts {
-    CellFacts {
-        kind,
-        cached: cached.map(Into::into),
-        displayed: cached.map(Into::into),
-        formula: None,
-        number_format: None,
-        date1904: false,
-        hidden: false,
-        row_header: None,
-        col_header: None,
-        header_unit: None,
-        cache_untrusted: false,
-    }
-}
 
 /// A full-quality cell ref quoting `quote`, its whole block.
 fn cell_quoting(quote: &str, c: CellFacts) -> ResolvedRef {
@@ -606,11 +570,14 @@ fn latin_word_is_whole_word() {
     );
 }
 
-/// Known gap: Thai has no word boundaries here, so a Thai subject word found inside a longer
-/// source word passes (`รายได้` inside `รายได้สุทธิ`). Pinned so a fix shows up.
+/// A figure's Thai subject word ends where the source's Thai run ends: `รายได้` is not
+/// `รายได้สุทธิ` (issue #171, F12).
 #[test]
-fn known_gaps_thai_substring_subject() {
-    assert_figure(&number("รายได้ 1,250", q("รายได้สุทธิ 1,250")), OK);
+fn thai_subject_that_is_a_prefix_of_a_longer_word_is_held() {
+    assert_figure(
+        &number("รายได้ 1,250", q("รายได้สุทธิ 1,250")),
+        (Inconclusive, "subject_not_in_source"),
+    );
 }
 
 #[test]
@@ -1763,10 +1730,14 @@ fn a_change_needs_a_direction_it_can_read() {
     );
     let diff = |text: &str, a: &str, b: &str| derived(text, DeriveOp::Difference, vec![q(a), q(b)]);
     // a is the earlier value: a fall needs b below a.
-    assert_figure(&diff("sales fell 5", "sales 10", "sales 15"), held);
+    // A direction word that goes the other way, once the change is bound, contradicts (R13).
+    let against = (Contradicted, "arithmetic_mismatch");
+    assert_figure(&diff("sales fell 5", "sales 10", "sales 15"), against);
     assert_figure(&diff("sales fell 5", "sales 15", "sales 10"), OK);
     assert_figure(&diff("sales rose 5", "sales 10", "sales 15"), OK);
-    assert_figure(&diff("sales rose 5", "sales 15", "sales 10"), held);
+    assert_figure(&diff("sales rose 5", "sales 15", "sales 10"), against);
+    // An inconsistent claim stays held.
+    assert_figure(&diff("sales rose and fell 5", "sales 10", "sales 15"), held);
 }
 
 #[test]
@@ -2189,18 +2160,19 @@ fn fix_round_3_edges() {
     );
 }
 
-/// Known gap: a subject word inside a compound of the source (`cost` in `cost-center`) is a
-/// whole word there and passes. Pinned so a fix shows up.
+/// A hyphen between two letters joins one word: `cost` is not `cost-center` (issue #171, F13a).
 #[test]
-fn known_gaps_compound_subject() {
-    assert_figure(&number("cost 1,250", q("cost-center 1,250")), OK);
+fn subject_that_is_part_of_a_hyphen_compound_is_held() {
+    assert_figure(
+        &number("cost 1,250", q("cost-center 1,250")),
+        (Inconclusive, "subject_not_in_source"),
+    );
 }
 
 // ---------------------------------------------------------------- change 4
 
 /// Ordinary true report sentences, each quoted against itself, must pass (founder decision:
-/// compare the claim's words by side). The two with a bare year read the year as a second
-/// quantity: pinned known gaps.
+/// compare the claim's words by side).
 #[test]
 fn ordinary_true_sentences_pass_against_themselves() {
     let sentences = [
@@ -2234,22 +2206,21 @@ fn ordinary_true_sentences_pass_against_themselves() {
         "อัตรากำไรขั้นต้นร้อยละ 32.5",
         "ฝ่าย ข งบประมาณ 1,250 ล้านบาท",
         "ยอดขายปี 2567 1,250 ล้านบาท",
+        // A bare year after in, during or for is a period, not a second quantity.
+        "revenue was 1,250 in 2024",
     ];
     for text in sentences {
         let c = number(text, q(text));
         assert_eq!(status(&c), (ClaimStatus::Passed, "checked"), "{text}");
     }
-    // Known gaps: a bare year after the figure is a second quantity.
-    for text in [
-        "revenue was 1,250 in 2024",
-        "revenue increased to 1,250 million baht in 2567",
-    ] {
-        assert_eq!(
-            status(&number(text, q(text))),
-            (ClaimStatus::Unverified, "claim_number_ambiguous"),
-            "{text}"
-        );
-    }
+    // Known gap (T02): the signal word `to` caps the year at 0.6 under the clean-paragraph rule,
+    // so the period is not trusted.
+    let text = "revenue increased to 1,250 million baht in 2567";
+    assert_eq!(
+        status(&number(text, q(text))),
+        (ClaimStatus::Unverified, "date_ambiguous"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -2349,13 +2320,13 @@ fn more_joiners_and_date_breaks() {
     );
 }
 
-/// Known gap: Thai has no clause mark before a date's label, so a word earlier in the same
-/// spaced run of Thai (`สัมมนาเลื่อน`) is in the date's label reading. Pinned so a fix shows.
+/// A space between Thai words bounds a date's near label, so a word earlier in the same spaced
+/// run of Thai (`สัมมนาเลื่อน`) is not in the date's label reading.
 #[test]
-fn known_gaps_thai_date_label() {
+fn thai_date_label_of_a_longer_source_run_is_held() {
     assert_figure(
         &date("สัมมนา 1 ต.ค. 2568", q("สัมมนาเลื่อน ประชุม 1 ต.ค. 2568")),
-        OK,
+        (Inconclusive, "subject_not_in_source"),
     );
 }
 

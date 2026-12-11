@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use katwork_thai::{
-    Ctx, MAX_SCAN_CODE_POINTS, NumberRole, TooLong, find_numbers, match_key, normalize_th,
+    Ctx, Found, MAX_SCAN_CODE_POINTS, Number, NumberRole, TooLong, find_numbers, match_key,
+    normalize_th,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -463,15 +464,37 @@ pub fn pair_with_numbers(
     ctx: &Ctx,
 ) -> Result<Vec<(Qualifier, Option<usize>)>, TooLong> {
     let numbers = find_numbers(text, ctx)?;
-    Ok(spans(text)
-        .into_iter()
-        .map(|q| {
-            let next = numbers
+    let found = spans(text);
+    let next = first_quantities(found.iter().map(|q| q.end), &numbers);
+    Ok(found.into_iter().zip(next).collect())
+}
+
+/// For each of `ends`, the index in `numbers` of the first `Quantity` that starts at or after
+/// it. One search per end over the quantities' starts, in order, when `find_numbers` gave them
+/// sorted by start; the plain scan otherwise.
+pub(super) fn first_quantities(
+    ends: impl Iterator<Item = u32>,
+    numbers: &[Found<Number>],
+) -> Vec<Option<usize>> {
+    let quantities: Vec<(u32, usize)> = numbers
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.value.role == NumberRole::Quantity)
+        .map(|(i, n)| (n.start, i))
+        .collect();
+    let sorted = quantities.windows(2).all(|w| w[0].0 <= w[1].0);
+    ends.map(|end| {
+        if sorted {
+            let at = quantities.partition_point(|(start, _)| *start < end);
+            quantities.get(at).map(|(_, i)| *i)
+        } else {
+            quantities
                 .iter()
-                .position(|n| n.value.role == NumberRole::Quantity && n.start >= q.end);
-            (q, next)
-        })
-        .collect())
+                .find(|(start, _)| *start >= end)
+                .map(|(_, i)| *i)
+        }
+    })
+    .collect()
 }
 
 /// For an `Ok` ref, the 10 code points of `block_text` before `quote_start`, the quote, and the

@@ -195,3 +195,50 @@ fn joined_figures_200k() {
     joined_figures("1 or 1 or ...", "1 or ", 200_000);
     joined_figures("1 x 1, 1 x 1, ...", "1 x 1, ", 200_000);
 }
+
+/// The work-budget shapes of `evidence::verify::bind::tests::work_is_linear` at 200,000 code
+/// points; timings are printed, never asserted.
+#[test]
+#[ignore = "a measurement, run by hand in release"]
+fn linear_shapes_200k() {
+    let shapes = [
+        ("P01", "margin 2.5 pp.", ClaimKind::Number, "margin 2.5 pp"),
+        (
+            "P02",
+            "rate at least 2.5%.",
+            ClaimKind::Number,
+            "rate at least 2.5%",
+        ),
+        ("P03a", "x 1 and", ClaimKind::Number, "x 1"),
+        ("P03b", "profit or loss x 1", ClaimKind::Number, "loss 1"),
+        ("P07", "2 or", ClaimKind::Number, "cost 1"),
+    ];
+    for (label, unit, kind, text) in shapes {
+        let series = vec![unit; 200_000 / (unit.chars().count() + 1)].join(" ");
+        // P07: a standalone match first, then one long group of alternatives.
+        let block = if label == "P07" {
+            format!("cost 1; cost {series}")
+        } else {
+            series
+        };
+        let len = block.chars().count() as u32;
+        let r = ResolvedRef::Ok {
+            exact: block.clone(),
+            block_text: block,
+            quote_start: 0,
+            quote_end: len,
+            unit_context: None,
+            cell: None,
+            sheet: None,
+            quality: RefQuality::Full,
+        };
+        let claim = ClaimInput {
+            kind,
+            text: text.into(),
+            cited: true,
+            derive: None,
+            refs: vec![r],
+        };
+        timed(label, &claim);
+    }
+}

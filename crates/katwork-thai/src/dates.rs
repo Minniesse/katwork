@@ -108,6 +108,8 @@ const FISCAL: &str =
     "\u{0E1B}\u{0E35}\u{0E07}\u{0E1A}\u{0E1B}\u{0E23}\u{0E30}\u{0E21}\u{0E32}\u{0E13}"; // ปีงบประมาณ
 const FISCAL_SHORT: &str = "\u{0E1B}\u{0E35}\u{0E07}\u{0E1A}"; // ปีงบ
 const QUARTER: &str = "\u{0E44}\u{0E15}\u{0E23}\u{0E21}\u{0E32}\u{0E2A}"; // ไตรมาส
+/// The words that make a bare year a period (see [`Scanner::temporal_year`]): in, during, for, ใน.
+const TEMPORAL_WORDS: [&str; 4] = ["in", "during", "for", "\u{0E43}\u{0E19}"];
 const THI: &str = "\u{0E17}\u{0E35}\u{0E48}"; // ที่
 const KHONG: &str = "\u{0E02}\u{0E2D}\u{0E07}"; // ของ
 const THUENG: &str = "\u{0E16}\u{0E36}\u{0E07}"; // ถึง
@@ -455,6 +457,66 @@ impl Scanner<'_> {
             .or_else(|| self.marked_year(at))
             .or_else(|| self.era_first(at))
             .or_else(|| self.month_first(at))
+            .or_else(|| self.temporal_year(at))
+    }
+
+    /// A bare four-digit year in a complete temporal phrase: `in`, `during`, `for` or `ใน` right
+    /// before it (spaces aside), and after it the end of the text, a line break or one of
+    /// `. , ; : ! ? )`. It is a period of unknown kind, read at 0.9 in its inferred era (a BE
+    /// year before 2484 keeps its cap). A word after it (`in 2024 print publications`), a joiner
+    /// (`in 2023-2024`, `in 2024, 2025`), a unit or a separator leaves it a quantity. Returns
+    /// where the reading ends.
+    fn temporal_year(&mut self, at: usize) -> Option<usize> {
+        let word_end = TEMPORAL_WORDS
+            .iter()
+            .find(|word| has_at(self.t, at, word))
+            .map(|word| at + char_len(word))?;
+        let latin = self.get(at).is_some_and(is_latin_letter);
+        if latin && !(self.latin_start(at) && self.latin_end(word_end)) {
+            return None;
+        }
+        let mut start = word_end;
+        while self.get(start) == Some(' ') {
+            start += 1;
+        }
+        if latin && start == word_end {
+            return None;
+        }
+        let year = self.year(start, &[4])?;
+        let era = match year.written {
+            1900..=2100 => Era::Ce,
+            2443..=2643 => Era::Be,
+            _ => return None,
+        };
+        let mut after = year.end;
+        while self.get(after) == Some(' ') {
+            after += 1;
+        }
+        let stops = match self.get(after) {
+            None | Some('\n' | '.' | ';' | ':' | '!' | '?' | ')') => true,
+            // A comma ends the phrase unless another number follows (`in 2024, 2025`).
+            Some(',') => {
+                let mut next = after + 1;
+                while self.get(next) == Some(' ') {
+                    next += 1;
+                }
+                !self.get(next).is_some_and(is_numeral)
+            }
+            Some(_) => false,
+        };
+        if !stops {
+            return None;
+        }
+        let mut reading = self.read(year, Some(era), CONF_MARKED, |ce, era| {
+            Some(DateValue::Year {
+                year: ce,
+                era,
+                period: PeriodKind::Unknown,
+            })
+        })?;
+        reading.flags |= Flags::ERA_INFERRED;
+        self.push_year(start..year.end, reading, None);
+        Some(year.end)
     }
 
     fn push(&mut self, range: Range<usize>, reading: Reading) {

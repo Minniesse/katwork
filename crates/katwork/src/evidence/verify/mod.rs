@@ -11,12 +11,14 @@ use super::claim::{ClaimKind, Derive};
 use crate::docs::CellFacts;
 
 mod arithmetic;
+mod bind;
 pub mod boundary;
 mod cell;
 mod date;
 mod number;
 pub mod qualifier;
 mod quote;
+mod reproduce;
 mod resolve;
 mod rollup;
 mod scan;
@@ -32,7 +34,7 @@ pub use rollup::{flags, is_disputed, roll_up};
 pub(crate) const MAX_FIGURE_REFS: usize = 16;
 
 /// Stored on every check row; a change to what these functions return needs a new version.
-pub const VERIFIER_VERSION: u32 = 1;
+pub const VERIFIER_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -285,7 +287,10 @@ fn figure_checks(
     };
     // Every figure `find_numbers` returns fits a `Decimal` at its own scale.
     let one = match quantities.as_slice() {
-        [(i, n)] => number::Qty::read(n, Some(*i), &None, &claim.text).map(|value| (*i, value)),
+        [(i, n)] => {
+            let chars: Vec<char> = claim.text.chars().collect();
+            number::Qty::read(n, Some(*i), &None, (&chars, 0)).map(|value| (*i, value))
+        }
         _ => None,
     };
     let single = one.is_some();
