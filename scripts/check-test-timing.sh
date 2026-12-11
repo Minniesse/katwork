@@ -12,6 +12,11 @@
 #     assert macro, or through a name bound from elapsed() and compared later.
 #   - a SQL `+ interval '<n> seconds'` (or milliseconds) of 2 s or less: a lease or deadline set that
 #     close fails when the test is delayed past it before it reaches the check.
+#   - a real-time wait (tokio::time::sleep/timeout/sleep_until/timeout_at, thread::sleep, recv_timeout,
+#     wait_timeout, park_timeout, or `Instant::now() +` building a deadline) of ANY length, in a fn that
+#     neither has start_paused nor calls tokio::time::pause(). A long deadline that "only bounds a hang"
+#     is a wait too: it fails when startup or a worker is slow under load (#315, #328, #329). The call is
+#     reported once: a Duration or elapsed hit inside it keeps its own entry.
 # Operands of advance( are skipped: they move a paused virtual clock and wait for nothing.
 #
 # Test code is every file under a tests/ directory of crates/, and every item gated by
@@ -297,7 +302,7 @@ def hits_in(rel, raw):
         stmts[a] = (a, b)
     for a, b in stmts.values():
         found.append((a, 'elapsed', collapse(code[a:b + 1] if code[b] == ';' else code[a:b])[:160], (a, b)))
-    for m in ():  # TEMP: rule lands in the next commit
+    for m in (REALTIME.finditer(code) if REALTIME_ON else ()):
         if m.group(0).startswith('fn') or re.search(r'\bfn\s+\Z', code[max(0, m.start() - 8):m.start()]):
             continue
         o = owner(m.start())
@@ -394,6 +399,8 @@ def check(root, allow):
 
 def reason(h):
     rel, line, fn, kind, text, call = h
+    if kind == 'realtime':
+        return 'real-time wait without a paused clock (#334 baseline), not yet shown to be load-independent; stays in the load job'
     if kind == 'elapsed':
         if re.search(r'assert_eq', text):
             return 'elapsed time on a paused tokio clock, exact by construction'
@@ -646,10 +653,11 @@ def main():
         print(p, file=sys.stderr)
     if new:
         print('New timing-sensitive test code (a wait or deadline of 2 s or less, a duration that\n'
-              'cannot be checked, or an elapsed() bound). It passes on an idle host and fails on a\n'
-              'busy one. Wait on the condition (notify, row, lock waiter), pause the clock and\n'
-              'advance() it, or bound work by a counter or CPU time. If it truly is load-independent,\n'
-              'add it to scripts/test-timing-allow.txt with a reason (see --print-hits):', file=sys.stderr)
+              'cannot be checked, an elapsed() bound, or a real-time sleep/timeout/recv_timeout without\n'
+              'a paused clock). It passes on an idle host and fails on a busy one. Wait on a signal\n'
+              '(notify, row, lock waiter), pause the clock (start_paused = true) and advance() it, or\n'
+              'bound work by a counter or CPU time. If it truly is load-independent, add it to\n'
+              'scripts/test-timing-allow.txt with a reason (see --print-hits):', file=sys.stderr)
         for n in new:
             print('  ' + n, file=sys.stderr)
     if new or problems:
