@@ -4,6 +4,7 @@
 #   scripts/check-craft-lock.sh [lock]                  check the lock (default docker/craft-binaries.lock)
 #   scripts/check-craft-lock.sh --allow-missing [lock]  the same, but list the apps without a row instead of failing
 #   scripts/check-craft-lock.sh --check-profiles [lock]  also check feature lists against pinned fork profiles
+#   scripts/check-craft-lock.sh --check-profiles-dir <dir> [lock]  the same, reading <dir>/<app>.tsv, no network
 #   scripts/check-craft-lock.sh --self-test             run the check on built-in bad and good rows
 #
 # A row is nine whitespace-separated columns:
@@ -126,6 +127,12 @@ check_profiles() {
     esac
   done < "$1"
   check "$1" "" "$dir"
+}
+
+# check_profiles_dir <dir> [lock]: like check_profiles, with each profile read from <dir>/<app>.tsv.
+check_profiles_dir() {
+  echo "check-craft-lock: --check-profiles-dir is not implemented" >&2
+  return 1
 }
 
 self_test() {
@@ -332,6 +339,7 @@ EOF
 case "${1:-}" in
   --self-test) self_test ;;
   --check-profiles) check_profiles "${2:-$(dirname "$0")/../docker/craft-binaries.lock}" ;;
+  --check-profiles-dir) check_profiles_dir "${2:?usage: --check-profiles-dir <dir> [lock]}" "${3:-$(dirname "$0")/../docker/craft-binaries.lock}" ;;
   --allow-missing) check "${2:-$(dirname "$0")/../docker/craft-binaries.lock}" --allow-missing ;;
   -*) echo "usage: $0 [--self-test | [--allow-missing | --check-profiles] lock]" >&2; exit 2 ;;
   *) check "${1:-$(dirname "$0")/../docker/craft-binaries.lock}" ;;
