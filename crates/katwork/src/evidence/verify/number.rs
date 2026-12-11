@@ -531,9 +531,9 @@ pub(super) fn by_side(
     let unlabelled = claim.before.is_empty() && !claim.after.is_empty() && label.is_some();
     let (crossed, joint) = scan.unreproduced(claim, sides, ctx);
     let held = |reason: &str| miss("subject_not_in_source", json!({ "reason": reason }));
-    let words_met = |before_side: &str, nearby: bool| {
-        if !nearby {
-            return Err(held("words_not_next_to_figure"));
+    let words_met = |before_side: &str, at_value: bool| {
+        if !at_value {
+            return Err(held("label_not_at_value_start"));
         }
         read(before_side)
             .and_then(|s| subject::check(&claim.before, &[], &s, false))
@@ -545,10 +545,12 @@ pub(super) fn by_side(
     let met = if unlabelled || crossed || joint {
         Err(held("claim_has_no_label_for_a_labelled_figure"))
     } else {
+        // Only a value-first source needs the claim's words to start right after the value.
         words_met(
             &before_side,
-            (label.is_some() || scan.starts(sides, &claim.before, ctx))
-                && scan.starts(sides, &claim.after, ctx),
+            !sides.value_first
+                || ((label.is_some() || scan.starts(sides, &claim.before, ctx))
+                    && scan.starts(sides, &claim.after, ctx)),
         )
     };
     // A sign pair is classified before any boundary: a claim word that names the line's other

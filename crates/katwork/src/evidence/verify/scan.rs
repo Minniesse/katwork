@@ -165,6 +165,7 @@ impl Layout {
             figure,
             own: self.cut(anchor.span),
             group: anchor.group,
+            value_first: anchor.value_first,
             wide_label: anchor
                 .label_reach
                 .map(|start| self.cut((start, to)))
@@ -186,6 +187,9 @@ pub(super) struct Sides {
     pub own: (usize, usize),
     /// How the joiner groups it (`Standalone` when none does).
     pub group: bind::Group,
+    /// The source lays the figure out before its words (R6c): a claim's words must start right
+    /// after it.
+    pub value_first: bool,
     /// The label and figure sides when no weak separator ends a clause, for the sign-pair and
     /// label searches: `profit and loss` is one label there.
     pub wide_label: Option<(usize, usize)>,
