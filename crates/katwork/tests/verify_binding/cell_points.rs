@@ -108,3 +108,22 @@ fn witnesses_conflict_both_ways() {
         ),
     ]);
 }
+
+#[test]
+fn an_accounting_negative_section_still_shows_points() {
+    // `(0.0) "pp"` leaves `) pp` after the digits: the closing bracket is no unit.
+    let mut c = row(number_cell("-2.5"), "margin change");
+    c.displayed = Some("(2.5) pp".into());
+    let c = fmt(c, "0.0 \"pp\";(0.0) \"pp\"");
+    let on = |text: &str| {
+        claim(
+            ClaimKind::Number,
+            text,
+            vec![cell_quoting("(2.5) pp", c.clone())],
+        )
+    };
+    run(vec![
+        ("scalar claim", on("margin change -2.5"), OPEN),
+        ("points claim", on("margin change -2.5 pp"), NUM),
+    ]);
+}
