@@ -21,13 +21,13 @@
 #     `start_paused = true` in its own attributes, or with tokio's pause() before it in its own body
 #     (an unconditional statement of a block that holds the wait; not in an async block, closure, or
 #     other match arm or branch), and no resume() between: start_paused sets the clock's starting
-#     state, pause() and resume() change it. A `use` inside a fn applies only in that fn. std waits and std Instant deadlines
+#     state, pause() and resume() change it. A `use` applies in the block that holds it (the innermost wins). std waits and std Instant deadlines
 #     are never excused: a paused Tokio clock does not move them. Nested fns are judged on their own.
 #     A call whose whole argument is a short Duration is reported under that Duration's entry; a composite
 #     such as `Duration::from_millis(50) + Duration::from_secs(120)` is reported as its own wait.
 #   Known limits: a helper fn that only paused tests call (tests/common) is flagged: list it with a
 #   reason saying so. Not seen: a runtime built inside a start_paused test, a pause()/Instant behind
-#   a macro or a returned value, `use time`/`use thread` module aliases (read file-wide), arithmetic
+#   a macro or a returned value, arithmetic
 #   on an Instant through more than one binding (one binding, in its block, is tracked) or two
 #   parentheses, waits in macro_rules bodies are reported only where the macro is defined.
 # Operands of advance( are skipped: they move a paused virtual clock and wait for nothing.
@@ -76,7 +76,6 @@ CALL = re.compile(r'(?<![\w.:])((?:[A-Za-z_]\w*::)*)([A-Za-z_]\w*)\s*(?:::\s*<[^
 METHOD = re.compile(r'\.\s*(?:recv_timeout|wait_timeout|wait_timeout_while|park_timeout)\s*(?:::\s*<[^()]*>\s*)?\(')
 INSTANT = re.compile(r'(?<![\w.:])((?:[A-Za-z_]\w*::)*)([A-Za-z_]\w*)::now\s*\(\s*\)')
 DEADLINE = re.compile(r'\s*\)?\s*(?:\+(?!=)|\.\s*checked_add\s*\()')
-IMPORTED = re.compile(r'\b(sleep_until|sleep|timeout_at|timeout|park_timeout|pause|resume|Instant)\b(?:\s+as\s+(\w+))?')
 PAUSED_ATTR = re.compile(r'start_paused\s*=\s*true')
 ASYNC_BLOCK = re.compile(r'\basync\s+(?:move\s+)?\{')
 ADVANCE = re.compile(r'\badvance(?:_by)?\s*\(')
@@ -217,28 +216,50 @@ def call_name(code, pos):
     return ''
 
 
-MODULE = re.compile(r'\b(time|thread)\b(?:\s+as\s+(\w+))?')
+CANON = {'sleep_until', 'sleep', 'timeout_at', 'timeout', 'park_timeout', 'pause', 'resume', 'Instant'}
 
 
-def imports(code, owner):
+def use_paths(tree):
+    """(path segments, alias or None) for every leaf of a `use` tree; `self` stands for its parent."""
+    tree = tree.strip()
+    if '{' not in tree:
+        m = re.fullmatch(r'(.+?)(?:\s+as\s+(\w+))?', tree, re.S)
+        segs = [x.strip() for x in m.group(1).split('::') if x.strip()]
+        return [(segs, m.group(2))] if segs else []
+    head, rest = tree.split('{', 1)
+    prefix = [x.strip() for x in head.split('::') if x.strip()]
+    out = []
+    for item in split_args(rest[:rest.rindex('}')]):
+        out += [(prefix + segs, alias) for segs, alias in use_paths(item)]
+    return out
+
+
+def imports(code, scope_of):
     """lookup(name, pos) -> (canonical name, clock), or None, for a timer name a `use` brought into
     scope at pos, with `as` renames; ('mod', name) looks up a `time` or `thread` module the same way.
-    A `use` inside a fn counts only in that fn. The clock is tokio, std, or other (never a hit)."""
+    A `use` counts in the block that holds it; the innermost visible one wins. The clock is tokio,
+    std, or other (never a hit). A module is registered only when the tree binds it as a leaf or
+    through `self`, so `use tokio::time::sleep` does not make `time` tokio's."""
     out = {}
     for m in USE.finditer(code):
-        stmt = m.group(0)
-        clock = 'tokio' if re.search(r'\btokio\b', stmt) else 'std' if re.search(r'\bstd\b', stmt) else 'other'
-        scope = owner(m.start())
-        for t in IMPORTED.finditer(stmt):
-            out.setdefault(t.group(2) or t.group(1), []).append((t.group(1), clock, scope))
-        for t in MODULE.finditer(stmt):
-            out.setdefault(('mod', t.group(2) or t.group(1)), []).append((t.group(1), clock, scope))
+        scope = scope_of(m.start())
+        for segs, alias in use_paths(m.group(0)[3:-1]):
+            if segs and segs[-1] == 'self':
+                segs = segs[:-1]
+            if not segs or segs[-1] == '*':
+                continue
+            clock = 'tokio' if 'tokio' in segs else 'std' if 'std' in segs else 'other'
+            leaf = segs[-1]
+            if leaf in CANON:
+                out.setdefault(alias or leaf, []).append((leaf, clock, scope))
+            if leaf in ('time', 'thread'):
+                out.setdefault(('mod', alias or leaf), []).append((leaf, clock, scope))
 
     def lookup(name, pos):
-        found = None
+        found, best = None, None
         for canon, clock, scope in out.get(name, ()):
-            if scope is None or scope[0] <= pos <= scope[1]:
-                found = (canon, clock)
+            if scope[0] <= pos <= scope[1] and (best is None or scope[1] - scope[0] <= best):
+                found, best = (canon, clock), scope[1] - scope[0]
         return found
     return lookup
 
@@ -314,7 +335,7 @@ def real_time_hits(code, found, owner, scope_of):
     is excused in a fn that has `start_paused = true` or calls tokio's pause() (not undone by a
     resume()) before it, outside any async block or closure; std waits never are. Nested fns are
     judged on their own attributes and body."""
-    lookup = imports(code, owner)
+    lookup = imports(code, scope_of)
     braces = [(o, c) for o, c in delimiter_spans(code) if code[o] == '{']
     local = {m.group(1) for m in FN.finditer(code)}
     ends = {}
@@ -357,11 +378,13 @@ def real_time_hits(code, found, owner, scope_of):
         if bind:
             fn = owner(m.start())
             stop = min(fn[1] if fn else len(code), scope_of(m.start())[1])
-            shadow = re.compile(r'\blet\s+(?:mut\s+)?' + bind.group(1) + r'\b').search(code, end, stop)
-            if shadow:  # the shadowing statement may still read the old binding
-                stop = statement(code, shadow.start())[1]
+            # a later `let` of the same name hides the Instant from its statement's end to its block's end
+            hidden = [(statement(code, q.start())[1], scope_of(q.start())[1]) for q in
+                      re.compile(r'\blet\s+(?:mut\s+)?' + bind.group(1) + r'\b').finditer(code, end, stop)]
             use = re.compile(r'(?<![\w.])' + bind.group(1) + r'\s*\)?\s*(?:\+(?!=)|\.\s*checked_add\s*\()')
             for u in use.finditer(code, end, stop):
+                if any(a <= u.start() <= b for a, b in hidden):
+                    continue
                 waits.append((u.start(), clock, statement(code, u.start())[1], None))
     deferred = [(m.start(), match_close(code, m.end() - 1, '{', '}')) for m in ASYNC_BLOCK.finditer(code)]
     deferred += [(m.start(), closure_end(code, m.end())) for m in CLOSURE.finditer(code)]
