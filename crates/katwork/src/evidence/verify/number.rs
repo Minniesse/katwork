@@ -3,21 +3,22 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 
-use katwork_thai::{Ctx, Flags, Found, Number, NumberRole, TooLong, Unit, find_numbers, match_key};
+use katwork_thai::{Ctx, Flags, Found, Number, NumberRole, TooLong, Unit, match_key};
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde_json::{Value, json};
 
 pub(super) use super::bind::points::Per;
 use super::bind::points::{self, WINDOW};
+pub(super) use super::bind::readings::{owner, owner_of};
 use super::bind::sign::{self, Sign};
+pub(super) use super::bind::unit::{Context, context, scale_unread};
 use super::bind::{self, steps};
 use super::cell::{self, CellValue, cell_per};
 use super::qualifier::{self, Meaning, Qualifier};
 use super::reproduce;
 use super::scan::{Scan, Sides, Through};
 use super::subject::{self, MIN_CONF, RunEnd, Source, Subject};
-use super::{Basis, CheckMethod, CheckOutcome, CheckVerdict, ResolvedRef};
-use crate::evidence::instruction::instruction_like;
+use super::{Basis, CheckMethod, CheckOutcome, CheckVerdict};
 
 /// A quantity as the comparisons read it.
 #[derive(Debug, Clone, PartialEq)]
@@ -93,79 +94,6 @@ pub(super) fn per_after(text: &[char], end: usize) -> Per {
 /// `value` × 10^`scale`.
 fn scaled(value: Decimal, scale: u8) -> Option<Decimal> {
     (0..scale).try_fold(value, |v, _| v.checked_mul(Decimal::TEN))
-}
-
-/// The scale and unit a cell's header unit (else the block's unit context) states, read as
-/// the XLSX reader read it: the text after `1 ` gives `1` a scale or a unit. A text that
-/// `instruction_like` flags states nothing.
-pub(super) type Context = Option<(u8, Option<Unit>)>;
-
-pub(super) fn context(r: &ResolvedRef, ctx: &Ctx) -> Context {
-    let ResolvedRef::Ok {
-        unit_context, cell, ..
-    } = r
-    else {
-        return None;
-    };
-    let read = |text: &str| -> Context {
-        if instruction_like(text).is_some() {
-            return None;
-        }
-        let found = find_numbers(&format!("1 {}", text.trim()), ctx).ok()?;
-        found
-            .iter()
-            .find(|n| n.start == 0 && (n.value.scale.0 > 0 || n.value.unit.is_some()))
-            .map(|n| (n.value.scale.0, n.value.unit.clone()))
-    };
-    let header = cell
-        .as_ref()
-        .and_then(|c| c.header_unit.as_deref())
-        .and_then(read);
-    header.or_else(|| {
-        unit_context.as_deref().and_then(|text| {
-            let after = text.split_once(':').map_or(text, |(_, after)| after);
-            read(after)
-        })
-    })
-}
-
-/// Scale words a unit text may state that `find_numbers` does not read after `1` ("in
-/// thousands", "(Millions of Baht)", "THB thousands", "Unit: millions").
-const SCALE_WORDS: &[&str] = &[
-    "thousand",
-    "thousands",
-    "million",
-    "millions",
-    "billion",
-    "billions",
-    "mn",
-    "bn",
-    "000",
-];
-
-/// Whether the ref states a scale that no reading could read: its context read nothing, and its
-/// header unit, unit context or row or column header (each not instruction-like) holds a scale
-/// word. Its figures are then held open (`scale_unstated`).
-pub(super) fn scale_unread(r: &ResolvedRef, context: &Context) -> bool {
-    let ResolvedRef::Ok {
-        unit_context, cell, ..
-    } = r
-    else {
-        return false;
-    };
-    if context.is_some() {
-        return false;
-    }
-    let mut texts: Vec<&str> = unit_context.iter().map(String::as_str).collect();
-    if let Some(cell) = cell {
-        for text in [&cell.header_unit, &cell.row_header, &cell.col_header] {
-            texts.extend(text.as_deref());
-        }
-    }
-    texts
-        .into_iter()
-        .filter(|t| instruction_like(t).is_none())
-        .any(|t| has_word(t, SCALE_WORDS))
 }
 
 /// Why a ref yields no quantities to compare, as a check code.
@@ -785,35 +713,6 @@ pub(super) fn pair(
         .zip(next)
         .map(|(q, next)| (q.meaning, next))
         .collect()
-}
-
-/// The spans that own the figure `s` matched, as offsets in the block clipped to the quote:
-/// the figure, the words before it and the words after it. `null` for a cell's value.
-pub(super) fn owner(scan: &Scan, s: &Qty) -> Value {
-    let Some(sides) = s.index.and_then(|i| scan.part(i)) else {
-        return Value::Null;
-    };
-    owner_of(&sides)
-}
-
-/// The owner detail of an anchor's sides.
-pub(super) fn owner_of(sides: &Sides) -> Value {
-    let span = |span: Option<(usize, usize)>| span.map_or(Value::Null, |(a, b)| json!([a, b]));
-    json!({
-        "value": [sides.own.0, sides.own.1],
-        "label": span(label_span(sides)),
-        "post": span(post_span(sides)),
-    })
-}
-
-/// The words an owned figure has before it: from the start of its label to the figure.
-fn label_span(sides: &Sides) -> Option<(usize, usize)> {
-    sides.label.map(|(from, _)| (from, sides.own.0))
-}
-
-/// The words an owned figure has after it: from the figure to the end of its post.
-fn post_span(sides: &Sides) -> Option<(usize, usize)> {
-    sides.figure.map(|(_, to)| (sides.own.1, to))
 }
 
 /// The comparator meanings that belong to the figure at `index`: those paired with it and those

@@ -35,6 +35,7 @@ mod gaps;
 pub(super) mod points;
 pub(super) mod readings;
 pub(super) mod sign;
+pub(super) mod unit;
 pub(super) use gaps::Through;
 use gaps::{Reading, THROUGH_ALL};
 

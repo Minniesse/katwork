@@ -4,6 +4,8 @@
 //! many figures it holds. Ranges, lists and operator groups are read with their group elsewhere.
 use std::collections::{BTreeSet, HashSet};
 
+use serde_json::{Value, json};
+
 use super::{Group, steps};
 use crate::evidence::verify::number::Qty;
 use crate::evidence::verify::scan::{Scan, Sides};
@@ -63,4 +65,33 @@ pub(in crate::evidence::verify) fn other(
         .into_iter()
         .find(|(sides, _)| fits(sides) && entities(scan, sides, &claimed) == mine)
         .map(|(_, reason)| reason)
+}
+
+/// The spans that own the figure `s` matched, as offsets in the block clipped to the quote:
+/// the figure, the words before it and the words after it. `null` for a cell's value.
+pub(in crate::evidence::verify) fn owner(scan: &Scan, s: &Qty) -> Value {
+    let Some(sides) = s.index.and_then(|i| scan.part(i)) else {
+        return Value::Null;
+    };
+    owner_of(&sides)
+}
+
+/// The owner detail of an anchor's sides.
+pub(in crate::evidence::verify) fn owner_of(sides: &Sides) -> Value {
+    let span = |span: Option<(usize, usize)>| span.map_or(Value::Null, |(a, b)| json!([a, b]));
+    json!({
+        "value": [sides.own.0, sides.own.1],
+        "label": span(label_span(sides)),
+        "post": span(post_span(sides)),
+    })
+}
+
+/// The words an owned figure has before it: from the start of its label to the figure.
+fn label_span(sides: &Sides) -> Option<(usize, usize)> {
+    sides.label.map(|(from, _)| (from, sides.own.0))
+}
+
+/// The words an owned figure has after it: from the figure to the end of its post.
+fn post_span(sides: &Sides) -> Option<(usize, usize)> {
+    sides.figure.map(|(_, to)| (sides.own.1, to))
 }
