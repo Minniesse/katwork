@@ -2,6 +2,7 @@
 members = [
     "crates/katbench",
     "crates/katwork",
+    "crates/katwork-craft",
     "crates/katwork-docx-builder",
     "crates/katwork-server",
     "crates/katwork-thai",

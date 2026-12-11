@@ -1,0 +1,11 @@
+[package]
+name = "katwork-craft"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The one-shot Craft sidecar: a confined supervisor for the pinned native CLIs."
+
+[dependencies]
+
+[dev-dependencies]
