@@ -43,6 +43,9 @@ const WORDS: &[(&str, Per)] = &[
     ("pp", Per::Points),
     ("bps", Per::Basis),
     ("bp", Per::Basis),
+    ("จุดเปอร์เซ็นต์", Per::Points),
+    ("จุดเปอร์เซนต์", Per::Points),
+    ("จุดร้อยละ", Per::Points),
     ("จุด", Per::Points),
 ];
 
