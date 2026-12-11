@@ -14,9 +14,9 @@ use super::scan::{Scan, Sides};
 use super::{CheckMethod, CheckVerdict, subject};
 
 /// Capitalised words that qualify a figure and name no entity: a status, a period kind or a
-/// measure (`Original revenue`, `Net revenue`). Past participles, `-ing` forms and adverbs
-/// (`Reported`, `Restating`, `Originally`) are read the same way. A longer list only holds
-/// more claims.
+/// measure (`Original revenue`, `Net revenue`, `Old revenue`). Past participles, `-ing` forms and adverbs
+/// (`Reported`, `Restating`, `Originally`) are read the same way. A word the list lacks reads as an entity, so
+/// the list is the gap: it fails open (a claim passes) for a status word it does not hold.
 const MODIFIERS: &[&str] = &[
     "original",
     "final",
@@ -39,6 +39,39 @@ const MODIFIERS: &[&str] = &[
     "consolidated",
     "combined",
     "operating",
+    "old",
+    "new",
+    "initial",
+    "latest",
+    "draft",
+    "budget",
+    "forecast",
+    "plan",
+    "target",
+    "base",
+    "baseline",
+    "first",
+    "second",
+    "third",
+    "last",
+    "full",
+    "half",
+    "year",
+    "month",
+    "quarter",
+    "reported",
+    "projected",
+    "expected",
+    "updated",
+    "revised",
+    "recurring",
+    "one",
+    "off",
+    "core",
+    "underlying",
+    "headline",
+    "basic",
+    "diluted",
 ];
 
 fn modifier(word: &str) -> bool {

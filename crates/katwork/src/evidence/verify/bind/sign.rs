@@ -20,12 +20,21 @@ fn read(c: char) -> Option<Sign> {
     }
 }
 
-/// The sign right before `start`, past any white space.
+/// White space, and the characters that show nothing (zero-width spaces, a soft hyphen).
+fn gap(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{ad}' | '\u{feff}'
+        )
+}
+
+/// The sign right before `start`, past any gap.
 pub(in crate::evidence::verify) fn before(text: &[char], start: usize) -> Option<Sign> {
     text.get(..start)?
         .iter()
         .rev()
-        .find(|c| !c.is_whitespace())
+        .find(|c| !gap(**c))
         .and_then(|c| read(*c))
 }
 
