@@ -545,12 +545,11 @@ pub(super) fn by_side(
     let met = if unlabelled || crossed || joint {
         Err(held("claim_has_no_label_for_a_labelled_figure"))
     } else {
-        // Only a value-first source needs the claim's words to start right after the value.
+        // The claim's words start right after the value, in either layout.
         words_met(
             &before_side,
-            !sides.value_first
-                || ((label.is_some() || scan.starts(sides, &claim.before, ctx))
-                    && scan.starts(sides, &claim.after, ctx)),
+            (label.is_some() || scan.starts(sides, &claim.before, ctx))
+                && scan.starts(sides, &claim.after, ctx),
         )
     };
     // A sign pair is classified before any boundary: a claim word that names the line's other
