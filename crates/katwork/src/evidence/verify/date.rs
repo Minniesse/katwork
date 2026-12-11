@@ -38,6 +38,56 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
     let same = |d: &Found<DateValue>| {
         d.conf >= MIN_CONF && subject::compare(&date.value, &d.value) == PeriodCmp::Same
     };
+    // Whether the claim's words are in the clause of one date of the quote (its owned sides),
+    // with the cell facts in `lent` lending theirs. `None` when the date has no sides to read.
+    let owned = |d: &Found<DateValue>, lent: &[(&str, bool)]| -> Option<Result<(), Miss>> {
+        let (from, to) = (d.start as usize, d.end as usize);
+        let sides = scan.date_sides(from, to - from)?;
+        let sides = sides.under(claim.through);
+        if scan.unreproduced(claim, &sides, ctx) != (false, false) {
+            return None;
+        }
+        // By side, as a figure is read: the claim's words before its date in the date's label
+        // side, its words after in its date side.
+        let text = |span: Option<(usize, usize)>| span.map(|s| scan.text(s));
+        let (label, after) = (text(sides.label), text(sides.figure));
+        let own = scan.text(sides.own);
+        let before_side = label
+            .clone()
+            .or_else(|| after.clone())
+            .unwrap_or_else(|| own.clone());
+        let after_side = after.or(label).unwrap_or(own);
+        let read = |t: &str| {
+            let mut fields = vec![(t, true)];
+            fields.extend(lent.iter().copied());
+            Source::read(&fields, ctx)
+        };
+        if claim.before.is_empty() && claim.after.is_empty() {
+            return Some(Err(Miss {
+                verdict: CheckVerdict::Inconclusive,
+                code: "subject_not_in_source",
+                detail: json!({"reason": "claim_has_no_subject"}),
+            }));
+        }
+        match (read(&before_side), read(&after_side)) {
+            (Ok(b), Ok(a)) => Some(
+                subject::check_date(&claim.before, &[], &b, false)
+                    .and_then(|()| subject::check_date(&claim.after, &[], &a, false)),
+            ),
+            _ => None,
+        }
+    };
+    // The cell facts that carry no date but those `keep` accepts lend the quote their words.
+    let lent = |keep: &dyn Fn(&Found<DateValue>) -> bool,
+                field_dates: &[Vec<Found<DateValue>>]|
+     -> Vec<(&str, bool)> {
+        scan.fields
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j > 0 && field_dates[*j].iter().all(keep))
+            .map(|(_, f)| *f)
+            .collect()
+    };
     let bound = || -> Result<(), Miss> {
         let mut result = Err(Miss {
             verdict: CheckVerdict::Inconclusive,
@@ -71,56 +121,57 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
             if k == 0 {
                 // A date in the quote takes the words of its own clause of the block, and of
                 // every cell fact that carries no other date.
-                let lent: Vec<(&str, bool)> = scan
-                    .fields
-                    .iter()
-                    .enumerate()
-                    .filter(|(j, _)| *j > 0 && field_dates[*j].iter().all(same))
-                    .map(|(_, f)| *f)
-                    .collect();
+                let lent = lent(&same, &field_dates);
                 for d in scan.dates.iter().filter(|d| same(d)) {
-                    let (from, to) = (d.start as usize, d.end as usize);
-                    let Some(sides) = scan.date_sides(from, to - from) else {
-                        continue;
-                    };
-                    let sides = sides.under(claim.through);
-                    if scan.unreproduced(claim, &sides, ctx) != (false, false) {
-                        continue;
+                    if let Some(read) = owned(d, &lent) {
+                        result = read;
                     }
-                    // By side, as a figure is read: the claim's words before its date in the
-                    // date's label side, its words after in its date side.
-                    let text = |span: Option<(usize, usize)>| span.map(|s| scan.text(s));
-                    let (label, after) = (text(sides.label), text(sides.figure));
-                    let own = scan.text(sides.own);
-                    let before_side = label
-                        .clone()
-                        .or_else(|| after.clone())
-                        .unwrap_or_else(|| own.clone());
-                    let after_side = after.or(label).unwrap_or(own);
-                    let read = |t: &str| {
-                        let mut fields = vec![(t, true)];
-                        fields.extend(lent.iter().copied());
-                        Source::read(&fields, ctx)
-                    };
-                    result = if claim.before.is_empty() && claim.after.is_empty() {
-                        Err(Miss {
-                            verdict: CheckVerdict::Inconclusive,
-                            code: "subject_not_in_source",
-                            detail: json!({"reason": "claim_has_no_subject"}),
-                        })
-                    } else {
-                        match (read(&before_side), read(&after_side)) {
-                            (Ok(b), Ok(a)) => subject::check_date(&claim.before, &[], &b, false)
-                                .and_then(|()| subject::check_date(&claim.after, &[], &a, false)),
-                            _ => continue,
-                        }
-                    };
                     if result.is_ok() {
                         break;
                     }
                 }
             } else if let Ok(own) = Source::read(&[(text, *strong)], ctx) {
                 result = subject::check_date(&subject.words, &[], &own, true);
+            }
+        }
+        result
+    };
+    // A different date contradicts the claim only as a fact about the claim's subject: the
+    // clause of one differing date of the quote holds the claim's words (a deadline in another
+    // clause is not a fact about the meeting). A claim with no subject words, and a date that is
+    // not in the quote (a cell's serial or fact), is read against the whole ref.
+    let contradicted = || -> Result<(), Miss> {
+        let differs = |d: &Found<DateValue>| {
+            d.conf >= MIN_CONF && subject::compare(&date.value, &d.value) == PeriodCmp::Different
+        };
+        let own: Vec<&Found<DateValue>> = scan.dates.iter().filter(|d| differs(d)).collect();
+        if own.is_empty() || (claim.before.is_empty() && claim.after.is_empty()) {
+            return met();
+        }
+        let field_dates: Vec<Vec<Found<DateValue>>> = scan
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(k, (text, _))| {
+                if k == 0 {
+                    scan.dates.clone()
+                } else {
+                    find_dates(text, ctx).unwrap_or_default()
+                }
+            })
+            .collect();
+        let lent = lent(&differs, &field_dates);
+        let mut result = Err(Miss {
+            verdict: CheckVerdict::Inconclusive,
+            code: "subject_not_in_source",
+            detail: json!({"reason": "date_not_bound"}),
+        });
+        for d in own {
+            if let Some(read) = owned(d, &lent) {
+                result = read;
+            }
+            if result.is_ok() {
+                break;
             }
         }
         result
@@ -136,7 +187,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
         ),
         Against::Different => settle(
             Compared::Differs("date_mismatch", qualified),
-            met(),
+            contradicted(),
             CheckMethod::Date,
             at,
             detail,
