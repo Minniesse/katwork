@@ -1139,11 +1139,10 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
             // Two complete readings of the same fact with other values hold the claim open: the
             // same owned label and post, whose own parts meet the claim's subject too.
             if eligible && let Some(i) = s.index {
-                // Every other figure that reads as the claim's own fact (its owned label and
-                // post meet the claim's words) is another reading of it, whatever words (`as
-                // reported`) the label carries, joined with others or not. The budget is spent on
-                // such readings only (a figure inside a list or range is read with its group); more of them
-                // than the budget stay open.
+                // Every other figure not in a list or range that reads as the claim's own fact
+                // (its owned label and post meet the claim's words) is another reading of it,
+                // whatever words (`as reported`) the label carries. A joined other reading is
+                // not counted (open item, see the PR).
                 let readings = sources
                     .iter()
                     .filter(|t| relate(&value, t) != Rel::Equal && t.index != Some(i))
@@ -1153,9 +1152,9 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                             met.is_ok() && joined.is_none()
                         }
                     })
-                    .take(MAX_EQUAL_TRIED + 1)
-                    .count();
-                let conflict = readings > 0;
+                    .count()
+                    > 0;
+                let conflict = readings;
                 if conflict {
                     return vec![stopped(
                         (
