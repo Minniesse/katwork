@@ -294,3 +294,58 @@ fn a_post_after_a_space_needs_contiguity() {
         ("value first", number("revenue 1,300", "1,300 revenue"), NUM),
     ]);
 }
+
+#[test]
+fn a_joint_label_is_the_whole_list() {
+    let text = "A, B and C revenue 1,250";
+    run(vec![
+        ("list", number("B and C revenue 1,250", text), SUBJECT),
+        ("whole", number("A, B and C revenue 1,250", text), NUM),
+        ("alone", number("C revenue 1,250", text), SUBJECT),
+    ]);
+}
+
+#[test]
+fn a_sign_pair_is_the_two_words_beside_the_coordinator() {
+    run(vec![
+        (
+            "not a pair",
+            number(
+                "operating expenses 1,250",
+                "other income and operating expenses 1,250",
+            ),
+            SUBJECT,
+        ),
+        (
+            "joint",
+            number(
+                "other income and operating expenses 1,250",
+                "other income and operating expenses 1,250",
+            ),
+            NUM,
+        ),
+        (
+            "pair",
+            number("net profit 1,250", "net profit or loss 1,250"),
+            NUM,
+        ),
+    ]);
+}
+
+#[test]
+fn post_words_start_at_the_value_only_in_a_value_first_source() {
+    run(vec![
+        // A source laid out "figure label": the label starts right after the value (R6c).
+        ("F24", number("staff 5", "5 managers staff"), SUBJECT),
+        // A source laid out "label figure": the words after the figure are met wherever they
+        // stand in the figure's own side.
+        (
+            "label first",
+            number(
+                "revenue 1,250 baht in Europe",
+                "revenue 1,250 baht last year in Europe",
+            ),
+            NUM,
+        ),
+    ]);
+}

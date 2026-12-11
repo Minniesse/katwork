@@ -1,7 +1,12 @@
 use katwork_thai::{DateValue, Found, Number, find_dates, find_numbers};
 
 use super::{Anchor, Bindings, Group, Kind, Side, bind};
+use crate::evidence::claim::ClaimKind;
 use crate::evidence::scan_ctx;
+use crate::evidence::verify::scan::{self, PARTS, Sides};
+use crate::evidence::verify::{
+    CheckMethod, CheckVerdict, ClaimInput, RefQuality, ResolvedRef, check_claim,
+};
 
 /// The hard segments of `text`, as text.
 fn segments(text: &str) -> Vec<String> {
@@ -255,6 +260,40 @@ fn colon_needs_a_scanner_value() {
     }
 }
 
+/// A quote of the whole of `block`, as a claim cites it.
+fn whole(block: &str) -> ResolvedRef {
+    ResolvedRef::Ok {
+        exact: block.into(),
+        block_text: block.into(),
+        quote_start: 0,
+        quote_end: block.chars().count() as u32,
+        unit_context: None,
+        cell: None,
+        sheet: None,
+        quality: RefQuality::Full,
+    }
+}
+
+/// Whether `claim` (a number claim against `block`) has a `Supported` number check, and every
+/// `Sides` the verifier read for the block's figures while it checked it.
+fn judged(claim: &str, block: &str) -> (bool, Vec<Sides>) {
+    PARTS.with(|parts| parts.borrow_mut().clear());
+    let input = ClaimInput {
+        kind: ClaimKind::Number,
+        text: claim.into(),
+        cited: true,
+        derive: None,
+        refs: vec![whole(block)],
+    };
+    let outcomes = check_claim(&input, &scan_ctx());
+    let supported = outcomes
+        .iter()
+        .any(|o| o.method == CheckMethod::Number && o.verdict == CheckVerdict::Supported);
+    let mut read = PARTS.with(|parts| parts.take());
+    read.dedup();
+    (supported, read)
+}
+
 #[test]
 fn ownership_is_claim_independent() {
     // `bind` takes the block and its scanner output, nothing else.
@@ -262,6 +301,46 @@ fn ownership_is_claim_independent() {
     let _: Binder = bind;
     let text = "รายได้คงที่ เงินเดือน 1,250; cost 900 and revenue 1,300";
     assert_eq!(read(text).1, read(text).1);
+    // Claims that hold weak separators, and claims that hold none, are judged on the same
+    // sides of the same figure: ownership is read once from the block.
+    for (block, figure, claims) in [
+        (
+            "Global revenue 1,250 baht Europe revenue 900 baht in FY2026",
+            "1,250",
+            [
+                ("revenue 1,250 baht", true),
+                ("Global revenue 1,250 baht", true),
+                ("Revenue, Global revenue 1,250 baht", false),
+                ("Revenue was 1,250 baht in Europe", false),
+            ],
+        ),
+        (
+            "ยอดขายคงที่ เงินเดือน 1,250",
+            "1,250",
+            [
+                ("เงินเดือน 1,250", true),
+                ("ยอดขายคงที่ เงินเดือน 1,250", true),
+                ("ยอดขาย 1,250", false),
+                ("ยอดขายคงที่, เงินเดือน 1,250", true),
+            ],
+        ),
+    ] {
+        let ctx = scan_ctx();
+        let cited = whole(block);
+        let scan = scan::read(1, &cited, CheckMethod::Number, &ctx).expect("readable");
+        let index = scan
+            .numbers
+            .iter()
+            .position(|n| n.raw.starts_with(figure))
+            .expect("the figure");
+        PARTS.with(|parts| parts.borrow_mut().clear());
+        let owned = scan.part(index).expect("owned sides");
+        for (claim, wins) in claims {
+            let (supported, sides) = judged(claim, block);
+            assert_eq!(supported, wins, "{claim:?} against {block:?}");
+            assert_eq!(sides, [owned], "{claim:?} against {block:?}");
+        }
+    }
 }
 
 #[test]
@@ -279,4 +358,45 @@ fn sign_pairs_classify_before_joint_labels() {
     }
     let (_, anchor) = last("revenue or cost 1,250");
     assert!(anchor.joint_label);
+}
+
+#[test]
+fn joint_label_is_the_whole_list() {
+    let (block, anchor) = last("A, B and C revenue 1,250");
+    assert!(anchor.joint_label);
+    assert_eq!(anchor.joint_from, Some(0), "{block:?}");
+    // A comma list with no coordinator joins nothing.
+    let (_, anchor) = last("A, B, C revenue 1,250");
+    assert!(!anchor.joint_label);
+}
+
+#[test]
+fn sign_pair_reads_the_words_beside_the_coordinator() {
+    let (_, anchor) = last("other income and operating expenses 1,250");
+    assert!(anchor.joint_label);
+    for text in [
+        "net profit or loss 1,250",
+        "other income and expenses 1,250",
+    ] {
+        let (_, anchor) = last(text);
+        assert!(!anchor.joint_label, "{text:?}");
+    }
+}
+
+#[test]
+fn value_first_label_must_start_at_the_value() {
+    let input = ClaimInput {
+        kind: ClaimKind::Number,
+        text: "staff 5".into(),
+        cited: true,
+        derive: None,
+        refs: vec![whole("5 managers staff")],
+    };
+    let outcomes = check_claim(&input, &scan_ctx());
+    assert!(
+        outcomes
+            .iter()
+            .any(|o| o.detail["reason"] == "label_not_at_value_start"),
+        "{outcomes:?}"
+    );
 }
