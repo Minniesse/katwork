@@ -944,6 +944,9 @@ pub(super) struct ClaimSide<'a> {
     /// The claim's text before its figure and after it, as keys of letters and digits only.
     pub before_key: String,
     pub after_key: String,
+    /// Where the claim's text after its figure starts: past the figure's unit word and points
+    /// suffix (`usize::MAX` when it has no figure or date).
+    pub after_from: usize,
     /// A loss word and no gain word.
     pub loss: bool,
 }
@@ -1004,6 +1007,7 @@ impl<'a> ClaimSide<'a> {
             through,
             before_key,
             after_key,
+            after_from,
             loss: has_word(text, LOSS_WORDS) && !has_word(text, GAIN_WORDS),
         }
     }

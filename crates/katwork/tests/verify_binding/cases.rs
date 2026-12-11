@@ -10,9 +10,7 @@ use super::harness::{Case, Want, date, number};
 use katwork::evidence::verify::{Basis, CheckMethod, ClaimInput};
 
 /// Corpus rows that do not meet their want yet. Each code commit removes the ids it fixes.
-pub const PENDING: &[&str] = &[
-    "F01", "TH-F01", "F02", "F03", "TH-F03", "F04a", "F04b", "F33", "T26",
-];
+pub const PENDING: &[&str] = &[];
 
 pub(super) const NUM: Want = Want::Pass(CheckMethod::Number, Basis::Exact);
 pub(super) const DATE: Want = Want::Pass(CheckMethod::Date, Basis::Exact);

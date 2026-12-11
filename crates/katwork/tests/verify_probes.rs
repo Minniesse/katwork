@@ -523,6 +523,30 @@ const BASELINE: &str = include_str!("data/verify_probes_2ae830c.txt");
 /// probe adds it here in the same commit. At merge this is the table of every changed probe.
 const CHANGED_PROBES: &[(&str, &str)] = &[
     (
+        "CX1a",
+        "an operand cut from a range (`revenue 10 to 12`) is no standalone operand (operand_missing)",
+    ),
+    (
+        "CX1b",
+        "an operand's subject is the words its own figure owns, so another clause's words do not count",
+    ),
+    (
+        "CX2b",
+        "a points claim against a relative percent change is held as operand_units_differ, not as a missing `pp` word",
+    ),
+    (
+        "CX2c",
+        "points operands and a percent operand have different dimensions (operand_units_differ)",
+    ),
+    (
+        "CX3a",
+        "a direction word that disagrees with the claim's own sign is held (arithmetic_mismatch, reason direction)",
+    ),
+    (
+        "CX3b",
+        "a direction word that disagrees with the claim's own sign is held (arithmetic_mismatch, reason direction)",
+    ),
+    (
         "CX5a",
         "a `!` ends a clause, so the label of another segment is not the figure's",
     ),
@@ -595,7 +619,7 @@ const CHANGED_PROBES: &[(&str, &str)] = &[
 
 /// False probes that pass at the baseline and are not yet fixed. Each fix commit removes the ids
 /// it fixes, so the list shrinks to empty at merge.
-const PENDING_PROBES: &[&str] = &["CX1a", "CX1b", "CX2c", "CX3a", "CX3b"];
+const PENDING_PROBES: &[&str] = &[];
 
 /// False probes that still pass on purpose: the first is the issue's keep case for a label
 /// modifier (`seminar meeting`), the second two labels across a hard boundary (`profit; loss`).

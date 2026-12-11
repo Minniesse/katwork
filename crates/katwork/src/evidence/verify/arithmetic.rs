@@ -6,7 +6,8 @@ use katwork_thai::{Ctx, Unit};
 use rust_decimal::Decimal;
 use serde_json::json;
 
-use super::number::{self, ClaimSide, Compared, Qty, round_to, settle, stopped};
+use super::bind::Group;
+use super::number::{self, ClaimSide, Compared, Per, Qty, round_to, settle, stopped};
 use super::scan::{self, Scan};
 use super::subject::{self, OP_WORDS, Source};
 use super::{
@@ -88,6 +89,7 @@ pub(super) fn check(
         return open("too_many_refs", json!({"operands": distinct.len()}));
     }
     let mut scans: Vec<Scan> = Vec::new();
+    let mut sources: Vec<Source> = Vec::new();
     let mut operands: Vec<Qty> = Vec::new();
     for &arg in &derive.args {
         let index = usize::from(arg);
@@ -119,7 +121,44 @@ pub(super) fn check(
         if qty.ambiguous {
             return open("number_ambiguous", json!({"arg": arg}));
         }
+        // The subject an operand holds is what its own anchor owns, never the rest of the quote
+        // (a cell's value, which has no anchor, reads the whole ref).
+        let source = match qty.index {
+            None => scan.source.clone(),
+            Some(at) => {
+                let Some(sides) = scan.part(at) else {
+                    return open(
+                        "subject_not_in_source",
+                        json!({"arg": arg, "reason": "figure_not_located"}),
+                    );
+                };
+                // A figure cut from a range, a product or an alternative is no operand.
+                if sides.group != Group::Standalone {
+                    return open(
+                        "operand_missing",
+                        json!({"arg": arg, "reason": "not_standalone"}),
+                    );
+                }
+                let owned: Vec<String> = [sides.label, sides.figure]
+                    .into_iter()
+                    .flatten()
+                    .map(|span| scan.text(span))
+                    .collect();
+                let owned = if owned.is_empty() {
+                    vec![scan.text(sides.own)]
+                } else {
+                    owned
+                };
+                let fields: Vec<(&str, bool)> = owned.iter().map(|t| (t.as_str(), true)).collect();
+                let Ok(mut source) = Source::read(&fields, ctx) else {
+                    return open("text_too_long", json!({"arg": arg}));
+                };
+                source.extend(scan.headers.clone());
+                source
+            }
+        };
         operands.push(qty.clone());
+        sources.push(source);
         scans.push(scan);
     }
     let mut out: Vec<CheckOutcome> = Vec::new();
@@ -142,6 +181,37 @@ pub(super) fn check(
             }),
         );
     }
+    // Operands count the same thing: percent, or points, or basis points.
+    let mut pers: Vec<Per> = operands.iter().map(|q| q.per).collect();
+    pers.dedup();
+    if pers.len() > 1 {
+        return open(
+            "operand_units_differ",
+            json!({"per": pers.iter().map(|p| format!("{p:?}")).collect::<Vec<_>>()}),
+        );
+    }
+    // What the result counts: a change or a share is a relative percent, a difference of two
+    // percent levels stated in points is in points, anything else keeps the operands' count.
+    let levels = operands
+        .iter()
+        .all(|q| q.unit == Some(Unit::Percent) && q.per == Per::Unit);
+    let counts = match derive.op {
+        DeriveOp::Share | DeriveOp::PercentChange | DeriveOp::Ratio => Per::Unit,
+        DeriveOp::Difference if levels && value.per == Per::Points => Per::Points,
+        DeriveOp::Sum | DeriveOp::Difference => operands[0].per,
+    };
+    if value.per != counts {
+        // A claim that states no unit against points leaves the scale open.
+        let code = if value.per == Per::Unit && value.unit.is_none() {
+            "scale_unstated"
+        } else {
+            "operand_units_differ"
+        };
+        return open(
+            code,
+            json!({"claim": format!("{:?}", value.per), "result": format!("{counts:?}")}),
+        );
+    }
     let values: Vec<Decimal> = operands.iter().map(|q| q.effective).collect();
     let result = match compute(derive.op, &values) {
         Ok(result) => result,
@@ -152,6 +222,10 @@ pub(super) fn check(
     // A change over a base below zero moves the other way from its sign: never read.
     if derive.op == DeriveOp::PercentChange && values[0].is_sign_negative() {
         return open("arithmetic_mismatch", json!({"reason": "negative_base"}));
+    }
+    // The claim's direction word must agree with its own sign (`increased -50%`).
+    if increase && value.effective.is_sign_negative() {
+        return open("arithmetic_mismatch", json!({"reason": "direction"}));
     }
     let (claimed, result) = match derive.op {
         // A decrease word gives the change its minus sign.
@@ -180,10 +254,15 @@ pub(super) fn check(
         "result": result.to_string(),
         "operands": values.iter().map(ToString::to_string).collect::<Vec<_>>(),
     });
+    // The figure's own points word (`5 pp`) is its unit, not a word the operands must hold.
     let words: Vec<_> = side
-        .subject
-        .words
+        .before
         .iter()
+        .chain(
+            side.after
+                .iter()
+                .filter(|w| value.per == Per::Unit || w.at >= side.after_from),
+        )
         .filter(|w| !OP_WORDS.contains(&w.text.as_str()))
         .cloned()
         .collect();
@@ -191,17 +270,17 @@ pub(super) fn check(
     // Every operand holds the claim's words; a sum's periods hold for every operand too, a
     // change's or a ratio's may come from the union (it spans two periods).
     let met = if derive.op == DeriveOp::Sum {
-        scans
+        sources
             .iter()
-            .try_for_each(|scan| subject::check(&words, periods, &scan.source, false))
+            .try_for_each(|source| subject::check(&words, periods, source, false))
     } else {
-        scans
+        sources
             .iter()
-            .try_for_each(|scan| subject::check(&words, &[], &scan.source, false))
+            .try_for_each(|source| subject::check(&words, &[], source, false))
             .and_then(|()| {
                 let mut union = Source::default();
-                for scan in &scans {
-                    union.extend(scan.source.clone());
+                for source in &sources {
+                    union.extend(source.clone());
                 }
                 subject::check(&[], periods, &union, false)
             })
