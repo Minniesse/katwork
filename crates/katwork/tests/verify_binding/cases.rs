@@ -11,9 +11,9 @@ use katwork::evidence::verify::{Basis, CheckMethod, ClaimInput};
 
 /// Corpus rows that do not meet their want yet. Each code commit removes the ids it fixes.
 pub const PENDING: &[&str] = &[
-    "F01", "TH-F01", "F02", "TH-F02", "F03", "TH-F03", "F04a", "F04b", "F11", "F12a", "F12b",
-    "F13a", "F15", "F16", "F21", "F11b", "F21b", "F30", "F33", "F28c", "T01", "T02", "T09a",
-    "T09b", "T14", "T15a", "T15b", "T15c", "T15d", "T26", "T30a", "T30b", "V1-T15a",
+    "F01", "TH-F01", "F02", "F03", "TH-F03", "F04a", "F04b", "F11", "F15", "F16", "F11b", "F30",
+    "F33", "T01", "T02", "T09a", "T09b", "T14", "T15a", "T15b", "T15c", "T15d", "T26", "T30a",
+    "T30b", "V1-T15a",
 ];
 
 pub(super) const NUM: Want = Want::Pass(CheckMethod::Number, Basis::Exact);

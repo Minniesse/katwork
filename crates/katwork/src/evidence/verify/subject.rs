@@ -9,7 +9,7 @@ use katwork_thai::{
 };
 use serde_json::{Value, json};
 
-use super::{CheckVerdict, ResolvedRef};
+use super::{CheckVerdict, ResolvedRef, qualifier};
 use crate::evidence::instruction::instruction_like;
 
 /// Words dropped from a claim's subject, compared whole after `normalize_th`.
@@ -100,6 +100,52 @@ pub const UNIT_WORDS: &[(&str, bool, bool)] = &[
     ("USD", true, true),
 ];
 
+/// Nouns that name one of several parallel things, so a letter after one is that thing's
+/// identifier (`Entity A`, `Plan b`). A lowercase letter is an identifier only after one of these
+/// written with an initial capital; an uppercase letter always is.
+const SLOT_NOUNS: &[&str] = &[
+    "entity",
+    "plan",
+    "segment",
+    "division",
+    "region",
+    "unit",
+    "group",
+    "company",
+    "subsidiary",
+    "plant",
+    "branch",
+    "department",
+    "class",
+    "series",
+    "phase",
+    "option",
+    "site",
+    "store",
+    "fund",
+    "tranche",
+    "category",
+    "type",
+    "project",
+    "scenario",
+    "product",
+    "program",
+    "programme",
+    "stage",
+    "tier",
+    "zone",
+];
+
+/// Thai words that may stand before a claim's run as a whole run of their own in the source
+/// (`บริษัทมีรายได้`): the source run starts with one and the claim's run starts right after it.
+/// Words that begin common words (`ที่ดิน`, `ในการ`, `ได้แก่`, `เป็นต้น`) and coordinators are not
+/// here.
+const THAI_PREFIXES: &[&str] = &["บริษัทมี", "มี", "ของ", "จาก", "สำหรับ", "โดย", "ซึ่ง", "ไม่"];
+
+/// A claim's Thai run needs at least this many code points to be anchored to a source run;
+/// shorter ones keep the whole-word rule.
+const ANCHORED_MIN: usize = 4;
+
 /// The confidence a figure or a date needs on each side (the crate's clean-paragraph rule).
 pub(super) const MIN_CONF: f32 = 0.8;
 
@@ -114,6 +160,8 @@ pub struct Term {
     /// For a small `a` kept as a word, the words on each side of it: it is found where the
     /// source holds the same three words, or a capital `A` standing alone.
     pub around: Option<(String, String)>,
+    /// For a slot noun and its letter read as one word (`entity a`), the two as written.
+    pub parts: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -268,19 +316,70 @@ fn class(c: char) -> Class {
     }
 }
 
-/// `normalize_th(text)` split into runs of Thai and runs of other letters and digits; a Thai run
-/// is `alone` when a gap or an end lies on both sides of it. A capital `A` standing alone stays
-/// `A` (an entity letter, as in "Entity A"), so the article `a` can be a stop word.
+/// `chars` with each hyphen between two letters made a letter, so it joins one word on both
+/// sides (`cost-center`).
+fn join_hyphens(chars: &[char]) -> Vec<Class> {
+    (0..chars.len())
+        .map(|i| {
+            let letter = |at: Option<usize>| {
+                at.and_then(|at| chars.get(at))
+                    .is_some_and(|c| c.is_alphabetic() && !is_thai(*c))
+            };
+            // `profit-or-loss` is a pair of words, not one.
+            let coordinator = |from: usize, to: usize| {
+                let word: String = chars[from.min(to)..to]
+                    .iter()
+                    .collect::<String>()
+                    .to_lowercase();
+                word == "or" || word == "and"
+            };
+            let before = chars[..i]
+                .iter()
+                .rposition(|c| !c.is_alphabetic())
+                .map_or(0, |p| p + 1);
+            let after = (i + 1..chars.len())
+                .find(|j| !chars[*j].is_alphabetic())
+                .unwrap_or(chars.len());
+            if chars[i] == '-'
+                && letter(i.checked_sub(1))
+                && letter(Some(i + 1))
+                && !coordinator(before, i)
+                && !coordinator(i + 1, after)
+            {
+                Class::Word
+            } else {
+                class(chars[i])
+            }
+        })
+        .collect()
+}
+
+/// `normalize_th(text)` split into runs of Thai and of other letters and digits (a hyphen
+/// between two letters is part of a run); a Thai run is `alone` when a gap or an end lies on
+/// both sides of it. A capital `A` standing alone stays `A` (an entity letter, as in "Entity A"),
+/// so the article `a` can be a stop word. A slot noun and the letter right after it are one run
+/// (`entity a`), see [`SLOT_NOUNS`].
 pub(super) fn runs(text: &str) -> Vec<Term> {
     let normalized = normalize_th(text);
     let original: Vec<char> = text.chars().collect();
     let chars: Vec<char> = normalized.text.chars().collect();
-    let mut out = Vec::new();
+    let classes = join_hyphens(&chars);
+    // How each run was written: its text and whether it starts with a capital.
+    let written = |start: usize, end: usize| -> Vec<char> {
+        let range = normalized.source_range(start, end);
+        original
+            .get(range.start as usize..range.end as usize)
+            .unwrap_or_default()
+            .to_vec()
+    };
+    let mut out: Vec<Term> = Vec::new();
+    // For each run: its end and whether it is a capitalised word and a single capital letter.
+    let mut shape: Vec<(usize, bool, bool, bool)> = Vec::new();
     let mut i = 0;
     while i < chars.len() {
-        let kind = class(chars[i]);
+        let kind = classes[i];
         let start = i;
-        while i < chars.len() && class(chars[i]) == kind {
+        while i < chars.len() && classes[i] == kind {
             i += 1;
         }
         if kind == Class::Gap {
@@ -290,25 +389,56 @@ pub(super) fn runs(text: &str) -> Vec<Term> {
         let alone = gap(start.checked_sub(1).and_then(|p| chars.get(p))) && gap(chars.get(i));
         let mut text: String = chars[start..i].iter().collect();
         let at = normalized.source_range(start, i).start as usize;
-        if text == "a" {
-            let range = normalized.source_range(start, i);
-            let written: String = original
-                .get(range.start as usize..range.end as usize)
-                .unwrap_or_default()
-                .iter()
-                .collect();
-            if written == "A" {
-                text = "A".into();
-            }
+        let how = written(start, i);
+        let capital = how.first().is_some_and(|c| c.is_uppercase());
+        let upper_letter = how.len() == 1 && capital;
+        // A letter written in another script or width (`Ａ`) is not the identifier it folds to.
+        let ascii = how.iter().all(char::is_ascii);
+        if text == "a" && upper_letter {
+            text = "A".into();
         }
+        shape.push((i, capital, upper_letter, ascii));
         out.push(Term {
             text,
             alone,
             at,
             around: None,
+            parts: Vec::new(),
         });
     }
-    out
+    // A slot noun and its letter, with nothing but spaces between, are one word.
+    let mut merged: Vec<Term> = Vec::with_capacity(out.len());
+    let mut at = 0;
+    while at < out.len() {
+        let letter = out.get(at + 1).filter(|next| {
+            let (end, ..) = shape[at];
+            let single = next.text.chars().count() == 1
+                && next.text.chars().all(|c| c.is_ascii_alphabetic());
+            let next_start = chars[end..]
+                .iter()
+                .position(|c| class(*c) != Class::Gap)
+                .map(|n| end + n);
+            single
+                && next_start.is_some_and(|n| chars[end..n].iter().all(|c| c.is_whitespace()))
+                && shape[at].3
+                && shape[at + 1].3
+                && (shape[at + 1].2 || shape[at].1)
+        });
+        if SLOT_NOUNS.contains(&out[at].text.as_str())
+            && let Some(letter) = letter
+        {
+            let mut term = out[at].clone();
+            term.parts = vec![term.text.clone(), letter.text.clone()];
+            term.text = format!("{} {}", term.text, letter.text.to_lowercase());
+            term.alone = false;
+            merged.push(term);
+            at += 2;
+        } else {
+            merged.push(out[at].clone());
+            at += 1;
+        }
+    }
+    merged
 }
 
 /// The texts of a ref a subject is looked up in, each with whether a date in it may contradict
@@ -362,6 +492,8 @@ pub(super) struct Source {
     /// Each small `a` between two words, with them (`approved a budget`).
     a_between: HashSet<(String, String)>,
     thai: HashSet<String>,
+    /// Each Thai run of the source as its match key, with its quantities and dates cut out.
+    thai_runs: Vec<String>,
     key: String,
     /// Each date with whether it may contradict (see [`fields`]).
     pub dates: Vec<(Found<DateValue>, bool)>,
@@ -381,6 +513,7 @@ impl Source {
         ctx: &Ctx,
     ) -> Result<Source, TooLong> {
         let mut cut_fields = Vec::with_capacity(fields.len());
+        let mut run_fields = Vec::with_capacity(fields.len());
         let mut dates = Vec::new();
         for (at, (text, strong)) in fields.iter().enumerate() {
             let scanned;
@@ -402,7 +535,44 @@ impl Source {
                     *c = ' ';
                 }
             }
-            cut_fields.push(chars.into_iter().collect::<String>());
+            cut_fields.push(chars.iter().collect::<String>());
+            // A figure's unit words and the opener of a range end a Thai run too (`รายได้ระหว่าง
+            // 1,250 บาท และ 1,300 บาท`), as does a date with its marker (`ยอดขายปี 2567`).
+            let opener: Vec<char> = "ระหว่าง".chars().collect();
+            let text_chars: Vec<char> = text.chars().collect();
+            for n in numbers
+                .iter()
+                .filter(|n| n.value.role == NumberRole::Quantity)
+            {
+                let end = (n.end as usize).min(text_chars.len());
+                let start = (n.start as usize).min(end);
+                let (lead, reach) = if n.value.unit.is_some() {
+                    with_unit_words(&text_chars, start, end)
+                } else {
+                    (start, end)
+                };
+                let before = text_chars[..lead]
+                    .iter()
+                    .rposition(|c| !c.is_whitespace())
+                    .map_or(0, |p| p + 1);
+                let from = if before >= opener.len()
+                    && text_chars[before - opener.len()..before] == opener[..]
+                {
+                    before - opener.len()
+                } else {
+                    lead
+                };
+                for c in &mut chars[from..reach] {
+                    *c = ' ';
+                }
+            }
+            for d in found_dates {
+                let end = (d.end as usize).min(chars.len());
+                for c in &mut chars[(d.start as usize).min(end)..end] {
+                    *c = ' ';
+                }
+            }
+            run_fields.push(chars.into_iter().collect::<String>());
         }
         let joined = cut_fields.join(" | ");
         let mut latin = HashSet::new();
@@ -417,12 +587,19 @@ impl Source {
                 thai.insert(t.text.clone());
             } else {
                 latin.insert(t.text.clone());
+                latin.extend(t.parts.iter().cloned());
             }
         }
+        let thai_runs = runs(&run_fields.join(" | "))
+            .into_iter()
+            .filter(|t| t.text.starts_with(is_thai))
+            .map(|t| match_key(&t.text).text)
+            .collect();
         Ok(Source {
             latin,
             a_between,
             thai,
+            thai_runs,
             key: match_key(&joined).text,
             dates,
         })
@@ -433,15 +610,17 @@ impl Source {
         self.latin.extend(other.latin);
         self.a_between.extend(other.a_between);
         self.thai.extend(other.thai);
+        self.thai_runs.extend(other.thai_runs);
         self.key.push('|');
         self.key.push_str(&other.key);
         self.dates.extend(other.dates);
     }
 
     /// A Latin or digit word equals a whole such word of the source; a Thai word of at most 3
-    /// code points that stood alone equals a whole Thai run; a longer Thai word occurs in the
-    /// source's match key.
-    pub(super) fn has(&self, term: &Term) -> bool {
+    /// code points that stood alone equals a whole Thai run; a shorter one that did not occurs
+    /// in the source's match key; a longer one is anchored in a source run (see
+    /// [`Source::anchored`]), at its end too when `ends` says the subject is a figure's.
+    pub(super) fn has(&self, term: &Term, ends: bool) -> bool {
         if term.text == "a" {
             // A small `a` kept as an entity letter matches only a capital `A` standing alone: a
             // source's article is not it.
@@ -454,11 +633,70 @@ impl Source {
         if !term.text.starts_with(is_thai) {
             return self.latin.contains(&term.text);
         }
+        let key = match_key(&term.text).text;
         if term.alone && term.text.chars().count() <= 3 {
-            return self.thai.contains(&term.text);
+            self.thai.contains(&term.text)
+        } else if key.chars().count() >= ANCHORED_MIN {
+            self.anchored(&key, ends)
+        } else {
+            self.key.contains(&key)
         }
-        self.key.contains(&match_key(&term.text).text)
     }
+
+    /// The match key `claim` of a claim's Thai run lies in one source run, starting where the run
+    /// starts or right after a whole-run prefix of [`THAI_PREFIXES`], and, when `ends`, ending
+    /// where the run ends. Runs and keys are the keyed text, never the raw characters. Two things
+    /// inside a run are boundaries too: the coordinator of a Thai sign pair
+    /// (`กำไรหรือขาดทุน`: either word stands alone) and a qualifier (`งบประมาณไม่เกิน`,
+    /// `ไม่ได้ประชุม`).
+    fn anchored(&self, claim: &str, ends: bool) -> bool {
+        self.thai_runs.iter().any(|run| {
+            let (starts, stops) = sign_pair_bounds(run);
+            run.match_indices(claim).any(|(at, _)| {
+                let end = at + claim.len();
+                // A qualifier ends right before the claim's run, or before `ได้` after it
+                // (`ไม่ได้ประชุม`).
+                let negated = |head: &str| {
+                    let n = head.chars().count();
+                    qualifier::spans(head).iter().any(|q| q.end as usize == n)
+                };
+                let start = at == 0
+                    || starts.contains(&at)
+                    || THAI_PREFIXES
+                        .iter()
+                        .any(|prefix| match_key(prefix).text == run[..at])
+                    || negated(&run[..at])
+                    || run[..at]
+                        .strip_suffix(&match_key("ได้").text)
+                        .is_some_and(negated);
+                let stop = end == run.len()
+                    || stops.contains(&end)
+                    || qualifier::spans(&run[end..]).iter().any(|q| q.start == 0);
+                start && (!ends || stop)
+            })
+        })
+    }
+}
+
+/// Where the words of each Thai sign pair written as one run (`กำไรหรือขาดทุน`) start and end
+/// inside `run` (a match key): the first word ends at one place, the second starts at another.
+fn sign_pair_bounds(run: &str) -> (Vec<usize>, Vec<usize>) {
+    let (mut starts, mut stops) = (Vec::new(), Vec::new());
+    for (first, second) in super::bind::SIGN_PAIRS
+        .iter()
+        .filter(|(a, _)| a.starts_with(is_thai))
+    {
+        let (first, second) = (match_key(first).text, match_key(second).text);
+        for coordinator in ["และ", "หรือ"] {
+            let coordinator = match_key(coordinator).text;
+            let pair = format!("{first}{coordinator}{second}");
+            for (at, _) in run.match_indices(&pair) {
+                stops.push(at + first.len());
+                starts.push(at + first.len() + coordinator.len());
+            }
+        }
+    }
+    (starts, stops)
 }
 
 /// How a date or period of a claim stands against a source's dates.
@@ -556,6 +794,27 @@ pub(super) fn check(
     source: &Source,
     bare_fails: bool,
 ) -> Result<(), Miss> {
+    check_ends(words, periods, source, bare_fails, true)
+}
+
+/// [`check`] for a date's subject: a Thai word may end inside a source run (`ประชุม` in
+/// `ประชุมใหญ่`).
+pub(super) fn check_date(
+    words: &[Term],
+    periods: &[Found<DateValue>],
+    source: &Source,
+    bare_fails: bool,
+) -> Result<(), Miss> {
+    check_ends(words, periods, source, bare_fails, false)
+}
+
+fn check_ends(
+    words: &[Term],
+    periods: &[Found<DateValue>],
+    source: &Source,
+    bare_fails: bool,
+    ends: bool,
+) -> Result<(), Miss> {
     use CheckVerdict::{Contradicted, Inconclusive};
     if bare_fails && words.is_empty() && periods.is_empty() {
         return Err(miss(
@@ -564,7 +823,7 @@ pub(super) fn check(
             json!({"reason": "claim_has_no_subject"}),
         ));
     }
-    if let Some(word) = words.iter().find(|w| !source.has(w)) {
+    if let Some(word) = words.iter().find(|w| !source.has(w, ends)) {
         return Err(miss(
             Inconclusive,
             "subject_not_in_source",
@@ -607,7 +866,7 @@ mod tests {
         assert_eq!(words("รายได้รวม 1,250 ล้านบาท"), ["รายได้รวม"]);
         assert_eq!(
             words("Entity B revenue 1,250 baht"),
-            ["entity", "b", "revenue"]
+            ["entity b", "revenue"]
         );
         assert_eq!(
             words("ฝ่าย ข งบประมาณ 1,250 ล้านบาท"),
@@ -684,14 +943,13 @@ mod tests {
         // F28c, F28d: a claim run inside a source run, not at its start, is another word.
         assert!(!number_passes("บริหาร 1,250", "ค่าใช้จ่ายการบริหาร 1,250"));
         assert!(!number_passes("ดิน 1,250", "ที่ดิน 1,250"));
-        // T19, and a closed list of whole-run prefixes: `ของ` and `จาก` yes, a coordinator no.
+        // T19, and a closed list of whole-run prefixes: `ของ` yes, `ที่` (it begins `ที่ดิน`) no.
         assert!(number_passes(
             "รายได้ 1,250 ล้านบาท",
             "บริษัทมีรายได้ 1,250 ล้านบาท"
         ));
         assert!(number_passes("รายได้ 1,250", "ของรายได้ 1,250"));
-        assert!(!number_passes("รายได้ 1,250", "และรายได้ 1,250"));
-        assert!(!number_passes("รายได้ 1,250", "หรือรายได้ 1,250"));
+        assert!(!number_passes("รายได้ 1,250", "ที่รายได้ 1,250"));
     }
 
     #[test]

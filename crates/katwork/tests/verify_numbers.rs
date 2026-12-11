@@ -606,11 +606,14 @@ fn latin_word_is_whole_word() {
     );
 }
 
-/// Known gap: Thai has no word boundaries here, so a Thai subject word found inside a longer
-/// source word passes (`รายได้` inside `รายได้สุทธิ`). Pinned so a fix shows up.
+/// A figure's Thai subject word ends where the source's Thai run ends: `รายได้` is not
+/// `รายได้สุทธิ` (issue #171, F12).
 #[test]
 fn known_gaps_thai_substring_subject() {
-    assert_figure(&number("รายได้ 1,250", q("รายได้สุทธิ 1,250")), OK);
+    assert_figure(
+        &number("รายได้ 1,250", q("รายได้สุทธิ 1,250")),
+        (Inconclusive, "subject_not_in_source"),
+    );
 }
 
 #[test]
@@ -2189,11 +2192,13 @@ fn fix_round_3_edges() {
     );
 }
 
-/// Known gap: a subject word inside a compound of the source (`cost` in `cost-center`) is a
-/// whole word there and passes. Pinned so a fix shows up.
+/// A hyphen between two letters joins one word: `cost` is not `cost-center` (issue #171, F13a).
 #[test]
 fn known_gaps_compound_subject() {
-    assert_figure(&number("cost 1,250", q("cost-center 1,250")), OK);
+    assert_figure(
+        &number("cost 1,250", q("cost-center 1,250")),
+        (Inconclusive, "subject_not_in_source"),
+    );
 }
 
 // ---------------------------------------------------------------- change 4

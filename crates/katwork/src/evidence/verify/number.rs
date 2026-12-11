@@ -624,7 +624,9 @@ fn only_bracketed(words: &[subject::Term], texts: &[String], ctx: &Ctx) -> bool 
     ) else {
         return false;
     };
-    words.iter().any(|w| inside.has(w) && !outside.has(w))
+    words
+        .iter()
+        .any(|w| inside.has(w, true) && !outside.has(w, true))
 }
 
 /// The words that make a sign-only difference a matter of wording ("a loss of 1,250" against

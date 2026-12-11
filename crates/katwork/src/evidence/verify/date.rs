@@ -34,7 +34,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
         )];
     };
     let detail = json!({"claim": date.raw});
-    let met = || subject::check(&subject.words, &[], &scan.source, true);
+    let met = || subject::check_date(&subject.words, &[], &scan.source, true);
     let same = |d: &Found<DateValue>| {
         d.conf >= MIN_CONF && subject::compare(&date.value, &d.value) == PeriodCmp::Same
     };
@@ -110,8 +110,8 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                         })
                     } else {
                         match (read(&before_side), read(&after_side)) {
-                            (Ok(b), Ok(a)) => subject::check(&claim.before, &[], &b, false)
-                                .and_then(|()| subject::check(&claim.after, &[], &a, false)),
+                            (Ok(b), Ok(a)) => subject::check_date(&claim.before, &[], &b, false)
+                                .and_then(|()| subject::check_date(&claim.after, &[], &a, false)),
                             _ => continue,
                         }
                     };
@@ -120,7 +120,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                     }
                 }
             } else if let Ok(own) = Source::read(&[(text, *strong)], ctx) {
-                result = subject::check(&subject.words, &[], &own, true);
+                result = subject::check_date(&subject.words, &[], &own, true);
             }
         }
         result
