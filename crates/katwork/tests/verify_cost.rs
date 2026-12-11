@@ -211,9 +211,16 @@ fn linear_shapes_200k() {
         ),
         ("P03a", "x 1 and", ClaimKind::Number, "x 1"),
         ("P03b", "profit or loss x 1", ClaimKind::Number, "loss 1"),
+        ("P07", "2 or", ClaimKind::Number, "cost 1"),
     ];
     for (label, unit, kind, text) in shapes {
-        let block = vec![unit; 200_000 / (unit.chars().count() + 1)].join(" ");
+        let series = vec![unit; 200_000 / (unit.chars().count() + 1)].join(" ");
+        // P07: a standalone match first, then one long group of alternatives.
+        let block = if label == "P07" {
+            format!("cost 1; cost {series}")
+        } else {
+            series
+        };
         let len = block.chars().count() as u32;
         let r = ResolvedRef::Ok {
             exact: block.clone(),
