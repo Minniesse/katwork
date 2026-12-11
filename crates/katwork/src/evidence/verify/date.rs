@@ -5,6 +5,7 @@ use serde_json::json;
 
 use super::cell::{self, CellValue};
 use super::number::{self, ClaimSide, Compared, field_qualifiers, settle, stopped};
+use super::reproduce;
 use super::scan::Scan;
 use super::subject::{self, Against, MIN_CONF, Miss, Source};
 use super::{Basis, CheckMethod, CheckOutcome, CheckVerdict};
@@ -44,7 +45,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
         let (from, to) = (d.start as usize, d.end as usize);
         let sides = scan.date_sides(from, to - from)?;
         let sides = sides.under(claim.through);
-        if scan.unreproduced(claim, &sides, ctx) != (false, false) {
+        if reproduce::unreproduced(scan, claim, &sides, ctx) != (false, false) {
             return None;
         }
         // By side, as a figure is read: the claim's words before its date in the date's label

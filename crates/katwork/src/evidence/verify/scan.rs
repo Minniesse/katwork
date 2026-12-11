@@ -192,6 +192,15 @@ impl Layout {
     }
 }
 
+/// The word keys of a figure's bound spans (see [`Scan::side_keys`]), each `None` when the
+/// figure has no such span.
+pub(super) struct SideKeys {
+    pub label: Option<String>,
+    pub post: Option<String>,
+    pub joint_label: Option<String>,
+    pub joint_post: Option<String>,
+}
+
 /// A figure's two sides (see `Layout::adapt`): its label side, its figure side, the figure
 /// itself, and how a joiner groups it with another figure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -265,34 +274,17 @@ impl Scan<'_> {
         sides
     }
 
-    /// Whether the claim fails to reproduce what the source's words around a figure need. A claim
-    /// that holds a weak separator reads a side across it only as the source has the words: its
-    /// words before the figure end the source's label, its words after start the source's text
-    /// after it. A joint label or post is met only by reproducing it whole. Returns (crossed, joint).
-    pub fn unreproduced(
-        &self,
-        claim: &number::ClaimSide,
-        sides: &Sides,
-        ctx: &Ctx,
-    ) -> (bool, bool) {
-        let key = |from: usize, to: usize| subject::word_key(&self.text((from, to)), ctx);
-        let crossed = claim.through.label()
-            && sides
-                .label
-                .is_some_and(|(from, _)| !key(from, sides.own.0).ends_with(&claim.before_key))
-            || claim.through.post()
-                && sides
-                    .figure
-                    .is_some_and(|(_, to)| !key(sides.own.1, to).starts_with(&claim.after_key));
-        let joint = !claim.before.is_empty()
-            && sides
-                .joint_label
-                .is_some_and(|(from, to)| !claim.before_key.ends_with(&key(from, to)))
-            || !claim.after.is_empty()
-                && sides
-                    .joint_post
-                    .is_some_and(|(from, to)| !claim.after_key.starts_with(&key(from, to)));
-        (crossed, joint)
+    /// The word keys of the bound spans around a figure, for the comparison layer to match
+    /// against a claim's words: the label and the post run to the figure, the joint spans are
+    /// those a coordinator makes joint. Reads the block's bindings and nothing of a claim.
+    pub fn side_keys(&self, sides: &Sides, ctx: &Ctx) -> SideKeys {
+        let key = |(from, to): (usize, usize)| subject::word_key(&self.text((from, to)), ctx);
+        SideKeys {
+            label: sides.label.map(|(from, _)| key((from, sides.own.0))),
+            post: sides.figure.map(|(_, to)| key((sides.own.1, to))),
+            joint_label: sides.joint_label.map(key),
+            joint_post: sides.joint_post.map(key),
+        }
     }
 
     /// Whether `words`, read in the text after the figure, start right after it (true when no

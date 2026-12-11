@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use super::bind::{self, steps};
 use super::cell::{self, CellValue};
 use super::qualifier::{self, Meaning, Qualifier};
+use super::reproduce;
 use super::scan::{Scan, Sides, Through};
 use super::subject::{self, MIN_CONF, RunEnd, Source, Subject};
 use super::{Basis, CheckMethod, CheckOutcome, CheckVerdict, ResolvedRef};
@@ -583,7 +584,7 @@ pub(super) fn by_side(
     // A claim whose words all stand after its figure does not meet a source figure that has a
     // label side: the label is the source's subject, and the claim names none.
     let unlabelled = claim.before.is_empty() && !claim.after.is_empty() && label.is_some();
-    let (crossed, joint) = scan.unreproduced(claim, sides, ctx);
+    let (crossed, joint) = reproduce::unreproduced(scan, claim, sides, ctx);
     let held = |reason: &str| miss("subject_not_in_source", json!({ "reason": reason }));
     let words_met = |before_side: &str, at_value: bool| {
         if !at_value {
