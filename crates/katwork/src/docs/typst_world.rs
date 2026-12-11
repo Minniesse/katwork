@@ -133,9 +133,9 @@ impl World for ReportWorld {
     /// Checks the pool's deadline (and memory budget): Typst calls this thousands of times per
     /// layout and has no deadline of its own.
     ///
-    /// On an error it records it and unwinds with `DeadlineStop`, which `render_pdf_report`
-    /// catches: returning no font instead would make a memoized call impure, which comemo
-    /// refuses.
+    /// On an error it records it and unwinds with `DeadlineStop`, which the Typst draw adapter
+    /// (`typst_draw.rs`) catches: returning no font instead would make a memoized call impure,
+    /// which comemo refuses.
     fn font(&self, index: usize) -> Option<Font> {
         if let Err(error) = deadline::check() {
             let _ = self.failed.set(error);
