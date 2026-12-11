@@ -741,6 +741,12 @@ pub(crate) fn suffix(cached: &str, number_format: &str) -> Option<String> {
     )
 }
 
+/// Whether the code holds a quoted or escaped literal, text that could state a unit; a code
+/// without one states no unit even when KatWork cannot render its layout.
+pub(crate) fn has_literal(number_format: &str) -> bool {
+    number_format.contains(['"', '\\'])
+}
+
 /// `magnitude` (not negative) under `section`, padding left out and the result trimmed of
 /// spaces; `None` when [`layout`] finds no number in the section.
 fn render(section: &Section, magnitude: Decimal) -> Option<String> {

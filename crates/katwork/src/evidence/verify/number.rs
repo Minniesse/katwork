@@ -169,15 +169,19 @@ fn cell_per(cell: Option<&CellFacts>) -> Result<Per, Value> {
             .count();
         per_after(&chars, end + closing)
     });
-    let format = cell
-        .cached
-        .as_deref()
-        .zip(cell.number_format.as_deref())
+    let layout = cell.cached.as_deref().zip(cell.number_format.as_deref());
+    let format = layout
         .and_then(|(cached, format)| numfmt::suffix(cached, format))
         .map(|suffix| {
             let chars: Vec<char> = suffix.trim_start_matches([')', ']']).chars().collect();
             per_after(&chars, 0)
         });
+    // A layout KatWork cannot read, with a literal that could state the unit, is no scalar: the
+    // unit stays unresolved unless the display already names points or basis points.
+    let unreadable = format.is_none() && layout.is_some_and(|(_, f)| numfmt::has_literal(f));
+    if unreadable && display.unwrap_or(Per::Unit) == Per::Unit {
+        return Err(json!({"reason": "cell_format_unreadable"}));
+    }
     match (display.unwrap_or(Per::Unit), format.unwrap_or(Per::Unit)) {
         (a, b) if a == b => Ok(a),
         (Per::Unit, b) => Ok(b),
