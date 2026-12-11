@@ -377,6 +377,9 @@ fn sign_pair_reads_the_words_beside_the_coordinator() {
     for text in [
         "net profit or loss 1,250",
         "other income and expenses 1,250",
+        "รายได้/ค่าใช้จ่าย 1,250",
+        "เพิ่มขึ้นหรือลดลง 1,250",
+        "ยอด รายได้ / ค่าใช้จ่าย 1,250",
     ] {
         let (_, anchor) = last(text);
         assert!(!anchor.joint_label, "{text:?}");
