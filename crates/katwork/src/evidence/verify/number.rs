@@ -880,11 +880,16 @@ pub(super) fn owner(scan: &Scan, s: &Qty) -> Value {
     let Some(sides) = s.index.and_then(|i| scan.part(i)) else {
         return Value::Null;
     };
+    owner_of(&sides)
+}
+
+/// The owner detail of an anchor's sides.
+pub(super) fn owner_of(sides: &Sides) -> Value {
     let span = |span: Option<(usize, usize)>| span.map_or(Value::Null, |(a, b)| json!([a, b]));
     json!({
         "value": [sides.own.0, sides.own.1],
-        "label": span(label_span(&sides)),
-        "post": span(post_span(&sides)),
+        "label": span(label_span(sides)),
+        "post": span(post_span(sides)),
     })
 }
 

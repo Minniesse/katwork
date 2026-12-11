@@ -4,7 +4,7 @@ use katwork_thai::{Ctx, DateValue, Era, Flags, Found, PeriodCmp, find_dates};
 use serde_json::json;
 
 use super::cell::{self, CellValue};
-use super::number::{ClaimSide, Compared, field_qualifiers, settle, stopped};
+use super::number::{self, ClaimSide, Compared, field_qualifiers, settle, stopped};
 use super::scan::Scan;
 use super::subject::{self, Against, MIN_CONF, Miss, Source};
 use super::{Basis, CheckMethod, CheckOutcome, CheckVerdict};
@@ -191,13 +191,30 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
     };
     let qualified = !claim.counts.is_empty() || !scan.counts.is_empty();
     let first = match subject::against(date, &dates) {
-        Against::Same => settle(
-            Compared::Equal(Basis::Exact),
-            bound(),
-            CheckMethod::Date,
-            at,
-            detail,
-        ),
+        Against::Same => {
+            // The spans of the date that matched; a reading from a cell's serial or a header
+            // fact has none and says where it came from.
+            let sides = scan
+                .dates
+                .iter()
+                .filter(|d| same(d))
+                .find_map(|d| scan.date_sides(d.start as usize, (d.end - d.start) as usize));
+            let mut detail = detail;
+            match sides {
+                Some(sides) => detail["owner"] = number::owner_of(&sides),
+                None => {
+                    detail["owner"] = serde_json::Value::Null;
+                    detail["origin"] = json!(if serial.is_some() { "cell" } else { "header" });
+                }
+            }
+            settle(
+                Compared::Equal(Basis::Exact),
+                bound(),
+                CheckMethod::Date,
+                at,
+                detail,
+            )
+        }
         Against::Different => settle(
             Compared::Differs("date_mismatch", qualified),
             contradicted(),
