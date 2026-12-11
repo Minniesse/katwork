@@ -273,6 +273,7 @@ async fn a_cut_off_output_gets_its_reserve_to_record_unavailable(
             "CREATE FUNCTION pg_temp.lock_waits(stop_key bigint) RETURNS text[] AS $$
             DECLARE seen text[] := '{}'; began timestamptz := clock_timestamp();
             BEGIN
+              PERFORM pg_sleep(65); -- PLANT: an observer paused until the server lock timeouts expired
               LOOP
                 PERFORM pg_stat_clear_snapshot();
                 seen := seen || ARRAY(
