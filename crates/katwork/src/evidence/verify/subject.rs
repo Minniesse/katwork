@@ -1,7 +1,7 @@
 //! What a figure or a date is about: the claim's subject words and periods, the source text
 //! they are looked up in, and the subject rule a number or date check must meet before it can
 //! be `Supported` (ADR-0007: a right number with a wrong entity or period is not support).
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use katwork_thai::{
     Ctx, DateValue, Found, Number, NumberRole, PeriodCmp, TooLong, compare_periods, find_dates,
@@ -9,6 +9,7 @@ use katwork_thai::{
 };
 use serde_json::{Value, json};
 
+use super::bind::readings;
 use super::{CheckVerdict, ResolvedRef, qualifier};
 use crate::evidence::instruction::instruction_like;
 
@@ -181,6 +182,39 @@ pub struct Term {
 pub struct Subject {
     pub words: Vec<Term>,
     pub periods: Vec<Found<DateValue>>,
+    /// The entity words the claim text names (capitalised, no period code, acronym or month).
+    pub names: BTreeSet<String>,
+}
+
+impl Subject {
+    fn owns(&self, name: &String) -> bool {
+        self.words.iter().any(|t| &t.text == name)
+    }
+
+    /// Whether the claim names part of the entity of a figure whose label and post are `texts`:
+    /// a capitalised word of the claim is one of theirs, and they hold another entity word that
+    /// is no listed place and no word of the claim (`Guinea` against `Papua New Guinea`).
+    pub fn partial(&self, texts: &[String]) -> bool {
+        let theirs = readings::entity_words(texts.iter().map(String::as_str));
+        let extra = theirs
+            .iter()
+            .filter(|n| !self.owns(n) && !self.names.contains(*n));
+        !self.names.is_disjoint(&theirs) && readings::places(extra.cloned().collect()).is_none()
+    }
+
+    /// Who the figure with label and post `texts` is about: the places they name that the claim
+    /// does not, `None` when a capitalised word of theirs that is not the claim's is no place.
+    pub fn identity(&self, texts: &[String]) -> Option<BTreeSet<String>> {
+        let names = readings::capitalised(texts.iter().cloned());
+        readings::places(names.into_iter().filter(|n| !self.owns(n)).collect())
+    }
+
+    /// The entity words of an operand's own texts that are not the claim's words.
+    pub fn others(&self, texts: &[String]) -> BTreeSet<String> {
+        let mut names = readings::entity_words(texts.iter().map(String::as_str));
+        names.retain(|n| !self.owns(n));
+        names
+    }
 }
 
 /// The subject of a claim text: every date `find_dates` finds is cut out and goes to `periods`;
@@ -232,7 +266,12 @@ pub fn terms(claim_text: &str, ctx: &Ctx) -> Result<Subject, TooLong> {
             t
         })
         .collect();
-    Ok(Subject { words, periods })
+    let names = readings::entity_words(std::iter::once(claim_text));
+    Ok(Subject {
+        words,
+        periods,
+        names,
+    })
 }
 
 /// The words of `text` (see [`terms`]) run together: what two spans are compared on, whatever
@@ -1116,6 +1155,11 @@ mod tests {
         assert!(!number_passes(
             "Entity A revenue 1,250",
             "Entity B Plan A revenue 1,250"
+        ));
+        // A capitalised `Plan` the claim lacks beside its `Entity` is a partial entity.
+        assert!(!number_passes(
+            "Entity A revenue 1,250",
+            "Plan B Entity A revenue 1,250"
         ));
         // (`plan`, not `Plan`: a capitalised word the claim lacks beside the claim's `Entity`
         // is a partial entity since round 4; this row tests the letter pairing only.)

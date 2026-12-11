@@ -64,22 +64,42 @@ fn long_dash(c: char) -> bool {
 /// Words that state a sign: a figure after one has no sign the scanner resolved.
 const SIGN_WORDS: [&str; 3] = ["minus", "negative", "\u{e25}\u{e1a}"];
 
-/// Whether a mark is one a rule reads: a letter or digit, a gap, ASCII punctuation or symbol, a
-/// currency symbol, a Thai letter or mark, a combining mark, general, Latin-1 or CJK punctuation and the full-width forms of those.
-/// A sign is read before this; any other mark (a math operator, an arrow, a dingbat) is a sign
-/// nobody classified, so a figure beside one has no sign to trust.
+/// The code points, besides letters, digits, gaps and ASCII punctuation, that a rule reads as
+/// text around a figure, by what they are.
+const CLASSIFIED: [(u32, u32, &str); 20] = [
+    (0x300, 0x36f, "combining marks"),
+    (0xa1, 0xa5, "Latin-1 inverted marks and currency"),
+    (0xa7, 0xa7, "section sign"),
+    (0xa9, 0xa9, "copyright sign"),
+    (0xab, 0xab, "left guillemet"),
+    (0xae, 0xae, "registered sign"),
+    (0xb0, 0xb0, "degree sign"),
+    (0xb6, 0xb7, "pilcrow, middle dot"),
+    (0xbb, 0xbb, "right guillemet"),
+    (0xbf, 0xbf, "inverted question mark"),
+    (0xd7, 0xd7, "multiplication sign (a joiner)"),
+    (0xf7, 0xf7, "division sign (a joiner)"),
+    (0x66a, 0x66a, "Arabic percent sign"),
+    (0xe00, 0xe7f, "Thai letters, marks, baht and punctuation"),
+    (0x2010, 0x2027, "general punctuation"),
+    (0x2030, 0x205e, "per mille, primes, general punctuation"),
+    (0x20a0, 0x20cf, "currency symbols"),
+    (0x2103, 0x2109, "degree Celsius and Fahrenheit"),
+    (0x3001, 0x301f, "CJK punctuation and brackets"),
+    (0xff01, 0xffe6, "full-width forms"),
+];
+
+/// Whether a mark is one a rule reads: a letter or digit, a gap, ASCII punctuation or symbol, or
+/// a code point of `CLASSIFIED`. A sign is read before this; any other mark (a math operator, an
+/// arrow, a dingbat) is a sign nobody classified, so a figure beside one has no sign to trust.
 fn classified(c: char) -> bool {
+    let u = u32::from(c);
     c.is_alphanumeric()
         || c.is_ascii_punctuation()
         || is_gap(c)
-        || matches!(
-            u32::from(c),
-            0x300..=0x36f | 0xa1..=0xa5 | 0xa7 | 0xa9 | 0xab | 0xae | 0xb0 | 0xb6 | 0xb7 | 0xbb | 0xbf | 0xd7 | 0xf7 | 0x66a
-                | 0xe00..=0xe7f | 0x2010..=0x2027 | 0x2030..=0x205e
-                | 0x20a0..=0x20cf | 0x2103 | 0x2109 | 0x3001..=0x3003 | 0x3008..=0x3011
-                | 0x3014..=0x301f | 0xff01..=0xff0f | 0xff1a..=0xff20 | 0xff3b..=0xff40
-                | 0xff5b..=0xff65 | 0xffe0..=0xffe6
-        )
+        || CLASSIFIED
+            .iter()
+            .any(|(from, to, _)| (*from..=*to).contains(&u))
 }
 
 /// Text that may stand between a sign and its figure or after the figure: no digit, no sign,

@@ -1,7 +1,7 @@
 //! The number check: a claim's single quantity against a ref's quantities, its scale and unit
 //! read from the figure, the cell's format, its header unit or the block's unit context.
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
 use katwork_thai::{Ctx, Flags, Found, Number, NumberRole, TooLong, Unit, find_numbers, match_key};
 use rust_decimal::{Decimal, RoundingStrategy};
@@ -852,8 +852,6 @@ pub(super) struct ClaimSide<'a> {
     pub after_from: usize,
     /// A loss word and no gain word.
     pub loss: bool,
-    /// The entity words the claim names.
-    pub names: BTreeSet<String>,
 }
 
 impl<'a> ClaimSide<'a> {
@@ -914,7 +912,6 @@ impl<'a> ClaimSide<'a> {
             after_key,
             after_from,
             loss: has_word(text, LOSS_WORDS) && !has_word(text, GAIN_WORDS),
-            names: readings::entity_words(std::iter::once(text)),
         }
     }
 }
@@ -1076,7 +1073,6 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
             let (s, joined, met, texts, _) = tried.swap_remove(found);
             // Another reading of the claim's fact with another value holds the claim open.
             if eligible && let Some(i) = s.index {
-                let own = |n: &String| claim.subject.words.iter().any(|t| &t.text == n);
                 let outside = scan.outside();
                 steps(sources.len() + outside.len());
                 let differs = |t: &Qty| t.ambiguous || relate(mine, t) != Rel::Equal;
@@ -1093,13 +1089,10 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                     .map(|(_, sides)| sides);
                 let me = scan.part(i).map(|sides| scan.sides_text(&sides));
                 // A claim naming part of the entity (`Guinea`, `Papua New Guinea`) is partial.
-                if me
-                    .as_ref()
-                    .is_some_and(|t| readings::partial(&claim.names, t, own))
-                {
+                if me.as_ref().is_some_and(|t| claim.subject.partial(t)) {
                     return hold("number_ambiguous", json!({"reason": "entity"}));
                 }
-                let me = me.map(|t| readings::identity(&t, own));
+                let me = me.map(|t| claim.subject.identity(&t));
                 let held = readings::visit(inside.chain(beyond).map(|sides| (sides, sides.group)))
                     .into_iter()
                     .find(|(sides, _)| {
@@ -1107,7 +1100,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                             && !me.as_ref().is_some_and(|me| {
                                 readings::differ(
                                     me,
-                                    &readings::identity(&scan.sides_text(sides), own),
+                                    &claim.subject.identity(&scan.sides_text(sides)),
                                 )
                             })
                     });

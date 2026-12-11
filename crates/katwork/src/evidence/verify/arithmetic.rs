@@ -6,8 +6,8 @@ use katwork_thai::{Ctx, Unit};
 use rust_decimal::Decimal;
 use serde_json::json;
 
+use super::bind::Group;
 use super::bind::sign::Sign;
-use super::bind::{Group, readings};
 use super::number::{self, ClaimSide, Compared, Per, Qty, round_to, settle, stopped};
 use super::scan::{self, Scan};
 use super::subject::{self, OP_WORDS, Source};
@@ -161,8 +161,7 @@ pub(super) fn check(
                 } else {
                     owned
                 };
-                entity = readings::entity_words(owned.iter().map(String::as_str));
-                entity.retain(|n| !side.subject.words.iter().any(|t| &t.text == n));
+                entity = side.subject.others(&owned);
                 let fields: Vec<(&str, bool)> = owned.iter().map(|t| (t.as_str(), true)).collect();
                 let Ok(mut source) = Source::read(&fields, ctx) else {
                     return open("text_too_long", json!({"arg": arg}));
