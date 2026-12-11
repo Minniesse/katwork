@@ -826,3 +826,19 @@ fn a_sign_gap_is_white_space_or_anything_the_normaliser_hides() {
         assert!(!is_gap(c), "U+{:04X}", c as u32);
     }
 }
+
+/// One source of truth: every code point the normaliser deletes or turns into a space is a gap
+/// (U+001C-001F included), and no letter, digit or sign is.
+#[test]
+fn every_code_point_the_normaliser_hides_or_spaces_is_a_gap() {
+    use katwork_thai::is_gap;
+    for u in 0..=0x10ffff_u32 {
+        let Some(c) = char::from_u32(u) else { continue };
+        let out = normalize_pass(&format!("a{c}b"));
+        let hidden = out == "ab" || out == "a b";
+        assert!(!hidden || is_gap(c), "U+{u:04X} is hidden but no gap");
+    }
+    for c in ['\u{1c}', '\u{1d}', '\u{1e}', '\u{1f}'] {
+        assert!(is_gap(c), "U+{:04X}", c as u32);
+    }
+}

@@ -202,3 +202,77 @@ fn a_relative_change_and_a_share_are_stated_in_percent() {
         ),
     );
 }
+
+#[test]
+fn variants_of_the_round4_rules_hold() {
+    // Sign words and unclassified marks, in claims and in sources.
+    for text in [
+        "sales increased \u{2a2b} 50%",
+        "sales increased 50% \u{2a2b}",
+        "sales increased \u{2192}50%",
+        "sales increased \u{274c}50%",
+        "sales increased \u{25b3}50%",
+        "sales increased 50\u{2a2b}%",
+        "sales increased (minus) 50%",
+        "sales increased minus-50%",
+        "sales increased NEGATIVE\u{3000}50%",
+        "sales increased \u{0e15}\u{0e34}\u{0e14}\u{0e25}\u{0e1a}50%",
+        "sales increased \u{0e25}\u{0e1a}\u{0e50}%",
+    ] {
+        never_passes(text, &rise(text));
+    }
+    for src in [
+        "sales \u{2a2b} 50 baht",
+        "sales negative 50 baht",
+        "sales \u{0e25}\u{0e1a} 50 baht",
+        "sales 50 baht \u{2a2b}",
+        "sales 50 baht \u{2262}",
+        "sales \u{2216}50 baht",
+    ] {
+        never_passes(src, &number("sales 50 baht", src));
+    }
+    // Gap runs of any length and mix, either side.
+    let mix = "\u{1c}\u{2800}\u{200b}\u{3164} \u{1f}".repeat(9);
+    for text in [
+        format!("sales increased \u{2212}{mix}50%"),
+        format!("sales increased 50%{mix}\u{2212}"),
+        format!("sales increased 50 %{mix}\u{ff0d}"),
+    ] {
+        never_passes(&text, &rise(&text));
+    }
+    // Entities that overlap by a word.
+    for (claim, src) in [
+        ("Korea revenue 50", "South Korea revenue 50"),
+        ("Dakota revenue 50", "North Dakota revenue 50"),
+        ("Congo revenue 50", "Republic of Congo revenue 50"),
+        ("Kong revenue 50", "Hong Kong revenue 50"),
+        ("York revenue 50", "New York revenue 50"),
+        ("Guinea revenue 50", "Papua New Guinea: revenue 50"),
+    ] {
+        never_passes(src, &number(claim, src));
+    }
+    for (from, to) in [
+        ("Tokyo sales 10", "Osaka sales 15"),
+        ("sales Tokyo 10", "sales Osaka 15"),
+        ("Acme sales 10", "sales 15"),
+    ] {
+        never_passes(to, &change("sales increased 50%", from, to));
+    }
+    // Relative changes and shares without a percent unit.
+    for text in [
+        "sales rose 50",
+        "sales grew 50",
+        "sales share 0.5",
+        "sales up 50",
+    ] {
+        never_passes(text, &rise(text));
+    }
+    never_passes(
+        "share",
+        &derived(
+            "sales share 50",
+            DeriveOp::Share,
+            vec![q("sales 5"), q("sales 10")],
+        ),
+    );
+}
