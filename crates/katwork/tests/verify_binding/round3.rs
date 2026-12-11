@@ -1,0 +1,199 @@
+//! Claims that must never pass (review of PR #361, round 3): the sign of a figure is bound once,
+//! from the whole run of sign characters and gaps before it, and an identity nobody resolved
+//! holds. Each claim is held or contradicted, and no figure check is `Supported`; controls
+//! beside them still pass.
+use super::false_passes::{never_passes, passes};
+use super::harness::{Case, Want, derived, meets, number, q};
+use katwork::evidence::claim::DeriveOp;
+
+/// Every code point the sign gap accepts that is no white space: the normaliser's invisible
+/// code points, the Hangul fillers and the Braille blank.
+const GAPS: [&str; 9] = [
+    "\u{115f}", "\u{1160}", "\u{3164}", "\u{ffa0}", "\u{2800}", "\u{200b}", "\u{ad}", "\u{feff}",
+    "\u{2060}",
+];
+
+fn change(text: &str, from: &str, to: &str) -> katwork::evidence::verify::ClaimInput {
+    derived(text, DeriveOp::PercentChange, vec![q(from), q(to)])
+}
+
+fn rise(text: &str) -> katwork::evidence::verify::ClaimInput {
+    change(text, "sales 10", "sales 15")
+}
+
+fn fall(text: &str) -> katwork::evidence::verify::ClaimInput {
+    change(text, "sales 10", "sales 5")
+}
+
+#[test]
+fn a_minus_across_any_gap_is_a_minus() {
+    for gap in GAPS {
+        for (word, digits) in [
+            ("sales increased", "50"),
+            ("sales increased", "\u{ff15}\u{ff10}"),
+            ("sales increased", "\u{0e55}\u{0e50}"),
+        ] {
+            for run in [
+                format!("\u{2212} {gap} {digits}%"),
+                format!("\u{2212}{gap}{digits}%"),
+                format!("- {gap} {digits}%"),
+                format!("\u{ff0d} {gap} {digits}%"),
+            ] {
+                let text = format!("{word} {run}");
+                never_passes(&text, &rise(&text));
+            }
+        }
+    }
+}
+
+#[test]
+fn opposing_or_repeated_signs_hold_as_direction() {
+    for run in [
+        "\u{2212} + 50%",
+        "+ \u{2212} 50%",
+        "\u{2212} \u{ff0b} \u{ff15}\u{ff10}%",
+        "\u{ff0b} \u{ff0d} 50%",
+        "\u{2212}\u{2212} 50%",
+        "++ 50%",
+        "+ + 50%",
+        "- \u{200b} + \u{0e55}\u{0e50}%",
+    ] {
+        for text in [
+            format!("sales increased {run}"),
+            format!("sales decreased {run}"),
+            format!("sales {run}"),
+        ] {
+            never_passes(&text, &rise(&text));
+            never_passes(&text, &fall(&text));
+        }
+    }
+    // The cases of the review, exactly.
+    never_passes(
+        "increased minus plus",
+        &rise("sales increased \u{2212} + \u{ff15}\u{ff10}%"),
+    );
+    never_passes(
+        "decreased plus minus",
+        &fall("sales decreased \u{ff0b} \u{ff0d} \u{ff15}\u{ff10}%"),
+    );
+}
+
+#[test]
+fn one_sign_is_one_sign() {
+    passes("increase, plus", rise("sales increased + 50%"));
+    passes(
+        "increase, plus across a gap",
+        rise("sales increased +\u{3164} 50%"),
+    );
+    passes("decrease, minus", fall("sales decreased \u{2212} 50%"));
+    passes(
+        "decrease, minus across a gap",
+        fall("sales decreased \u{2212}\u{2800} 50%"),
+    );
+    passes(
+        "decrease, minus, Thai digits",
+        fall("sales decreased \u{2212} \u{0e55}\u{0e50}%"),
+    );
+}
+
+#[test]
+fn number_comparison_reads_a_spaced_minus() {
+    let sources = [
+        "sales \u{2212} 50 baht",
+        "sales - 50 baht",
+        "sales \u{2212} \u{ff15}\u{ff10} baht",
+        "sales \u{2212}\u{3164}50 baht",
+        "sales \u{ff0d}\u{2800}50 baht",
+    ];
+    for src in sources {
+        never_passes(src, &number("sales 50 baht", src));
+        never_passes(src, &number("sales \u{ff15}\u{ff10} baht", src));
+    }
+    // Neither side's sign is dropped, in either direction.
+    never_passes(
+        "unsigned source",
+        &number("sales \u{2212} \u{ff15}\u{ff10} baht", "sales 50 baht"),
+    );
+    never_passes(
+        "thai",
+        &number("รายได้ 50 บาท", "รายได้ \u{2212} \u{0e55}\u{0e50} บาท"),
+    );
+    never_passes(
+        "thai reversed",
+        &number("รายได้ \u{2212} \u{0e55}\u{0e50} บาท", "รายได้ 50 บาท"),
+    );
+    passes(
+        "control: the same sign on both sides",
+        number(
+            "sales \u{2212} 50 baht",
+            "sales \u{2212} \u{ff15}\u{ff10} baht",
+        ),
+    );
+    passes(
+        "control: a minus and a scanned minus",
+        number("sales -50 baht", "sales \u{2212} 50 baht"),
+    );
+    passes(
+        "control: no sign",
+        number("sales 50 baht", "sales \u{ff15}\u{ff10} baht"),
+    );
+}
+
+#[test]
+fn a_minus_beside_brackets_is_read_across_any_gap() {
+    let loss = |src: &str| number("net loss 1,254", src);
+    for gap in [
+        " ",
+        "\u{200b}",
+        "\u{3164}",
+        "\u{2800}",
+        " \u{115f} ",
+        "\u{1160}",
+    ] {
+        let src = format!("net profit (loss) \u{2212}{gap}(1,254)");
+        never_passes(&src, &loss(&src));
+        let thai = format!("กำไร (ขาดทุน) \u{2212}{gap}(\u{0e51},\u{0e52}\u{0e55}\u{0e54})");
+        never_passes(&thai, &number("ขาดทุน 1,254", &thai));
+    }
+    // Bracket and minus both apply: held as the adjacent form is.
+    let case = Case {
+        id: "spaced minus and brackets".into(),
+        claim: loss("net profit (loss) \u{2212} (1,254)"),
+        want: Want::Held("sign_differs"),
+        owner_value: None,
+    };
+    assert_eq!(meets(&case), Ok(()));
+    passes(
+        "control: brackets alone",
+        number("net loss 1,254", "net profit (loss) (1,254)"),
+    );
+}
+
+#[test]
+fn an_unknown_capitalised_word_leaves_the_identity_open() {
+    for src in [
+        "Provisional revenue 1,250; Definitive revenue 1,300",
+        "Definitive revenue 1,300; Provisional revenue 1,250",
+        "Seasonal revenue 1,250; Pilot revenue 1,300",
+        "Europe revenue 1,250; Pilot revenue 1,300",
+        "Pilot revenue 1,300; Europe revenue 1,250",
+        "Provisional revenue 1,250; Asia revenue 1,300",
+    ] {
+        never_passes(src, &number("revenue 1250", src));
+        never_passes(
+            src,
+            &number("revenue \u{ff11}\u{ff12}\u{ff15}\u{ff10}", src),
+        );
+    }
+    passes(
+        "control: two known entities",
+        number("revenue 1250", "Europe revenue 1250; Asia revenue 1300"),
+    );
+    passes(
+        "control: the claim names it",
+        number(
+            "Pilot revenue 1250",
+            "Pilot revenue 1250; Europe revenue 1300",
+        ),
+    );
+}
