@@ -1142,18 +1142,12 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                 // (its owned label and post meet the claim's words) is another reading of it,
                 // whatever words (`as reported`) the label carries. A figure in a list or range
                 // is read with its group and not counted here.
-                let readings = sources
-                    .iter()
-                    .filter(|t| relate(&value, t) != Rel::Equal && t.index != Some(i))
-                    .filter(|t| {
-                        t.index.is_some() && {
-                            let (met, joined, _) = part_met(t);
-                            met.is_ok() && joined.is_none()
-                        }
-                    })
-                    .count()
-                    > 0;
-                let conflict = readings;
+                let conflict = sources.iter().any(|t| {
+                    relate(&value, t) != Rel::Equal && t.index.is_some_and(|j| j != i) && {
+                        let (met, joined, _) = part_met(t);
+                        met.is_ok() && joined.is_none()
+                    }
+                });
                 if conflict {
                     return vec![stopped(
                         (
