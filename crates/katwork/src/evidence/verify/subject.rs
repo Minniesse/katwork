@@ -184,6 +184,8 @@ pub struct Subject {
     pub periods: Vec<Found<DateValue>>,
     /// The entity words the claim text names (capitalised, no period code, acronym or month).
     pub names: BTreeSet<String>,
+    /// The same with its acronyms (`THB`).
+    pub acronyms: BTreeSet<String>,
 }
 
 impl Subject {
@@ -195,10 +197,10 @@ impl Subject {
     /// a capitalised word of the claim is one of theirs, and they hold another entity word that
     /// is no listed place and no word of the claim (`Guinea` against `Papua New Guinea`).
     pub fn partial(&self, texts: &[String]) -> bool {
-        let theirs = readings::entity_words(texts.iter().map(String::as_str));
+        let theirs = readings::entity_words(texts.iter().map(String::as_str), true);
         let extra = theirs
             .iter()
-            .filter(|n| !self.owns(n) && !self.names.contains(*n));
+            .filter(|n| !self.owns(n) && !self.acronyms.contains(*n));
         !self.names.is_disjoint(&theirs) && readings::places(extra.cloned().collect()).is_none()
     }
 
@@ -211,7 +213,7 @@ impl Subject {
 
     /// The entity words of an operand's own texts that are not the claim's words.
     pub fn others(&self, texts: &[String]) -> BTreeSet<String> {
-        let mut names = readings::entity_words(texts.iter().map(String::as_str));
+        let mut names = readings::entity_words(texts.iter().map(String::as_str), true);
         names.retain(|n| !self.owns(n));
         names
     }
@@ -266,11 +268,13 @@ pub fn terms(claim_text: &str, ctx: &Ctx) -> Result<Subject, TooLong> {
             t
         })
         .collect();
-    let names = readings::entity_words(std::iter::once(claim_text));
+    let names = readings::entity_words(std::iter::once(claim_text), false);
+    let acronyms = readings::entity_words(std::iter::once(claim_text), true);
     Ok(Subject {
         words,
         periods,
         names,
+        acronyms,
     })
 }
 

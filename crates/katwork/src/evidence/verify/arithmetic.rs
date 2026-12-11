@@ -161,7 +161,7 @@ pub(super) fn check(
                 } else {
                     owned
                 };
-                entity = side.subject.others(&owned);
+                entity = side.subject.others(&[scan.exact.to_owned()]);
                 let fields: Vec<(&str, bool)> = owned.iter().map(|t| (t.as_str(), true)).collect();
                 let Ok(mut source) = Source::read(&fields, ctx) else {
                     return open("text_too_long", json!({"arg": arg}));

@@ -66,8 +66,7 @@ const SIGN_WORDS: [&str; 3] = ["minus", "negative", "\u{e25}\u{e1a}"];
 
 /// The code points, besides letters, digits, gaps and ASCII punctuation, that a rule reads as
 /// text around a figure, by what they are.
-const CLASSIFIED: [(u32, u32, &str); 20] = [
-    (0x300, 0x36f, "combining marks"),
+const CLASSIFIED: [(u32, u32, &str); 28] = [
     (0xa1, 0xa5, "Latin-1 inverted marks and currency"),
     (0xa7, 0xa7, "section sign"),
     (0xa9, 0xa9, "copyright sign"),
@@ -77,29 +76,50 @@ const CLASSIFIED: [(u32, u32, &str); 20] = [
     (0xb6, 0xb7, "pilcrow, middle dot"),
     (0xbb, 0xbb, "right guillemet"),
     (0xbf, 0xbf, "inverted question mark"),
-    (0xd7, 0xd7, "multiplication sign (a joiner)"),
-    (0xf7, 0xf7, "division sign (a joiner)"),
     (0x66a, 0x66a, "Arabic percent sign"),
     (0xe00, 0xe7f, "Thai letters, marks, baht and punctuation"),
-    (0x2010, 0x2027, "general punctuation"),
-    (0x2030, 0x205e, "per mille, primes, general punctuation"),
+    (0x2018, 0x2021, "quotes and daggers"),
+    (0x2025, 0x2026, "leaders"),
+    (0x2030, 0x2037, "per mille and primes"),
+    (0x2039, 0x203a, "single guillemets"),
+    (0x203c, 0x203d, "exclamation and interrobang"),
     (0x20a0, 0x20cf, "currency symbols"),
     (0x2103, 0x2109, "degree Celsius and Fahrenheit"),
-    (0x3001, 0x301f, "CJK punctuation and brackets"),
-    (0xff01, 0xffe6, "full-width forms"),
+    (0x3001, 0x3003, "CJK comma, full stop"),
+    (0x3008, 0x3011, "CJK brackets"),
+    (0x3014, 0x301b, "CJK brackets"),
+    (0x301d, 0x301f, "CJK quotes"),
+    (0xff01, 0xff0f, "full-width punctuation and currency"),
+    (0xff1a, 0xff20, "full-width punctuation"),
+    (0xff3b, 0xff40, "full-width brackets"),
+    (0xff5b, 0xff5d, "full-width braces"),
+    (0xff5f, 0xff65, "full-width brackets and stops"),
+    (0xffe0, 0xffe1, "full-width cent and pound"),
 ];
 
-/// Whether a mark is one a rule reads: a letter or digit, a gap, ASCII punctuation or symbol, or
-/// a code point of `CLASSIFIED`. A sign is read before this; any other mark (a math operator, an
-/// arrow, a dingbat) is a sign nobody classified, so a figure beside one has no sign to trust.
-fn classified(c: char) -> bool {
+/// Whether a mark is one a rule reads: a letter or digit, a gap, ASCII punctuation or symbol, a
+/// code point of `CLASSIFIED`, an accent on its own letter, or a multiplication or division sign
+/// between two figures. A sign is read before this; any other mark (a math operator, an arrow, a
+/// dash-like shape, a dingbat) is a sign nobody classified, so a figure beside one has no sign
+/// to trust.
+fn classified(text: &[char], i: usize) -> bool {
+    let c = text[i];
     let u = u32::from(c);
+    let figure = |c: Option<&char>| c.is_some_and(|c| c.is_numeric() || *c == '%');
     c.is_alphanumeric()
         || c.is_ascii_punctuation()
         || is_gap(c)
         || CLASSIFIED
             .iter()
             .any(|(from, to, _)| (*from..=*to).contains(&u))
+        || match c {
+            '\u{300}'..='\u{36f}' => i > 0 && text[i - 1].is_alphabetic(),
+            '\u{d7}' | '\u{f7}' => {
+                figure(text[..i].iter().rev().find(|c| !is_gap(**c)))
+                    && figure(text[i + 1..].iter().find(|c| !is_gap(**c)))
+            }
+            _ => false,
+        }
 }
 
 /// Text that may stand between a sign and its figure or after the figure: no digit, no sign,
@@ -123,7 +143,7 @@ fn signed_beyond(before: &[char]) -> bool {
             return sign != Sign::Dash || !unit;
         }
         if !c.is_alphanumeric() && marks > 0 {
-            if !classified(c) {
+            if !classified(before, k - 1) {
                 return true;
             }
             (marks, k) = (marks - 1, k - 1);
@@ -203,8 +223,8 @@ pub(in crate::evidence::verify) fn bind(
     let after_figure = stop.is_some_and(|c| c.is_numeric() || c == '%') && !token_has_letter;
     let operator = count > 0 && after_figure;
     // A mark no rule classifies, or a sign word the scanner did not read, stands before the figure.
-    let unresolved =
-        stop.is_some_and(|c| !classified(c)) || (!read_negative && sign_word(&before[..at]));
+    let unresolved = (stop.is_some() && !classified(before, at - 1))
+        || (!read_negative && sign_word(&before[..at]));
     // A sign, then marks or a unit word that are no gap (`−~50`, `−€50`, `−USD 50`), then the figure.
     let apart = count == 0 && stop.is_some() && signed_beyond(&before[..at]);
     // A minus after the figure and its unit (`50 baht −`), or a dash against it (`1,250.00-`).
@@ -216,7 +236,11 @@ pub(in crate::evidence::verify) fn bind(
         if is_gap(c) {
             skipped += 1;
         } else if between(c) && seen < REACH {
-            (mark, seen, skipped) = (mark || !classified(c), seen + 1, skipped + 1);
+            (mark, seen, skipped) = (
+                mark || !classified(text, end + skipped),
+                seen + 1,
+                skipped + 1,
+            );
         } else {
             break;
         }
