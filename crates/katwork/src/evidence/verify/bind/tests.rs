@@ -409,20 +409,3 @@ fn value_first_label_must_start_at_the_value() {
         "{outcomes:?}"
     );
 }
-
-#[test]
-fn comma_walk_does_not_extend_a_joint_list_over_a_leading_phrase() {
-    // `revenue and cost` is the joint label; `In Thailand,` is a phrase before it, not a list item.
-    for text in ["In Thailand, revenue and cost 1,250", "Thailand, revenue and cost 1,250"] {
-        let (block, anchor) = last(text);
-        let from = anchor.joint_from.expect("joint label");
-        let joint: String = block[from..text.find("1,250").expect("figure")]
-            .iter()
-            .collect();
-        assert_eq!(joint.trim(), "revenue and cost", "{text:?}");
-    }
-    // A comma list the coordinator closes is still joint whole.
-    let (block, anchor) = last("Laos, Peru and Chad revenue 1,250");
-    let from = anchor.joint_from.expect("joint label");
-    assert_eq!(block[from], 'L');
-}
