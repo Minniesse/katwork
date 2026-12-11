@@ -571,6 +571,21 @@ CASES = [
     {'name': 'which agrees: an owned Markdown file belongs to its pillar', 'op': 'which', 'real': True,
      'paths': ['crates/katwork/tests/fixtures/docs/MANIFEST.md'],
      'want': {'which': ['docs']}},
+    {'name': 'a change to scripts/init-env.sh runs both Compose jobs (full run)', 'op': 'plan', 'real': True,
+     'paths': ['scripts/init-env.sh'],
+     'want': {'full': True, 'jobs_has': ['e2e', 'upgrade_from_previous_release']}},
+    {'name': 'a change to .env.example runs both Compose jobs (full run)', 'op': 'plan', 'real': True,
+     'paths': ['.env.example'],
+     'want': {'full': True, 'jobs_has': ['e2e', 'upgrade_from_previous_release']}},
+    {'name': 'git-backed plan: a non-UTF-8 path gives a full run, not a crash', 'op': 'cli', 'run': 'plan',
+     'git_files': {'non-utf8-\udcff.bin': 'x'},
+     'want': {'full': True, 'reasons_has': ['matches no pillar']}},
+    {'name': 'git-backed plan: a name that is README.md plus a newline is not a Markdown file', 'op': 'cli', 'run': 'plan',
+     'git_files': {'README.md\n': 'x'},
+     'want': {'full': True}},
+    {'name': 'git-backed local: an untracked non-UTF-8 path gives a full run, not a crash', 'op': 'cli', 'run': 'local',
+     'untracked': {'non-utf8-\udcff.bin': 'x'},
+     'want': {'first_command': 'cargo nextest run --workspace --locked'}},
     {'name': 'a change to scripts/smoke.sh runs the e2e job', 'op': 'plan', 'real': True,
      'paths': ['scripts/smoke.sh'],
      'want': {'jobs_has': ['e2e']}},
@@ -579,6 +594,28 @@ CASES = [
                                             '#[path = "docs/check.rs"]\nmod renamed_docs;\n',
                'crates/katwork/src/docs/check.rs': '#[test]\nfn alias_probe() {}\n'},
      'want': {'errors': ['docs/check.rs', 'path']}},
+    {'name': 'check passes when the aliased module name is one the owning pillar filters on', 'op': 'check',
+     'files': {'crates/katwork/src/lib.rs': 'pub mod agent;\npub mod auth;\npub mod db;\n'
+                                            '#[path = "docs/check.rs"]\nmod docs;\n',
+               'crates/katwork/src/docs/check.rs': '#[test]\nfn alias_probe() {}\n'},
+     'want': {'clean': True}},
+    {'name': 'check fails when cfg(test) sits between path and mod of an alias', 'op': 'check',
+     'files': {'crates/katwork/src/lib.rs': 'pub mod agent;\npub mod auth;\npub mod db;\npub mod docs;\n'
+                                            '#[path = "docs/check.rs"]\n#[cfg(test)]\nmod renamed_docs;\n',
+               'crates/katwork/src/docs/check.rs': '#[test]\nfn alias_probe() {}\n'},
+     'want': {'errors': ['docs/check.rs', 'path']}},
+    {'name': 'check ignores a path example inside a nested block comment or a string', 'op': 'check',
+     'files': {'crates/katwork/src/lib.rs': 'pub mod agent;\npub mod auth;\npub mod db;\npub mod docs;\n'
+                                            '/* outer /* inner */ #[path = "docs/check.rs"] mod renamed_docs; */\n'
+                                            '// #[path = "docs/check.rs"] mod renamed_docs;\n'
+                                            'const S: &str = "#[path = \\"docs/check.rs\\"] mod renamed_docs;";\n',
+               'crates/katwork/src/docs/check.rs': '#[test]\nfn alias_probe() {}\n'},
+     'want': {'clean': True}},
+    {'name': 'check fails safe when a cfg_attr path hides the alias', 'op': 'check',
+     'files': {'crates/katwork/src/lib.rs': 'pub mod agent;\npub mod auth;\npub mod db;\npub mod docs;\n'
+                                            '#[cfg_attr(unix, path = "docs/check.rs")]\nmod renamed_docs;\n',
+               'crates/katwork/src/docs/check.rs': '#[test]\nfn alias_probe() {}\n'},
+     'want': {'errors': ['cannot compute', 'lib.rs']}},
     {'name': 'check passes on a path attribute that points outside src', 'op': 'check',
      'files': {'crates/katwork/src/db.rs': '#[cfg(test)]\n#[path = "../tests/support/mod.rs"]\nmod support;\n'},
      'want': {'clean': True}},
@@ -707,6 +744,59 @@ def self_test():
                              'dependencies': [], 'targets': targets})
         return {'workspace_root': str(root), 'workspace_members': [p['id'] for p in packages], 'packages': packages}
 
+    def plan_problems(got, want):
+        flt = got['filterset']
+        checks = {
+            'full': lambda v: got['full'] == v,
+            'direct': lambda v: got['direct'] == v,
+            'pillars': lambda v: got['pillars'] == v,
+            'pillars_has': lambda v: all(x in got['pillars'] for x in v),
+            'pillars_lacks': lambda v: not any(x in got['pillars'] for x in v),
+            'filter_exact': lambda v: flt == v,
+            'filter_has': lambda v: all(x in flt for x in v),
+            'filter_lacks': lambda v: not any(x in flt for x in v),
+            'reasons_has': lambda v: all(any(x in r for r in got['reasons']) for x in v),
+            'jobs_has': lambda v: all(x in got['jobs'] for x in v),
+            'jobs_lacks': lambda v: not any(x in got['jobs'] for x in v),
+            'qualified': lambda v: ('binary(' not in re.sub(r'package\(=[\w-]+\) & binary\(', '', flt)) == v,
+        }
+        return [f'{key} {value!r}: got {json.dumps(got)}' for key, value in want.items() if not checks[key](value)]
+
+    def cli_problems(root, text, meta, case):
+        """Run this script as CI does, over a real Git repository in `root`: plan BASE HEAD, or local BASE."""
+        import subprocess
+        (root / 'ci').mkdir(exist_ok=True)
+        (root / 'ci/pillars.toml').write_text(text)
+        meta_file = root / '.meta.json'
+        meta_file.write_text(json.dumps(meta))
+        env = {**os.environ, 'ROOT': str(root), 'METADATA_FILE': str(meta_file), 'HOME': str(root),
+               'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_SYSTEM': os.devnull,
+               'GIT_AUTHOR_NAME': 'a', 'GIT_AUTHOR_EMAIL': 'a@example.com',
+               'GIT_COMMITTER_NAME': 'a', 'GIT_COMMITTER_EMAIL': 'a@example.com'}
+
+        def run(*argv, **kw):
+            return subprocess.run(argv, cwd=root, env=env, capture_output=True, **kw)
+        run('git', 'init', '-q', '-b', 'main', check=True)
+        run('git', 'add', '-A', check=True)
+        run('git', 'commit', '-q', '-m', 'base', check=True)
+        base = run('git', 'rev-parse', 'HEAD', check=True).stdout.decode().strip()
+        for name, body in {**case.get('git_files', {}), **case.get('untracked', {})}.items():
+            (root / name).write_text(body)
+        if case['run'] == 'plan':
+            run('git', 'add', '-A', check=True)
+            run('git', 'commit', '-q', '-m', 'head', check=True)
+            argv = ['plan', base, 'HEAD']
+        else:
+            argv = ['local', base]
+        done = run(sys.executable, '-I', os.path.abspath(__file__), *argv)
+        if done.returncode != 0:
+            return [f'exit {done.returncode}: {done.stderr.decode(errors="replace")[-300:]}']
+        want = case['want']
+        if case['run'] == 'plan':
+            return plan_problems(json.loads(done.stdout), want)
+        lines = done.stdout.decode().split('\n')
+        return [] if lines[0] == want['first_command'] else [f"first command {lines[0]!r}, wanted {want['first_command']!r}"]
+
     failed = []
     for case in CASES:
         try:
@@ -728,24 +818,9 @@ def self_test():
                 want, op, problems = case['want'], case['op'], []
                 if op == 'plan':
                     got = plan(ctx, case['paths'], case.get('labels', ()), case.get('event', ''))
-                    flt = got['filterset']
-                    checks = {
-                        'full': lambda v: got['full'] == v,
-                        'direct': lambda v: got['direct'] == v,
-                        'pillars': lambda v: got['pillars'] == v,
-                        'pillars_has': lambda v: all(x in got['pillars'] for x in v),
-                        'pillars_lacks': lambda v: not any(x in got['pillars'] for x in v),
-                        'filter_exact': lambda v: flt == v,
-                        'filter_has': lambda v: all(x in flt for x in v),
-                        'filter_lacks': lambda v: not any(x in flt for x in v),
-                        'reasons_has': lambda v: all(any(x in r for r in got['reasons']) for x in v),
-                        'jobs_has': lambda v: all(x in got['jobs'] for x in v),
-                        'jobs_lacks': lambda v: not any(x in got['jobs'] for x in v),
-                        'qualified': lambda v: ('binary(' not in re.sub(r'package\(=[\w-]+\) & binary\(', '', flt)) == v,
-                    }
-                    for key, value in want.items():
-                        if not checks[key](value):
-                            problems.append(f'{key} {value!r}: got {json.dumps(got)}')
+                    problems += plan_problems(got, want)
+                elif op == 'cli':
+                    problems += cli_problems(root, text, meta, case)
                 elif op == 'which':
                     got = [which(ctx, p) for p in case['paths']]
                     if got != want['which']:
