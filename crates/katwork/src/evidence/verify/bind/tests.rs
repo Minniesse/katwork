@@ -444,7 +444,8 @@ fn work(kind: ClaimKind, claim: &str, r: ResolvedRef) -> (u64, String) {
     )
 }
 
-/// (name, one repetition, claim kind, claim, narrowed quote, roll-up at every size)
+/// (name, one repetition, claim kind, claim, narrowed quote, roll-up at every size, text before
+/// the repetitions)
 type Shape = (
     &'static str,
     &'static str,
@@ -452,11 +453,12 @@ type Shape = (
     &'static str,
     Option<&'static str>,
     &'static str,
+    &'static str,
 );
 
 #[test]
 fn work_is_linear() {
-    let shapes: [Shape; 7] = [
+    let shapes: [Shape; 8] = [
         (
             "P01",
             "margin 2.5 pp.",
@@ -464,6 +466,7 @@ fn work_is_linear() {
             "margin 2.5 pp",
             None,
             "Passed checked",
+            "",
         ),
         (
             "P02",
@@ -472,6 +475,7 @@ fn work_is_linear() {
             "rate at least 2.5%",
             None,
             "Unverified qualifier_mismatch",
+            "",
         ),
         (
             "P03a",
@@ -480,6 +484,7 @@ fn work_is_linear() {
             "x 1",
             None,
             "Passed checked",
+            "",
         ),
         (
             "P03b",
@@ -488,6 +493,7 @@ fn work_is_linear() {
             "loss 1",
             None,
             "Unverified sign_differs",
+            "",
         ),
         (
             "P04",
@@ -496,6 +502,7 @@ fn work_is_linear() {
             "meeting 1 October 2025",
             None,
             "Unverified date_ambiguous",
+            "",
         ),
         (
             "P05",
@@ -504,6 +511,17 @@ fn work_is_linear() {
             "rate at least 2.5%",
             Some("rate at least 2.5%"),
             "Unverified qualifier_mismatch",
+            "",
+        ),
+        // A standalone match, then one long joined group of other readings of the same fact.
+        (
+            "P07",
+            "2 or",
+            ClaimKind::Number,
+            "cost 1",
+            None,
+            "Unverified number_ambiguous",
+            "cost 1; cost",
         ),
         // One long joined series: every figure shares one group.
         (
@@ -513,14 +531,20 @@ fn work_is_linear() {
             "cost 1",
             None,
             "Unverified number_ambiguous",
+            "",
         ),
     ];
     let mut failures = Vec::new();
-    for (name, unit, kind, claim, narrow, verdict) in shapes {
+    for (name, unit, kind, claim, narrow, verdict, prefix) in shapes {
         let base = 12_500 / (unit.chars().count() + 1);
         let mut previous: Option<u64> = None;
         for doubling in 0..4 {
-            let block = vec![unit; base << doubling].join(" ");
+            let series = vec![unit; base << doubling].join(" ");
+            let block = if prefix.is_empty() {
+                series
+            } else {
+                format!("{prefix} {series}")
+            };
             let size = block.chars().count() as u64;
             let r = match narrow {
                 Some(exact) => quoting(exact, &block),
