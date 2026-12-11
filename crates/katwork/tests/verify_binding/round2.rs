@@ -438,3 +438,35 @@ fn a_points_word_is_not_the_start_of_a_hyphenated_compound() {
         total("margin 5 points, in 2025"),
     );
 }
+
+#[test]
+fn status_words_are_no_entities() {
+    for source in [
+        "Old revenue 1,250; New revenue 1,300",
+        "Initial revenue 1,250; Latest revenue 1,300",
+        "Draft revenue 1,250; Budget revenue 1,300",
+        "Forecast revenue 1,250; Actual revenue 1,300",
+    ] {
+        never_passes(source, &number("revenue 1250", source));
+    }
+}
+
+#[test]
+fn an_invisible_character_does_not_hide_a_sign() {
+    for gap in ["\u{200b}", "\u{2060}", "\u{ad}", "\u{feff}", " \u{200b} "] {
+        for text in [
+            format!("sales increased \u{2212}{gap}50%"),
+            format!("ยอดขายเพิ่มขึ้น \u{2212}{gap}50%"),
+        ] {
+            let (a, b) = if text.starts_with("ยอด") {
+                ("ยอดขาย 10", "ยอดขาย 15")
+            } else {
+                ("sales 10", "sales 15")
+            };
+            never_passes(
+                &text,
+                &derived(&text, DeriveOp::PercentChange, vec![q(a), q(b)]),
+            );
+        }
+    }
+}
