@@ -89,6 +89,7 @@ pub(super) fn read<'a>(
         let dates = find_dates(exact, ctx).map_err(&too_long)?;
         (numbers, dates, block_numbers, block_dates)
     };
+    bind::steps(block.len());
     let bindings = bind::bind(&block, &block_numbers, &block_dates);
     // A narrowed quote holds the whole value it reads: a unit, a currency prefix or a points
     // suffix the quote leaves out would change what the figure says.
@@ -96,12 +97,14 @@ pub(super) fn read<'a>(
         return Err(cut());
     }
     let fields = subject::fields(r);
+    bind::steps(fields.iter().map(|(text, _)| text.chars().count()).sum());
     let source = Source::read_with(&fields, Some((&numbers, &dates)), ctx).map_err(&too_long)?;
     let headers = Source::read(&fields[1..], ctx).map_err(&too_long)?;
     let mut counts = BTreeMap::new();
     let mut paired = Vec::new();
     for (at, (text, _)) in fields.iter().enumerate() {
         let spans = qualifier::spans(text);
+        bind::steps(text.chars().count());
         for q in &spans {
             *counts.entry(q.meaning).or_insert(0) += 1;
         }

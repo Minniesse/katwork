@@ -1,6 +1,6 @@
 //! Gaps and weak separators: where a clause ends between two figures, and which words each
 //! figure's label side and figure side hold.
-use super::{Bindings, COORDINATORS, Figure, Group, find_words, is_sign_pair};
+use super::{Bindings, COORDINATORS, Figure, Group, find_words, is_sign_pair, step, steps};
 use crate::evidence::verify::subject;
 
 /// Which weak separators (a comma, `and`, `และ`, a space between Thai words) the claim's own words
@@ -107,6 +107,7 @@ pub(super) fn separator_sets(
     links: &[Option<Group>],
 ) -> [Vec<(usize, usize)>; 16] {
     let len = block.len();
+    steps(len);
     let find = |words: &[&str]| find_words(lower, covered, words);
     let has_words = |from: usize, to: usize| {
         block[from.min(to)..to.min(len)]
@@ -186,6 +187,7 @@ pub(super) fn separator_sets(
         let left = reaches
             .iter()
             .zip(&starts)
+            .inspect(|_| step())
             .any(|(r, st)| *r <= s && *st >= from);
         let right = starts.partition_point(|st| *st < e);
         left && starts.get(right).is_some_and(|st| *st < to)
@@ -199,6 +201,7 @@ pub(super) fn separator_sets(
         .collect();
     let mut sets: [Vec<(usize, usize)>; 16] = Default::default();
     for (mask, set) in sets.iter_mut().enumerate() {
+        steps(strong.len() + after.len() + weak.len());
         let mut kept = strong.clone();
         kept.extend(after.iter().copied());
         kept.extend(
@@ -256,6 +259,7 @@ pub(super) fn joint(
 ) -> Option<(usize, usize)> {
     let (from, to) = (from.min(to), to.min(block.len()));
     let slice = &lower[from..to];
+    steps(slice.len());
     let mut found = find_words(slice, &vec![false; slice.len()], COORDINATORS);
     found.sort_unstable();
     let words = |a: usize, b: usize| Bindings::has_words(block, from + a, from + b);
@@ -317,6 +321,7 @@ impl Bindings {
     pub(super) fn has_words(block: &[char], from: usize, to: usize) -> bool {
         block[from.min(to)..to.min(block.len())]
             .iter()
+            .inspect(|_| step())
             .any(|c| c.is_alphanumeric())
     }
 
@@ -381,6 +386,7 @@ impl Bindings {
         // The clause's figures, grouped by joiners.
         let mut groups: Vec<(usize, usize)> = Vec::new();
         for j in first..hi {
+            step();
             match groups.last_mut() {
                 Some(last) if j > first && self.joins_next(j - 1).is_some() => last.1 = j,
                 _ => groups.push((j, j)),

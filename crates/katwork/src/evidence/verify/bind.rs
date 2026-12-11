@@ -10,6 +10,27 @@ use katwork_thai::{DateValue, Flags, Found, Number, NumberRole, Unit};
 
 use super::subject::{UNIT_WORDS, with_unit_words};
 
+#[cfg(test)]
+thread_local! {
+    /// The work `check_claim` did on this thread, in visits (the work-budget test reads it).
+    pub(super) static STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `n` visits when tests run; compiled to nothing otherwise.
+#[inline]
+pub(super) fn steps(n: usize) {
+    #[cfg(test)]
+    STEPS.with(|total| total.set(total.get() + n as u64));
+    #[cfg(not(test))]
+    let _ = n;
+}
+
+/// Counts one visit.
+#[inline]
+pub(super) fn step() {
+    steps(1);
+}
+
 mod gaps;
 pub(super) use gaps::Through;
 use gaps::{Reading, THROUGH_ALL};
@@ -140,6 +161,7 @@ fn is_year(block: &[char], n: &Found<Number>, start: usize) -> bool {
             .is_ok_and(|y| (1900..=2100).contains(&y) || (2443..=2643).contains(&y));
     let before: String = block[..start]
         .iter()
+        .inspect(|_| step())
         .collect::<String>()
         .trim_end()
         .to_lowercase();
@@ -168,6 +190,7 @@ fn figures(block: &[char], numbers: &[Found<Number>]) -> Vec<Figure> {
             quantity || unread
         })
         .map(|(found, n)| {
+            step();
             let (start, end) = ((n.start as usize).min(len), (n.end as usize).min(len));
             let lead = if n.value.unit.is_some() {
                 with_unit_words(block, start, end).0
@@ -198,6 +221,7 @@ fn covered(len: usize, numbers: &[Found<Number>], dates: &[Found<DateValue>]) ->
         .map(|n| (n.start, n.end))
         .chain(dates.iter().map(|d| (d.start, d.end)))
     {
+        steps((e as usize).min(len).saturating_sub(s as usize) + 1);
         for c in covered
             .iter_mut()
             .take((e as usize).min(len))
@@ -211,6 +235,7 @@ fn covered(len: usize, numbers: &[Found<Number>], dates: &[Found<DateValue>]) ->
 
 /// The block lower-cased code point by code point, so offsets stay the block's.
 fn lowered(block: &[char]) -> Vec<char> {
+    steps(block.len());
     block
         .iter()
         .map(|c| c.to_lowercase().next().unwrap_or(*c))
@@ -223,6 +248,7 @@ fn find_words(lower: &[char], covered: &[bool], words: &[&str]) -> Vec<(usize, u
     let edge = |c: Option<&char>| c.is_none_or(|c| !c.is_alphanumeric());
     let mut out = Vec::new();
     for word in words {
+        steps(len);
         let w: Vec<char> = word.chars().collect();
         let latin = w[0].is_ascii_alphabetic();
         for i in 0..len.saturating_sub(w.len() - 1) {
@@ -264,6 +290,7 @@ fn strong_separators(
     lower: &[char],
     values: &[usize],
 ) -> Vec<(usize, usize)> {
+    steps(block.len());
     let stop = |i: usize| block.get(i + 1).is_none_or(|c| c.is_whitespace());
     // A colon ends a clause when words follow it (`seminar: meeting 1 October`), not when a
     // figure does (`revenue: 1,250`) or when the first thing after it is a value the scanner
@@ -399,6 +426,7 @@ fn text(block: &[char], from: usize, to: usize) -> String {
     let to = to.min(block.len());
     block[from.min(to)..to]
         .iter()
+        .inspect(|_| step())
         .collect::<String>()
         .trim()
         .to_lowercase()
@@ -547,6 +575,7 @@ pub(super) fn bind(
         separators,
     };
     for i in 0..bindings.anchors.len() {
+        step();
         let filled = bindings.own(block, &lower, &bindings.anchors[i]);
         bindings.anchors[i] = filled;
     }

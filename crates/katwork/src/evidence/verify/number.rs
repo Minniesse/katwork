@@ -6,7 +6,7 @@ use katwork_thai::{Ctx, Flags, Found, Number, NumberRole, TooLong, Unit, find_nu
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde_json::{Value, json};
 
-use super::bind;
+use super::bind::{self, step, steps};
 use super::cell::{self, CellValue};
 use super::qualifier::{self, Meaning, Qualifier};
 use super::scan::{Scan, Sides, Through};
@@ -90,6 +90,7 @@ pub(super) enum Per {
 /// What follows the figure ending at `end`: a percent sign or word, then a `-` or spaces, may
 /// stand between it and the word (`2.5%-pts`, `2.5 percent points`).
 fn per_after(text: &str, end: usize) -> Per {
+    steps(end + 48);
     let mut rest: String = text
         .chars()
         .skip(end)
@@ -304,6 +305,7 @@ pub(super) fn quantities(scan: &Scan, method: CheckMethod) -> Result<Vec<Qty>, S
     if let Some(words) = words_disagree(&scan.numbers) {
         return Err((method, "amount_words_mismatch", words));
     }
+    steps(scan.numbers.len());
     Ok(counted(&scan.numbers)
         .filter_map(|(i, n)| Qty::read(n, Some(i), context, scan.exact))
         .collect())
@@ -853,6 +855,7 @@ pub(super) fn pair(
         .map(|q| {
             let next = numbers
                 .iter()
+                .inspect(|_| step())
                 .position(|n| n.value.role == NumberRole::Quantity && n.start >= q.end);
             (q.meaning, next)
         })
