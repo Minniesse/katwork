@@ -41,8 +41,11 @@ pub(super) struct Qty {
     pub flipped: bool,
     /// Written with an explicit minus and with brackets (`−(1,254)`): no label reads its sign.
     pub doubly_negative: bool,
-    /// The explicit sign written before it, past any gap (`+50%`, `− 50%`).
+    /// The explicit sign written before it, past any gap (`+50%`, `-50%`): a lone minus is in
+    /// the value already.
     pub sign: Option<Sign>,
+    /// More than one sign, or a sign against the one the scanner read: no direction to trust.
+    pub sign_held: bool,
 }
 
 impl Qty {
@@ -62,20 +65,31 @@ impl Qty {
             _ => (v.scale.0, v.unit.clone()),
         };
         let decimals = i64::from(v.decimals);
+        // The sign is bound here once: the run of signs and gaps before the figure, against the
+        // sign the scanner read into the value (a joined minus, brackets, a sign word).
+        let (count, sign) = sign::run(text, at);
+        let read_negative = v.value.is_sign_negative();
+        let paren = n.flags.contains(Flags::PAREN_NEGATIVE);
+        let doubly_negative = paren && matches!(sign, Some(Sign::Minus | Sign::Dash));
+        let sign_held = count > 1
+            || (count == 1 && read_negative && !doubly_negative)
+            || (sign == Some(Sign::Plus) && read_negative);
+        let flip = sign == Some(Sign::Minus) && count == 1 && !read_negative;
+        let turn = |d: Decimal| if flip { -d } else { d };
         Some(Qty {
-            raw: v.value,
-            effective: scaled(v.value, scale)?,
+            raw: turn(v.value),
+            effective: turn(scaled(v.value, scale)?),
             scale,
             unit,
             exp: Some(i64::from(scale) - decimals),
             raw_exp: Some(-decimals),
-            ambiguous: n.conf < MIN_CONF && !n.alts.is_empty(),
+            ambiguous: (n.conf < MIN_CONF && !n.alts.is_empty()) || sign_held,
             index,
             per: per_after(text, n.end as usize + shift),
             flipped: false,
-            doubly_negative: n.flags.contains(Flags::PAREN_NEGATIVE)
-                && sign::negative_adjacent(text, at),
-            sign: sign::before(text, at),
+            doubly_negative,
+            sign,
+            sign_held,
         })
     }
 }
@@ -201,6 +215,7 @@ pub(super) fn quantities(scan: &Scan, method: CheckMethod) -> Result<Vec<Qty>, S
                 flipped: false,
                 doubly_negative: false,
                 sign: None,
+                sign_held: false,
             };
             let qty = if thousands > 0 {
                 // The format shows the value in thousands, millions...: that is its stated scale.

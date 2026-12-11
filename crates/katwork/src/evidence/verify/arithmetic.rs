@@ -82,13 +82,10 @@ pub(super) fn check(
     let Some((_, value)) = &side.figure else {
         return vec![];
     };
-    // A minus sign with a gap (`− 50%`) is the claim's own sign, as a joined one is.
-    let mut signed = value.clone();
-    if signed.sign == Some(Sign::Minus) && signed.effective.is_sign_positive() {
-        signed.raw = -signed.raw;
-        signed.effective = -signed.effective;
+    // The claim's signs bound once (`− 50%`, `− + 50%`): conflicting ones state no direction.
+    if value.sign_held {
+        return open("arithmetic_mismatch", json!({"reason": "direction"}));
     }
-    let value = &signed;
     let distinct: BTreeSet<u8> = derive.args.iter().copied().collect();
     if distinct.len() != derive.args.len() {
         return open("operand_missing", json!({"reason": "repeated_operand"}));

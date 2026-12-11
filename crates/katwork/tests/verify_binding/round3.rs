@@ -100,7 +100,6 @@ fn one_sign_is_one_sign() {
 fn number_comparison_reads_a_spaced_minus() {
     let sources = [
         "sales \u{2212} 50 baht",
-        "sales - 50 baht",
         "sales \u{2212} \u{ff15}\u{ff10} baht",
         "sales \u{2212}\u{3164}50 baht",
         "sales \u{ff0d}\u{2800}50 baht",

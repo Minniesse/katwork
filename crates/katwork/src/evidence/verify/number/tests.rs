@@ -16,6 +16,7 @@ fn qty(value: i64, ambiguous: bool, index: usize) -> Qty {
         flipped: false,
         doubly_negative: false,
         sign: None,
+        sign_held: false,
     }
 }
 

@@ -336,6 +336,18 @@ pub(crate) fn is_invisible(c: char) -> bool {
         || (c.is_control() && !c.is_whitespace() && !is_information_separator(c))
 }
 
+/// Whether `c` stands between a sign and its figure without reading as text: white space, any
+/// code point the normaliser deletes or turns into a space (`is_invisible`), the Hangul fillers
+/// and the Braille blank. The sign rule of the verifier reads a sign across such a gap.
+pub fn is_gap(c: char) -> bool {
+    c.is_whitespace()
+        || is_invisible(c)
+        || matches!(
+            c,
+            '\u{2800}' | '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}'
+        )
+}
+
 /// U+001C–U+001F, the file, group, record and unit separators: controls that separate fields,
 /// as a space does (Python's `isspace` counts them).
 fn is_information_separator(c: char) -> bool {
