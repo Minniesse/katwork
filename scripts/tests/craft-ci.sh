@@ -663,6 +663,61 @@ sed -i 's/^on:$/"on":/' "$tmp/dupon/craft-image.yml"
 printf 'on: push\n' >> "$tmp/dupon/craft-image.yml"
 case_ 1 "a workflow with both on: and \"on\":" dupon "duplicate key"
 
+# Concurrency group names are case-insensitive, also across a reusable call.
+good | tree heldcase
+put heldcase h.yml <<'YML'
+name: h
+on: push
+permissions:
+  contents: read
+concurrency:
+  group: foo
+  cancel-in-progress: false
+  queue: max
+jobs:
+  x:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: FOO
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - run: echo
+YML
+case_ 1 "a job requesting its workflow's group in another letter case" heldcase "already holds"
+good | tree heldcall
+put heldcall caller.yml <<'YML'
+name: caller
+on: push
+permissions:
+  contents: read
+jobs:
+  c:
+    concurrency:
+      group: foo
+      cancel-in-progress: false
+      queue: max
+    uses: ./.github/workflows/callee.yml
+YML
+put heldcall callee.yml <<'YML'
+name: callee
+on: workflow_call
+permissions:
+  contents: read
+concurrency:
+  group: foo
+  cancel-in-progress: false
+  queue: max
+jobs:
+  x:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo
+YML
+case_ 1 "a caller job holding the group its callee's workflow requests" heldcall "already holds"
+good | sed 's/^on:$/on:\n  workflow_call:/' | tree callable
+case_ 1 "craft-image.yml that other workflows can call" callable "must not be callable"
+
 # A duplicate key is a parse error, so no fixture can pass or fail on a silently dropped key.
 good | tree dupkey
 sed -i 's/^      id-token: write$/      id-token: write\n      id-token: write/' "$tmp/dupkey/craft-image.yml"
