@@ -1635,7 +1635,7 @@ fn temporal_year_is_a_period() {
         assert_eq!(found[0].value, value, "{text:?}");
         assert_eq!(found[0].raw, raw, "{text:?}");
         assert!(
-            found[0].conf >= 0.8 || text.contains(','),
+            found[0].conf >= 0.8 || text.contains(", "),
             "{text:?}: {found:?}"
         );
         assert!(roles(text).contains(&NumberRole::DatePart), "{text:?}");

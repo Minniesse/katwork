@@ -999,8 +999,11 @@ mod tests {
         // F28a, F28b: a short run inside a longer word is another word.
         assert!(!number_passes("ทุน 1,250", "ขาดทุน 1,250"));
         assert!(!number_passes("ทุน 1,250", "ต้นทุน 1,250"));
-        // T09b is not asserted here: its run anchors at the bracket, but the row also needs the
-        // sign read of S6 (it is in `PENDING` until then) and is pinned by the corpus.
+        // T09b: the claim's run stands across the bracketed sign pair of the source.
+        assert!(number_passes(
+            "ขาดทุนสุทธิ 1.25 พันล้านบาท",
+            "กำไร (ขาดทุน) สุทธิ \u{2212}1,254 ล้านบาท"
+        ));
         // F28c, F28d: a claim run inside a source run, not at its start, is another word.
         assert!(!number_passes("บริหาร 1,250", "ค่าใช้จ่ายการบริหาร 1,250"));
         assert!(!number_passes("ดิน 1,250", "ที่ดิน 1,250"));

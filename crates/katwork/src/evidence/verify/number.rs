@@ -1192,7 +1192,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                 )];
             }
             let mut detail = detail;
-            if met.is_ok() {
+            if met.is_ok() && eligible {
                 detail["owner"] = owner(scan, s);
                 if s.index.is_none() {
                     detail["origin"] = json!("cell");
