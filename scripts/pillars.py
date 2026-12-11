@@ -1,3 +1,492 @@
+#!/usr/bin/env python3
+"""The pillar test groups: one definition (ci/pillars.toml), one reader (this script).
+
+  pillars.py plan BASE HEAD [--label L]... [--event E]   JSON: full, reasons, direct, pillars, filterset, steps, jobs
+  pillars.py plan --files PATHS [--label L]...           the same, for a file of changed paths (- is stdin)
+  pillars.py which PATH...                               the owner of each path: a pillar, shared-core, full, smoke or none
+  pillars.py local BASE                                  the commands CI runs for this checkout against BASE
+  pillars.py check                                       every test target, lib test module and source file maps to
+                                                         exactly one pillar; each cross-pillar import is in `pulls`
+  pillars.py --self-test
+
+BASE..HEAD is the diff of the pull request (CI passes HEAD^1 and HEAD of the merge). A path that matches no
+pillar, smoke_only or full entry means a full run. `pulls` are followed transitively; jobs come only from
+pillars a changed path owns directly. Environment: METADATA_FILE replaces `cargo metadata`, ROOT the repo root.
+"""
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+
+try:
+    import tomllib
+except ImportError:  # Python before 3.11
+    tomllib = None
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SHARED = 'shared-core'
+IMPORT = re.compile(r'\b(\w+)::(\w+)')
+
+
+def load_closure():
+    """closure() of ci-load-plan.py, loaded by path: the script directory is not on sys.path under -I."""
+    spec = importlib.util.spec_from_file_location('ci_load_plan', os.path.join(HERE, 'ci-load-plan.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.closure, module.TEST_ATTR, module.read
+
+
+def parse_config(text):
+    if tomllib is None:
+        sys.exit('pillars.py needs Python 3.11 or newer (tomllib)')
+    return tomllib.loads(text)
+
+
+def glob_re(pattern):
+    """A path glob anchored at the repository root: `**` crosses folders, `*` and `?` do not, `{a,b}` alternates."""
+    out, i = '', 0
+    while i < len(pattern):
+        c = pattern[i]
+        if pattern.startswith('**/', i):
+            out += '(?:.*/)?'
+            i += 3
+            continue
+        if pattern.startswith('**', i):
+            out += '.*'
+            i += 2
+            continue
+        if c == '{':
+            depth, j = 0, i
+            while True:
+                depth += (pattern[j] == '{') - (pattern[j] == '}')
+                if depth == 0:
+                    break
+                j += 1
+            parts, level, start = [], 0, i + 1
+            for k in range(i + 1, j):
+                level += (pattern[k] == '{') - (pattern[k] == '}')
+                if pattern[k] == ',' and level == 0:
+                    parts.append(pattern[start:k])
+                    start = k + 1
+            parts.append(pattern[start:j])
+            out += '(?:' + '|'.join(glob_re(p)[1:-1] for p in parts) + ')'
+            i = j + 1
+            continue
+        out += '[^/]*' if c == '*' else '[^/]' if c == '?' else re.escape(c)
+        i += 1
+    return '^' + out + '$'
+
+
+def matcher(patterns):
+    rx = [re.compile(glob_re(p)) for p in patterns]
+    return lambda path: any(r.match(path) for r in rx)
+
+
+class Context:
+    pass
+
+
+def build_context(root, meta, cfg):
+    ctx = Context()
+    ctx.root, ctx.meta, ctx.cfg = root.rstrip('/'), meta, cfg
+    ctx.closure, ctx.test_attr, ctx.read = load_closure()
+    full = cfg.get('full', {})
+    ctx.full_path = matcher(full.get('paths', []))
+    ctx.smoke_path = matcher(cfg.get('smoke_only', {}).get('paths', []))
+    ctx.core_path = matcher(cfg.get('core_runs', {}).get('paths', []))
+    ctx.pillars = cfg.get('pillar', {})
+    ctx.owns = {n: matcher(p.get('owns', [])) for n, p in ctx.pillars.items()}
+    members = {p['name']: p for p in meta['packages'] if p['id'] in meta['workspace_members']}
+    ctx.members = members
+    ctx.dirs = {n: os.path.dirname(p['manifest_path']).removeprefix(ctx.root + '/') for n, p in members.items()}
+    ctx.tests = [(n, t) for n, p in sorted(members.items()) for t in p['targets'] if 'test' in t['kind']]
+
+    def binary_rx(entries):
+        return [(e.split('/', 1)[0], re.compile(glob_re(e.split('/', 1)[1])), e) for e in entries if '/' in e]
+    ctx.bin_full = binary_rx(full.get('binaries', []))
+    ctx.bin_pillar = {n: binary_rx(p.get('binaries', [])) for n, p in ctx.pillars.items()}
+    ctx._files = None
+    return ctx
+
+
+def target_owners(ctx, package, name):
+    """Owners of a test target: pillar names, plus SHARED when the full list holds it."""
+    owners = set()
+    for pillar, p in ctx.pillars.items():
+        if package in p.get('packages', []) or any(pk == package and r.match(name) for pk, r, _ in ctx.bin_pillar[pillar]):
+            owners.add(pillar)
+    if any(pk == package and r.match(name) for pk, r, _ in ctx.bin_full):
+        owners.add(SHARED)
+    return owners
+
+
+def path_owners(ctx, path):
+    """Owners of one path by the `owns` globs and the full list: pillar names, SHARED for a full path."""
+    owners = {n for n, m in ctx.owns.items() if m(path)}
+    if ctx.full_path(path):
+        owners.add(SHARED)
+    return owners
+
+
+def test_files(ctx):
+    """{normalised relative file: set of (package, target)} over the source closure and own folder of every test target."""
+    if ctx._files is None:
+        found = {}
+        for package, t in ctx.tests:
+            for file in ctx.closure(t['src_path']):
+                found.setdefault(os.path.relpath(file, ctx.root), set()).add((package, t['name']))
+        ctx._files = found
+    return ctx._files
+
+
+def target_of_folder(ctx, path):
+    """A data file under a target's own folder (tests/<name>/ beside tests/<name>.rs, or the main.rs folder)."""
+    hits = set()
+    for package, t in ctx.tests:
+        src = os.path.relpath(t['src_path'], ctx.root)
+        folder = os.path.dirname(src) + '/' if os.path.basename(src) == 'main.rs' else src.removesuffix('.rs') + '/'
+        if path.startswith(folder):
+            hits.add((package, t['name']))
+    return hits
+
+
+def hits_of(ctx, path):
+    """(pillars owning the path, shared-core test targets it selects)"""
+    pillars, extra = set(), set()
+    owners = path_owners(ctx, path)
+    if SHARED in owners:
+        return None, None
+    pillars |= owners
+    for package, name in test_files(ctx).get(path, set()) | target_of_folder(ctx, path):
+        for owner in target_owners(ctx, package, name):
+            if owner == SHARED:
+                extra.add((package, name))
+            else:
+                pillars.add(owner)
+    return pillars, extra
+
+
+def closure_of(ctx, names):
+    seen, todo = set(), list(names)
+    while todo:
+        n = todo.pop()
+        if n not in seen:
+            seen.add(n)
+            todo += ctx.pillars.get(n, {}).get('pulls', [])
+    return seen
+
+
+def regex_of(globs):
+    return '/^(' + '|'.join(re.sub(r'\*', '.*', re.sub(r'\?', '.', re.escape(g).replace('\\*', '*').replace('\\?', '?'))) for g in globs) + ')$/'
+
+
+def terms_for(ctx, pillar):
+    p, terms, by_package = ctx.pillars[pillar], [], {}
+    for pkg in p.get('packages', []):
+        terms.append(f'package(={pkg})')
+    for pkg, _, _ in ctx.bin_pillar[pillar]:
+        by_package.setdefault(pkg, [])
+    for entry in p.get('binaries', []):
+        pkg, name = entry.split('/', 1)
+        by_package.setdefault(pkg, []).append(name)
+    for pkg, names in by_package.items():
+        terms.append(f'package(={pkg}) & binary({regex_of(sorted(names))})')
+    if p.get('lib_modules'):
+        mods = '|'.join(sorted(p['lib_modules']))
+        terms.append(f'package(=katwork) & kind(=lib) & test(/^({mods})::/)')
+    return terms
+
+
+def plan(ctx, paths, labels=(), event=''):
+    cfg, full = ctx.cfg, ctx.cfg.get('full', {})
+    reasons, direct, extra = [], set(), set()
+    core = False
+    is_full = False
+    for label in labels:
+        if label in full.get('labels', []):
+            is_full = True
+            reasons.append(f'label {label}')
+    if event and event in full.get('events', []):
+        is_full = True
+        reasons.append(f'event {event}')
+    for raw in paths:
+        path = raw.strip()
+        if not path:
+            continue
+        if ctx.full_path(path):
+            is_full = True
+            reasons.append(f'{path}: full path')
+            continue
+        if ctx.smoke_path(path):
+            continue
+        pillars, binaries = hits_of(ctx, path)
+        if not pillars and not binaries:
+            is_full = True
+            reasons.append(f'{path}: matches no pillar (fail safe)')
+            continue
+        direct |= pillars
+        extra |= binaries
+        core = core or bool(ctx.core_path(path))
+    smoke = cfg.get('smoke', {})
+    steps = list(smoke.get('steps', []))
+    jobs = set(smoke.get('jobs', []))
+    if is_full:
+        selected = sorted(ctx.pillars)
+        jobs |= set(full.get('jobs', []))
+        for p in ctx.pillars.values():
+            jobs |= set(p.get('jobs', []))
+        return {'full': True, 'reasons': reasons, 'direct': sorted(direct), 'pillars': selected,
+                'filterset': 'all()', 'steps': steps, 'jobs': sorted(jobs)}
+    selected = sorted(closure_of(ctx, direct))
+    terms = list(smoke.get('tests', []))
+    for n in selected:
+        terms += terms_for(ctx, n)
+    if core:
+        for pkg in ctx.cfg.get('core_runs', {}).get('packages', []):
+            terms.append(f'package(={pkg})')
+    for package, name in sorted(extra):
+        terms.append(f'package(={package}) & binary(={name})')
+    for n in sorted(direct):
+        jobs |= set(ctx.pillars[n].get('jobs', []))
+        reasons.append(f'pillar {n}')
+    seen, ordered = set(), []
+    for t in terms:
+        if t not in seen:
+            seen.add(t)
+            ordered.append(t)
+    filterset = ordered[0] if len(ordered) == 1 else ' | '.join(f'({t})' for t in ordered)
+    return {'full': False, 'reasons': reasons, 'direct': sorted(direct), 'pillars': selected,
+            'filterset': filterset, 'steps': steps, 'jobs': sorted(jobs)}
+
+
+def which(ctx, path):
+    if ctx.full_path(path):
+        return SHARED if path.endswith('.rs') and '/src/' in path else 'full'
+    if ctx.smoke_path(path):
+        return 'smoke'
+    pillars, binaries = hits_of(ctx, path)
+    if pillars:
+        return ','.join(sorted(pillars))
+    return 'none' if not binaries else SHARED
+
+
+def lib_top_module(path):
+    rel = path.split('/src/', 1)[1]
+    return rel.split('/')[0].removesuffix('.rs')
+
+
+def used_modules(text, crates, own_crate):
+    """{(crate, module)} named by `crate::m`, `<crate>::m` and `<crate>::{m, n::x}` in the text."""
+    text = re.sub(r'//[^\n]*', '', text)
+    found = set()
+    for m in IMPORT.finditer(text):
+        crate, mod = m.group(1), m.group(2)
+        if crate == 'crate':
+            found.add((own_crate, mod))
+        elif crate in crates:
+            found.add((crate, mod))
+    for m in re.finditer(r'\b(crate|\w+)::\{', text):
+        crate = own_crate if m.group(1) == 'crate' else m.group(1)
+        if crate not in crates and crate != own_crate:
+            continue
+        depth, i, item = 1, m.end(), True
+        while i < len(text) and depth:
+            c = text[i]
+            depth += (c == '{') - (c == '}')
+            if depth == 1 and c == ',':
+                item = True
+            elif depth == 1 and item and (c.isalnum() or c == '_'):
+                word = re.match(r'\w+', text[i:]).group(0)
+                if word != 'self':
+                    found.add((crate, word))
+                item = False
+                i += len(word) - 1
+            i += 1
+    return found
+
+
+def check(ctx):
+    errors, cfg = [], ctx.cfg
+    pillars = ctx.pillars
+    crate_of = {n.replace('-', '_'): n for n in ctx.members}
+    # config references
+    for n, p in pillars.items():
+        for target in p.get('pulls', []):
+            if target not in pillars:
+                errors.append(f'pillar.{n}.pulls names unknown pillar {target}')
+        for pkg in p.get('packages', []):
+            if pkg not in ctx.members:
+                errors.append(f'pillar.{n}.packages names unknown package {pkg}')
+    for label, entries in [('full', ctx.bin_full)] + [(n, ctx.bin_pillar[n]) for n in pillars]:
+        for pkg, rx, entry in entries:
+            if not any(package == pkg and rx.match(t['name']) for package, t in ctx.tests):
+                errors.append(f'{label}: binary pattern {entry} matches no test target')
+    for label, p in [('full', cfg.get('full', {}))] + list(pillars.items()):
+        for entry in p.get('binaries', []):
+            if '/' not in entry:
+                errors.append(f'{label}: binary entry {entry!r} is not package/name')
+    # smoke tests exist
+    for term in cfg.get('smoke', {}).get('tests', []):
+        m = re.fullmatch(r'package\(=([\w-]+)\) & binary\(=(\w+)\)', term)
+        if not m:
+            errors.append(f'smoke test {term!r} is not `package(=P) & binary(=B)`')
+        elif not any(package == m.group(1) and t['name'] == m.group(2) for package, t in ctx.tests):
+            errors.append(f'smoke test {term!r} names a binary that does not exist: {m.group(2)}')
+    # job names against ci.yml
+    ci = os.path.join(ctx.root, '.github/workflows/ci.yml')
+    if os.path.isfile(ci):
+        jobs = set(re.findall(r'^  ([\w-]+):\s*$', open(ci).read().split('\njobs:\n', 1)[-1], re.M))
+        listed = set(cfg.get('smoke', {}).get('jobs', [])) | set(cfg.get('full', {}).get('jobs', []))
+        for p in pillars.values():
+            listed |= set(p.get('jobs', []))
+        for j in sorted(listed - jobs):
+            errors.append(f'job {j} is not a job of ci.yml')
+    # each test target maps to exactly one pillar (or the full list)
+    for package, t in ctx.tests:
+        owners = target_owners(ctx, package, t['name'])
+        if len(owners) != 1:
+            errors.append(f"test target {package}/{t['name']} maps to {len(owners)} pillars "
+                          f"({', '.join(sorted(owners)) or 'none'}); it must map to exactly 1")
+    # each source file and each lib test module
+    src_files = []
+    for package in sorted(ctx.members):
+        base = os.path.join(ctx.root, ctx.dirs[package], 'src')
+        for here, _, names in os.walk(base):
+            src_files += [os.path.relpath(os.path.join(here, n), ctx.root) for n in sorted(names) if n.endswith('.rs')]
+    owner_of = {}
+    for f in sorted(src_files):
+        owners = path_owners(ctx, f)
+        owner_of[f] = owners
+        if len(owners) != 1:
+            errors.append(f"source file {f} maps to {len(owners)} pillars ({', '.join(sorted(owners)) or 'none'}); "
+                          'it must map to exactly 1')
+    listed_mods = {}
+    for n, p in pillars.items():
+        for mod in p.get('lib_modules', []):
+            listed_mods.setdefault(mod, []).append(n)
+            base = os.path.join(ctx.root, ctx.dirs.get('katwork', 'crates/katwork'), 'src', mod)
+            if not (os.path.isdir(base) or os.path.isfile(base + '.rs')):
+                errors.append(f'pillar.{n}.lib_modules names {mod}, which is not a module of the katwork lib')
+    for f in sorted(src_files):
+        if not f.startswith(ctx.dirs.get('katwork', 'crates/katwork') + '/src/'):
+            continue
+        if not ctx.test_attr.search(ctx.read(os.path.join(ctx.root, f)) or ''):
+            continue
+        mod = lib_top_module(f)
+        if owner_of[f] == {SHARED}:
+            continue
+        if len(owner_of[f]) == 1 and listed_mods.get(mod) != list(owner_of[f]):
+            errors.append(f"lib test module {mod}:: (file {f}) is owned by {', '.join(sorted(owner_of[f]))} "
+                          f"but listed in lib_modules of {', '.join(listed_mods.get(mod, [])) or 'no pillar'}")
+    # import edges: a pillar's tests or sources use a module another pillar owns
+    crates = set(crate_of)
+    users = []
+    for f in src_files:
+        crate = os.path.relpath(f, 'crates').split('/')[0]
+        users.append((f, crate.replace('-', '_'), owner_of[f] - {SHARED}, os.path.join(ctx.root, f)))
+    for package, t in ctx.tests:
+        owners = target_owners(ctx, package, t['name']) - {SHARED}
+        for file in ctx.closure(t['src_path']):
+            users.append((os.path.relpath(file, ctx.root), package.replace('-', '_'), owners, file))
+    needed = {}
+    for f, crate, using, abspath in users:
+        if not using or not abspath.endswith('.rs'):
+            continue
+        for used_crate, mod in used_modules(ctx.read(abspath) or '', crates, crate):
+            if used_crate not in crate_of:
+                continue
+            d = ctx.dirs[crate_of[used_crate]]
+            cands = [f'{d}/src/{mod}.rs', f'{d}/src/{mod}/mod.rs', f'{d}/src/lib.rs']
+            cand = next((c for c in cands if os.path.isfile(os.path.join(ctx.root, c))), cands[-1])
+            for a in path_owners(ctx, cand) - {SHARED}:
+                for b in using:
+                    if a != b:
+                        needed.setdefault((a, b), f'{f} uses {used_crate}::{mod}')
+    for (a, b), why in sorted(needed.items()):
+        if b not in closure_of(ctx, pillars.get(a, {}).get('pulls', [])) | {a}:
+            errors.append(f"pillar {b} uses pillar {a} ({why}), so [pillar.{a}] needs pulls = [\"{b}\", ...]")
+    return errors
+
+
+def local_commands(result):
+    run = 'cargo nextest run --workspace --locked'
+    if not result['full']:
+        run += f" -E '{result['filterset']}'"
+    commands = [run]
+    if 'smoke-fixtures' in result['steps']:
+        commands.append('cargo test -p katwork --locked --features smoke-fixtures --test smoke_fixtures')
+    if 'doctests' in result['steps']:
+        commands.append('cargo test --workspace --locked --doc')
+    return commands
+
+
+def git(*args, root):
+    return subprocess.run(['git', '-C', root, *args], check=True, capture_output=True, text=True).stdout
+
+
+def load(root):
+    cfg = parse_config(open(os.path.join(root, 'ci/pillars.toml')).read())
+    if os.environ.get('METADATA_FILE'):
+        meta = json.load(open(os.environ['METADATA_FILE']))
+    else:
+        meta = json.loads(subprocess.run(['cargo', 'metadata', '--no-deps', '--format-version', '1', '--locked'],
+                                         check=True, capture_output=True, text=True, cwd=root).stdout)
+    return build_context(root, meta, cfg)
+
+
+def main(argv):
+    root = os.environ.get('ROOT', os.path.dirname(HERE))
+    if argv == ['--self-test']:
+        return self_test()
+    if not argv or argv[0] not in ('plan', 'which', 'local', 'check'):
+        sys.exit(__doc__)
+    cmd, rest = argv[0], argv[1:]
+    labels, event, files, pos, i = [], '', None, [], 0
+    while i < len(rest):
+        if rest[i] == '--label' and i + 1 < len(rest):
+            labels.append(rest[i + 1])
+            i += 2
+        elif rest[i] == '--event' and i + 1 < len(rest):
+            event = rest[i + 1]
+            i += 2
+        elif rest[i] == '--files' and i + 1 < len(rest):
+            files = rest[i + 1]
+            i += 2
+        else:
+            pos.append(rest[i])
+            i += 1
+    ctx = load(root)
+    if cmd == 'check':
+        errors = check(ctx)
+        for e in errors:
+            print('pillars check: ' + e, file=sys.stderr)
+        if errors:
+            sys.exit(1)
+        print('pillars check ok')
+    elif cmd == 'which':
+        for p in pos:
+            print(f'{p}\t{which(ctx, p)}')
+    elif cmd == 'plan':
+        if files is not None:
+            paths = (sys.stdin if files == '-' else open(files)).read().split('\n')
+        elif len(pos) == 2:
+            paths = git('diff', '--no-renames', '--name-only', pos[0], pos[1], root=root).split('\n')
+        else:
+            sys.exit(__doc__)
+        print(json.dumps(plan(ctx, paths, labels, event), indent=2))
+    elif cmd == 'local':
+        if len(pos) != 1:
+            sys.exit(__doc__)
+        base = git('merge-base', pos[0], 'HEAD', root=root).strip()
+        paths = git('diff', '--no-renames', '--name-only', base, root=root).split('\n') + \
+            git('ls-files', '--others', '--exclude-standard', root=root).split('\n')
+        result = plan(ctx, paths, labels, event)
+        print('# needs DATABASE_URL (scripts/test-db.sh start); reasons: ' + '; '.join(result['reasons']), file=sys.stderr)
+        print('\n'.join(local_commands(result)))
+
+
 CASES = [
     {'name': 'fail safe: a path that matches nothing means a full run', 'op': 'plan',
      'paths': ['mystery/blob.bin'],
@@ -246,3 +735,7 @@ def self_test():
             print('  ' + line, file=sys.stderr)
         sys.exit(1)
     print(f'pillars self-test ok ({len(CASES)} cases)')
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])

@@ -1,0 +1,69 @@
+# The one definition of which tests a change runs. Only scripts/pillars.py reads it:
+#   pillars.py plan | which | local | check | --self-test
+# A path that matches nothing below means a full run (fail safe). Order of rules for a path:
+# full, then smoke_only, then pillars (owns, test binary closure and folder), else full.
+# `pulls`: a change in this pillar also runs those pillars (followed transitively). Jobs come only
+# from pillars a changed path owns directly, not from pulled ones. `check` builds the import graph
+# and fails when a test or source file of pillar B uses a module of pillar A that does not pull B.
+
+[smoke]   # every PR; the cargo steps stay separate commands, a feature build is no filterset term
+tests = ["package(=katwork) & binary(=schema)", "package(=katwork) & binary(=config)", "package(=katwork-server) & binary(=health)"]
+steps = ["smoke-fixtures", "doctests"]
+jobs  = ["fmt", "clippy", "deny", "test", "test-first-replay", "msrv", "craft-lock"]
+
+[full]    # any hit runs everything
+paths = [
+  "Cargo.toml", "Cargo.lock", "fuzz/Cargo.lock", "rust-toolchain*", "deny.toml",
+  ".github/workflows/ci.yml", "ci/**", "scripts/pillars.py", "scripts/ci-load-plan.py",
+  "crates/katwork/migrations/**", "**/*.sql", "Dockerfile", "docker/**", "docker-compose*.yml",
+  "crates/katwork/src/{lib,db,error,types,ids,config,runtime,fence}.rs",
+  "crates/*/tests/support/**",
+]
+labels = ["full-ci"]
+events = ["schedule", "workflow_dispatch"]
+jobs = ["test-under-load", "upgrade_from_previous_release", "fuzz-smoke"]   # plus every pillar job
+# shared-core test binaries: they run in the smoke set or on a full run; a changed one runs itself
+binaries = ["katwork/schema", "katwork/config", "katwork/types", "katwork/smoke_fixtures"]
+
+[core_runs]   # server tests reach core modules through katwork_server::app, so any katwork src change runs the server package
+paths = ["crates/katwork/src/**"]
+packages = ["katwork-server"]
+
+[smoke_only]   # smoke set only; their own checks (script self-tests, advisories) run in fmt as today
+paths = ["**/*.md", "docs/**", "LICENSE", "NOTICE", ".github/dependabot.yml", ".github/workflows/advisories.yml",
+         ".github/workflows/fuzz.yml", "scripts/**", ".env.example", ".agents/**", ".claude/**", ".codex/**",
+         ".gitignore", ".dockerignore", "bench/**", "Caddyfile", "clippy.toml", "CODING_STANDARDS.md"]
+
+[pillar.docs]
+owns = ["crates/katwork/src/docs/**", "crates/katwork-docx-builder/**", "crates/katwork/tests/fixtures/{docs,pdf}/**"]
+packages = ["katwork-docx-builder"]
+binaries = ["katwork/typst_report", "katwork/docs_*", "katwork/month_range_heap", "katwork/write_docs", "katwork/fonts"]
+lib_modules = ["docs"]
+pulls = ["evidence", "server"]   # artifacts and the server use katwork::docs; test support (tenancy) is shared
+
+[pillar.thai]
+owns = ["crates/katwork-thai/**"]
+packages = ["katwork-thai"]
+pulls = ["docs", "evidence"]   # docs and evidence use katwork_thai
+
+[pillar.evidence]
+owns = ["crates/katwork/src/{agent,evidence,models,chat,jobs,artifacts,events}/**",
+        "crates/katwork/src/{pipeline,policy}.rs", "crates/katbench/**",
+        "crates/katwork/tests/fixtures/{agui,evidence,models}/**"]
+packages = ["katbench"]
+binaries = ["katwork/agent", "katwork/cite", "katwork/evidence_*", "katwork/verify_*", "katwork/models",
+            "katwork/rig_fixtures", "katwork/mentions", "katwork/jobs", "katwork/leases", "katwork/events",
+            "katwork/pipeline_history", "katwork/policy", "katwork/artifacts", "katwork/pool_probe"]
+lib_modules = ["agent", "evidence", "models", "chat", "jobs", "artifacts", "events"]
+pulls = ["docs", "server"]   # docs::content uses evidence; the server binary uses jobs
+
+[pillar.server]
+owns = ["crates/katwork-server/**", "crates/katwork/src/{auth,team,tenancy}/**"]
+packages = ["katwork-server"]
+lib_modules = ["auth", "team", "tenancy"]
+pulls = ["docs", "evidence"]   # test support of the docs binaries uses tenancy; pipeline.rs uses team
+jobs = ["e2e"]   # e2e (6 to 11 min) runs on server PRs; upgrade_from_previous_release only on a full run
+
+[pillar.web]
+owns = ["web/**"]
+jobs = ["web"]
