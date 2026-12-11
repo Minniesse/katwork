@@ -55,20 +55,6 @@ impl Drop for GuardedConnection {
     }
 }
 
-/// `set_lock_timeout`, also returning the backend pid of `conn`: the same statement, so no extra
-/// round trip. A test that watches a lock wait needs to name the backend.
-pub async fn set_lock_timeout_for_backend(
-    conn: &mut PgConnection,
-    timeout: Duration,
-) -> Result<i32, KatError> {
-    let (_, pid): (String, i32) =
-        sqlx::query_as("SELECT set_config('lock_timeout', $1, true), pg_backend_pid()")
-            .bind(format!("{}ms", timeout.as_millis().max(1)))
-            .fetch_one(conn)
-            .await?;
-    Ok(pid)
-}
-
 pub async fn set_lock_timeout(conn: &mut PgConnection, timeout: Duration) -> Result<(), KatError> {
     sqlx::query("SELECT set_config('lock_timeout', $1, true)")
         .bind(format!("{}ms", timeout.as_millis().max(1)))
