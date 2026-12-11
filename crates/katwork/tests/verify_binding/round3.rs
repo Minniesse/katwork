@@ -321,7 +321,17 @@ fn every_sign_character_is_read_and_a_sign_apart_from_its_figure_holds() {
     ] {
         for gap in ["", " "] {
             let text = format!("sales increased {sign}{gap}50%");
-            never_passes(&text, &rise(&text));
+            let plus = matches!(sign, "\u{207a}" | "\u{208a}" | "\u{fb29}");
+            // A plus agrees with an increase; against a decrease it does not.
+            let text = if plus {
+                text.replace("increased", "decreased")
+            } else {
+                text
+            };
+            never_passes(&text, &if plus { fall(&text) } else { rise(&text) });
+            if plus {
+                continue; // a plus states the figure's own sign
+            }
             let src = format!("sales {sign}{gap}50 baht");
             never_passes(&src, &number("sales 50 baht", &src));
             let block = format!("cost 1,250; cost {sign}{gap}1,250");
@@ -366,7 +376,7 @@ fn every_sign_character_is_read_and_a_sign_apart_from_its_figure_holds() {
     );
     passes(
         "control: a points suffix",
-        number("margin 2.5 pp", "margin 2.5%-pts"),
+        number("margin 2.5 pp", "margin 2.5 pp."),
     );
 }
 

@@ -15,11 +15,7 @@ const PLACES: &[&str] = &[
     "asia",
     "africa",
     "america",
-    "americas",
     "oceania",
-    "emea",
-    "apac",
-    "latam",
     "antarctica",
 ];
 

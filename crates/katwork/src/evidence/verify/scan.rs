@@ -274,7 +274,7 @@ thread_local! {
 impl Scan<'_> {
     /// Whether the quote differs from the block's code points where it stands (a quote
     /// relocated by its match key).
-    pub fn relocated(&self) -> bool {
+    pub(super) fn relocated(&self) -> bool {
         let from = self.layout.quote_start;
         self.layout.block.get(from..from + self.quote_chars.len()) != Some(&self.quote_chars[..])
     }

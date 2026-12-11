@@ -63,7 +63,11 @@ impl Qty {
         };
         let decimals = i64::from(v.decimals);
         // The sign is bound here once: the run of signs and gaps before the figure.
-        let bound = sign::bind(text, at, v.value.is_sign_negative());
+        let bound = sign::bind(
+            text,
+            (at, n.end as usize + shift),
+            v.value.is_sign_negative(),
+        );
         let turn = |d: Decimal| if bound.flip { -d } else { d };
         Some(Qty {
             raw: turn(v.value),
@@ -72,7 +76,7 @@ impl Qty {
             unit,
             exp: Some(i64::from(scale) - decimals),
             raw_exp: Some(-decimals),
-            ambiguous: (n.conf < MIN_CONF && !n.alts.is_empty()) || bound.held,
+            ambiguous: (n.conf < MIN_CONF && !n.alts.is_empty()) || bound.held || bound.loose_dash,
             index,
             per: per_after(text, n.end as usize + shift),
             flipped: false,
