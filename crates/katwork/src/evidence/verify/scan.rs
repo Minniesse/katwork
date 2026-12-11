@@ -7,7 +7,7 @@ use katwork_thai::{Ctx, DateValue, Found, Number, find_dates, find_numbers};
 use serde_json::json;
 
 use super::bind;
-use super::number::{self, Context, Stop};
+use super::number::{self, Context, Qty, Stop};
 use super::qualifier::{self, Meaning};
 use super::subject::{self, Source};
 use super::{CheckMethod, ResolvedRef, boundary, cell};
@@ -42,6 +42,8 @@ struct Layout {
     quote_start: usize,
     quote_end: usize,
     block: Vec<char>,
+    /// `find_numbers` of the block, every role.
+    numbers: Vec<Found<Number>>,
     bindings: bind::Bindings,
 }
 
@@ -128,6 +130,7 @@ pub(super) fn read<'a>(
         quote_start: *quote_start as usize,
         quote_end: *quote_end as usize,
         block,
+        numbers: block_numbers,
         bindings,
     };
     Ok(Scan {
@@ -158,36 +161,31 @@ impl Layout {
     /// The sides of the figure that starts at `start` in the block, as its anchor holds them,
     /// cut to the quote. `None` when no figure starts there.
     fn sides(&self, start: usize) -> Option<Sides> {
-        Some(self.adapt(self.bindings.figure_at(start)?))
+        Some(self.adapt(self.bindings.figure_at(start)?, true))
     }
 
     /// `anchor` as [`Sides`]: the owned spans only (a disputed span belongs to no one), each
     /// from the near end through the figure, and the reach the contiguity rule allows. Reads the
     /// block's bindings and nothing of a claim.
-    fn adapt(&self, anchor: &bind::Anchor) -> Sides {
+    fn adapt(&self, anchor: &bind::Anchor, clip: bool) -> Sides {
+        let cut = |span| if clip { self.cut(span) } else { span };
         let (from, to) = anchor.span;
         let owned = |side| match side {
             bind::Side::Owned(span) => Some(span),
             _ => None,
         };
-        let label = owned(anchor.label).map(|(start, _)| self.cut((start, to)));
-        let figure = owned(anchor.post).map(|(_, end)| self.cut((from, end)));
+        let label = owned(anchor.label).map(|(start, _)| cut((start, to)));
+        let figure = owned(anchor.post).map(|(_, end)| cut((from, end)));
         Sides {
-            joint_label: anchor.joint_from.map(|start| self.cut((start, from))),
-            joint_post: anchor.joint_to.map(|end| self.cut((to, end))),
+            joint_label: anchor.joint_from.map(|start| cut((start, from))),
+            joint_post: anchor.joint_to.map(|end| cut((to, end))),
             label,
             figure,
-            own: self.cut(anchor.span),
+            own: cut(anchor.span),
             group: anchor.group,
             value_first: anchor.value_first,
-            wide_label: anchor
-                .label_reach
-                .map(|start| self.cut((start, to)))
-                .or(label),
-            wide_figure: anchor
-                .post_reach
-                .map(|end| self.cut((from, end)))
-                .or(figure),
+            wide_label: anchor.label_reach.map(|start| cut((start, to))).or(label),
+            wide_figure: anchor.post_reach.map(|end| cut((from, end))).or(figure),
         }
     }
 }
@@ -265,6 +263,21 @@ impl Scan<'_> {
         }
     }
 
+    /// The quantities of the block outside the quote, each with its sides read from the block
+    /// and not cut to the quote: other readings the quote leaves out.
+    pub fn outside(&self) -> Vec<(Qty, Sides)> {
+        let l = &self.layout;
+        let outside = |at: usize| at < l.quote_start || at >= l.quote_end;
+        number::counted(&l.numbers)
+            .filter(|(_, n)| outside(n.start as usize))
+            .filter_map(|(_, n)| {
+                let qty = Qty::read(n, None, &self.context, (&l.block, 0))?;
+                let anchor = l.bindings.figure_at(n.start as usize)?;
+                Some((qty, l.adapt(anchor, false)))
+            })
+            .collect()
+    }
+
     /// The sides of the quote figure at `index` of [`Scan::numbers`], read from the block around
     /// the quote and cut to the quote. `None` too when the block's text there is not the
     /// quote's (a quote relocated by its match key may differ from the block in its code
@@ -325,6 +338,6 @@ impl Scan<'_> {
         if !same {
             return None;
         }
-        Some(self.layout.adapt(self.layout.bindings.date_at(pos)?))
+        Some(self.layout.adapt(self.layout.bindings.date_at(pos)?, true))
     }
 }

@@ -1,6 +1,7 @@
 //! The number check: a claim's single quantity against a ref's quantities, its scale and unit
 //! read from the figure, the cell's format, its header unit or the block's unit context.
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 
 use katwork_thai::{Ctx, Flags, Found, Number, NumberRole, TooLong, Unit, find_numbers, match_key};
 use rust_decimal::{Decimal, RoundingStrategy};
@@ -1031,8 +1032,8 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
     // read once (a joined group's figures share theirs); distinct parts cover the quote at most
     // twice, so a ref's parts are read in at most twice its quote's length.
     type Met = (Result<(), subject::Miss>, Vec<String>);
-    let mut read_parts: std::collections::HashMap<Sides, Met> = std::collections::HashMap::new();
-    let mut part_met = |s: &Qty| -> (Result<(), subject::Miss>, Option<bind::Group>, Vec<String>) {
+    let read_parts: RefCell<HashMap<Sides, Met>> = RefCell::default();
+    let part_met = |s: &Qty| -> (Result<(), subject::Miss>, Option<bind::Group>, Vec<String>) {
         let miss = |code: &'static str, detail| subject::Miss {
             verdict: CheckVerdict::Inconclusive,
             code,
@@ -1062,6 +1063,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
             Some(Some(sides)) => {
                 let sides = sides.under(claim.through);
                 let (met, mut texts) = read_parts
+                    .borrow_mut()
                     .entry(sides)
                     .or_insert_with(|| by_side(claim, scan, &sides, &claim.subject.periods, ctx))
                     .clone();
@@ -1073,6 +1075,16 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                 )
             }
         }
+    };
+    // Whether a reading's own part meets the claim's words and periods, read once per part.
+    let fits = |sides: &Sides| {
+        let sides = sides.under(claim.through);
+        read_parts
+            .borrow_mut()
+            .entry(sides)
+            .or_insert_with(|| by_side(claim, scan, &sides, &claim.subject.periods, ctx))
+            .0
+            .is_ok()
     };
     let value = mine.clone();
     let detail = json!({
@@ -1143,22 +1155,20 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
             let (s, joined, met, texts) = tried.swap_remove(found);
             // Another reading of the claim's fact with another value holds the claim open.
             if eligible && let Some(i) = s.index {
-                // Every other figure not in a list or range that reads as the claim's own fact
-                // (its owned label and post meet the claim's words) is another reading of it,
-                // whatever words (`as reported`) the label carries. A figure in a list or range
-                // is read with its group and not counted here.
-                let conflict = sources.iter().any(|t| {
-                    relate(&value, t) != Rel::Equal && t.index.is_some_and(|j| j != i) && {
-                        let (met, joined, _) = part_met(t);
-                        met.is_ok() && joined.is_none()
-                    }
-                });
-                if conflict {
+                let other = bind::readings::other(
+                    scan,
+                    &sources,
+                    i,
+                    |t| relate(&value, t) != Rel::Equal,
+                    |sides| fits(sides),
+                    |word| claim.subject.words.iter().any(|w| w.text == word),
+                );
+                if let Some(reason) = other {
                     return vec![stopped(
                         (
                             CheckMethod::Number,
                             "number_ambiguous",
-                            json!({"reason": "conflicting_readings"}),
+                            json!({ "reason": reason }),
                         ),
                         at,
                     )];
