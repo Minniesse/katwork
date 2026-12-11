@@ -5,9 +5,7 @@ use super::harness::{
 };
 use katwork::evidence::claim::ClaimKind;
 use katwork::evidence::scan_ctx;
-use katwork::evidence::verify::{
-    Basis, CheckMethod, CheckVerdict, ClaimInput, check_claim,
-};
+use katwork::evidence::verify::{Basis, CheckMethod, CheckVerdict, ClaimInput, check_claim};
 use serde_json::{Value, json};
 
 const NUM: Want = Want::Pass(CheckMethod::Number, Basis::Exact);
@@ -512,11 +510,7 @@ fn an_ineligible_match_records_no_owner() {
     if let Some(detail) = supported_detail(&c) {
         assert!(detail.get("owner").is_none(), "{detail}");
     }
-    run(vec![(
-        "joined",
-        c,
-        Want::Joined("alternative"),
-    )]);
+    run(vec![("joined", c, Want::Joined("alternative"))]);
 }
 
 #[test]
@@ -527,7 +521,11 @@ fn first_eligible_candidate_wins() {
         "loss (1,250); revenue 1,250",
         "inflow or outflow 1,250; outflow 1,250",
     ];
-    for (block, claim_text) in blocks.iter().zip(["revenue 1,250", "revenue 1,250", "outflow 1,250"]) {
+    for (block, claim_text) in
+        blocks
+            .iter()
+            .zip(["revenue 1,250", "revenue 1,250", "outflow 1,250"])
+    {
         let end = block.chars().count() as u64;
         let c = number(claim_text, block);
         let detail = supported_detail(&c).unwrap_or_else(|| panic!("no pass for {block:?}"));

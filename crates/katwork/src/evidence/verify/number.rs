@@ -1100,12 +1100,21 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                 .iter()
                 .filter(|s| !s.ambiguous && relate(&value, s) == Rel::Equal)
                 .collect();
+            // A figure whose subject words are only the second alternative of a sign pair names
+            // the line's other sign, so it is no match.
+            let names_other_sign = |s: &Qty, met: &Result<(), subject::Miss>, texts: &[String]| {
+                met.is_ok()
+                    && !s.flipped
+                    && s.effective.is_sign_positive()
+                    && only_alternative(&claim.subject.words, texts, ctx)
+            };
             let mut tried = Vec::new();
             let mut eligible = false;
             for s in candidates.iter().take(MAX_EQUAL_TRIED) {
                 let (met, joined, texts) = part_met(s);
                 eligible = met.is_ok()
                     && joined.is_none()
+                    && !names_other_sign(s, &met, &texts)
                     && s.index
                         .is_none_or(|i| belonging(&scan.paired, i) == claim.comparators);
                 tried.push((*s, joined, met, texts));
@@ -1177,11 +1186,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                 }
             }
             // A word found only in a bracketed alternative names the line's other sign.
-            if met.is_ok()
-                && !s.flipped
-                && s.effective.is_sign_positive()
-                && only_alternative(&claim.subject.words, &texts, ctx)
-            {
+            if names_other_sign(s, &met, &texts) {
                 return vec![stopped(
                     (
                         CheckMethod::Number,
