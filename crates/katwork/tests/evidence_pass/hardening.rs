@@ -349,7 +349,12 @@ async fn a_cut_off_output_gets_its_reserve_to_record_unavailable(
             attempt.deadline, timed.deadline,
             "the record of the cut-off output was not given the slot's end"
         );
-        let outcomes = run.await.unwrap();
+        // The record's wait ends with the slot. This bound only turns a record that ignores its
+        // deadline (it would wait out the 600 s lock timeout) into a failure that names it.
+        let outcomes = tokio::time::timeout(std::time::Duration::from_secs(60), run)
+            .await
+            .expect("the record of the cut-off output outlived its slot")
+            .unwrap();
         // The lock never came, so the record could not commit: the pass leaves no outcome.
         assert!(outcomes.is_empty(), "{outcomes:?}");
         // The record's own backend is blocked by the fixture's blocker, as is the pass's.
