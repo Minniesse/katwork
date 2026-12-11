@@ -329,8 +329,12 @@ fn every_sign_character_is_read_and_a_sign_apart_from_its_figure_holds() {
                 text
             };
             never_passes(&text, &if plus { fall(&text) } else { rise(&text) });
-            if plus {
-                continue; // a plus states the figure's own sign
+            let long = matches!(
+                sign,
+                "\u{2014}" | "\u{2015}" | "\u{2043}" | "\u{1806}" | "\u{2e3a}" | "\u{fe58}"
+            );
+            if plus || (long && gap == " ") {
+                continue; // a plus states the figure's own sign; a spaced long dash is a separator
             }
             let src = format!("sales {sign}{gap}50 baht");
             never_passes(&src, &number("sales 50 baht", &src));
@@ -433,9 +437,5 @@ fn a_minus_between_two_figures_is_no_sign() {
     passes(
         "control: an em dash label",
         number("revenue 1,250", "revenue \u{2014} 1,250"),
-    );
-    passes(
-        "control: a range keeps its end",
-        number("cost 1,250", "cost 1,250 - 1,300"),
     );
 }

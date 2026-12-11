@@ -4,6 +4,8 @@
 //! took into the value, is a conflict the caller holds.
 use katwork_thai::is_gap;
 
+use super::UNIT_WORDS;
+
 /// A sign the text states before a figure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::evidence::verify) enum Sign {
@@ -50,52 +52,109 @@ fn weight(c: char) -> usize {
     }
 }
 
+/// Em dashes and bars: a label's separator, never a minus.
+fn long_dash(c: char) -> bool {
+    matches!(
+        c,
+        '\u{2014}' | '\u{2015}' | '\u{2043}' | '\u{1806}' | '\u{2e3a}' | '\u{fe58}'
+    )
+}
+
+/// Text that may stand between a sign and its figure or after the figure: no digit, no sign,
+/// no clause end (`.`, `;`, `,`, `:`).
+fn between(c: char) -> bool {
+    !c.is_numeric() && read(c).is_none() && !matches!(c, '.' | ';' | ',' | ':')
+}
+
+/// Whether a sign stands before `before`'s end across up to three marks and one unit word.
+fn signed_beyond(before: &[char]) -> bool {
+    let (mut k, mut marks, mut unit) = (before.len(), 3, true);
+    loop {
+        while k > 0 && is_gap(before[k - 1]) {
+            k -= 1;
+        }
+        let Some(&c) = k.checked_sub(1).and_then(|i| before.get(i)) else {
+            return false;
+        };
+        if let Some(sign) = read(c) {
+            // A dash is a minus only when it leads a unit word (`-USD 50`).
+            return sign != Sign::Dash || !unit;
+        }
+        if !c.is_alphanumeric() && marks > 0 {
+            (marks, k) = (marks - 1, k - 1);
+        } else if c.is_alphabetic() && unit {
+            let run = before[..k]
+                .iter()
+                .rev()
+                .take_while(|c| c.is_alphabetic())
+                .count();
+            let word: String = before[k - run..k].iter().collect::<String>().to_lowercase();
+            if !UNIT_WORDS.iter().any(|(w, _, _)| w.to_lowercase() == word) {
+                return false;
+            }
+            (unit, k) = (false, k - run);
+        } else {
+            return false;
+        }
+    }
+}
+
+/// The widest stretch of such text a sign reaches across (a currency word, a mark, a unit).
+const REACH: usize = 8;
+
 /// The signs of the figure that stands in `text[start..end]`, bound once: the run of signs and
-/// gaps before it, and a minus right after it. `read_negative` says the scanner made the value
-/// negative (a joined minus, brackets, a sign word), which a sign of the run states twice.
+/// gaps before it, a sign across a word or mark before it, and a minus after it (past its unit).
+/// `read_negative` says the scanner made the value negative (a joined minus, brackets, a sign
+/// word), which a sign of the run states twice. A sign right after another figure
+/// (`1,250 − 300`) is an operator, not a sign.
 pub(in crate::evidence::verify) fn bind(
     text: &[char],
     (start, end): (usize, usize),
     read_negative: bool,
 ) -> Bound {
-    let (mut count, mut sign, mut at) = (0, None, start);
+    let (mut count, mut sign, mut nearest, mut at) = (0, None, None, start);
     let before = text.get(..start).unwrap_or_default();
     let stop = loop {
         let Some(&c) = at.checked_sub(1).and_then(|i| before.get(i)) else {
             break None;
         };
         match read(c) {
-            Some(s) => (count, sign) = (count + weight(c), sign.or(Some(s))),
+            Some(s) => {
+                (count, sign) = (count + weight(c), sign.or(Some(s)));
+                nearest = nearest.or(Some(c));
+            }
             None if is_gap(c) => {}
             None => break Some(c),
         }
         at -= 1;
     };
-    // A sign, then up to three marks that are no gap (`−~50`, `−€50`, `−“50”`), then the figure.
-    let apart = count == 0 && stop.is_some() && {
-        let marks = before[..at]
-            .iter()
-            .rev()
-            .take(3)
-            .take_while(|c| !c.is_alphanumeric() && read(**c).is_none() && !is_gap(**c))
-            .count();
-        let signed = |c: &&char| read(**c).is_some();
-        before[..at - marks]
-            .iter()
-            .rev()
-            .find(|c| !is_gap(**c))
-            .is_some_and(|c| signed(&c))
-    };
-    // A dash after a figure is a range or a subtraction; any other dash may be a minus.
+    let after_figure = stop.is_some_and(|c| c.is_numeric() || c == '%');
+    let operator = count > 0 && after_figure;
+    // A sign, then marks or a unit word that are no gap (`−~50`, `−€50`, `−USD 50`), then the figure.
+    let apart = count == 0 && stop.is_some() && signed_beyond(&before[..at]);
+    // A minus after the figure and its unit (`50 baht −`), or a dash against it (`1,250.00-`).
+    let rest = text.get(end..).unwrap_or_default();
+    let skipped = rest.iter().take_while(|c| between(**c)).take(REACH).count();
+    let trailing = rest.get(skipped).copied();
+    let after = trailing.is_some_and(|c| {
+        let next = rest[skipped + 1..].iter().find(|c| !is_gap(**c));
+        let ends = !next.is_some_and(|n| n.is_numeric());
+        match read(c) {
+            Some(Sign::Minus) => ends,
+            Some(Sign::Dash) => skipped == 0 && !next.is_some_and(|n| n.is_alphanumeric()),
+            _ => false,
+        }
+    });
+    // A long dash set apart is a label's separator; joined to the figure it may be a minus.
+    let joined = before.last().is_some_and(|c| read(*c).is_some());
     let loose_dash = count == 1
         && sign == Some(Sign::Dash)
-        && !stop.is_some_and(|c| c.is_numeric() || matches!(c, '%' | ')'));
-    let after = text.get(end).is_some_and(|c| read(*c) == Some(Sign::Minus))
-        && !text.get(end + 1).is_some_and(|c| c.is_numeric());
+        && !after_figure
+        && (joined || !nearest.is_some_and(long_dash));
     Bound {
-        sign,
-        flip: count == 1 && sign == Some(Sign::Minus) && !read_negative,
-        held: count > 1 || (count == 1 && read_negative) || apart || after,
+        sign: if operator { None } else { sign },
+        flip: count == 1 && sign == Some(Sign::Minus) && !read_negative && !operator,
+        held: count > 1 || (count == 1 && read_negative && !operator) || apart || after,
         loose_dash,
     }
 }
