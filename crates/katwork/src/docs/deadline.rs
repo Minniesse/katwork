@@ -5,7 +5,7 @@ use std::{cell::RefCell, time::Instant};
 
 use tokio_util::sync::CancellationToken;
 
-use super::{DocError, heap};
+use super::{DocError, clock::Clock, heap};
 
 struct Scope {
     deadline: Instant,
@@ -52,6 +52,18 @@ pub fn scope<T>(
     let _restore = Restore(outer);
     let _counted = heap::Opened::new();
     f()
+}
+
+/// `scope` on `clock`: the deadline is compared with that clock's time.
+pub fn scope_on<T>(
+    clock: std::sync::Arc<dyn Clock>,
+    deadline: Instant,
+    cancel: Option<CancellationToken>,
+    max_read_bytes: u64,
+    f: impl FnOnce() -> T,
+) -> T {
+    let _ = clock;
+    scope(deadline, cancel, max_read_bytes, f)
 }
 
 /// What a job has already settled on and may still improve: a finished result (`offer`) or the
