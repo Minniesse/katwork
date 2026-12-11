@@ -104,12 +104,13 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
         let field = Source::read(&[(text, strong)], ctx).ok()?;
         Some(subject::check_date(&subject.words, &[], &field, true))
     };
+    let not_bound = || Miss {
+        verdict: CheckVerdict::Inconclusive,
+        code: "subject_not_in_source",
+        detail: json!({"reason": "date_not_bound"}),
+    };
     let bound = || -> Result<(), Miss> {
-        let mut result = Err(Miss {
-            verdict: CheckVerdict::Inconclusive,
-            code: "subject_not_in_source",
-            detail: json!({"reason": "date_not_bound"}),
-        });
+        let mut result = Err(not_bound());
         if serial.as_ref().is_some_and(same) {
             result = met();
         }
@@ -156,11 +157,6 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
         }
         let quote_diffs: Vec<&Found<DateValue>> =
             scan.dates.iter().filter(|d| differs(d)).collect();
-        let not_bound = || Miss {
-            verdict: CheckVerdict::Inconclusive,
-            code: "subject_not_in_source",
-            detail: json!({"reason": "date_not_bound"}),
-        };
         if quote_diffs.is_empty() {
             // A cell's serial is a fact about the whole cell; a date in a header fact is a fact
             // about that header only.
@@ -168,17 +164,12 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                 return met();
             }
             let mut result = Err(not_bound());
-            for (text, strong) in scan.fields.iter().skip(1) {
-                if !strong
-                    || !find_dates(text, ctx)
-                        .unwrap_or_default()
-                        .iter()
-                        .any(differs)
-                {
+            for (k, (text, strong)) in scan.fields.iter().enumerate().skip(1) {
+                if !strong || !field_dates[k].iter().any(differs) {
                     continue;
                 }
-                if let Ok(own) = Source::read(&[(text, *strong)], ctx) {
-                    result = subject::check_date(&subject.words, &[], &own, true);
+                if let Some(read) = field_meets(text, *strong) {
+                    result = read;
                 }
                 if result.is_ok() {
                     break;
@@ -187,11 +178,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
             return result;
         }
         let lent = lending(&differs);
-        let mut result = Err(Miss {
-            verdict: CheckVerdict::Inconclusive,
-            code: "subject_not_in_source",
-            detail: json!({"reason": "date_not_bound"}),
-        });
+        let mut result = Err(not_bound());
         for d in quote_diffs {
             if let Some(read) = owned(d, &lent) {
                 result = read;
