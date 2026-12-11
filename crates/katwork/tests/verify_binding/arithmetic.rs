@@ -3,6 +3,8 @@
 use super::cases::cases;
 use super::harness::{Case, Want, derived, meets, q};
 use katwork::evidence::claim::DeriveOp;
+use katwork::evidence::scan_ctx;
+use katwork::evidence::verify::check_claim;
 use katwork::evidence::verify::{Basis, CheckMethod};
 
 const ARITH: Want = Want::Pass(CheckMethod::Arithmetic, Basis::Derived);
@@ -64,11 +66,11 @@ fn percent_level_difference_in_points() {
     rows_meet(&["T26"]);
     rows(vec![
         (
-            "a fall in points is a fall",
+            "a fall in points over a rise contradicts",
             vec!["margin 10%", "margin 15%"],
             DeriveOp::Difference,
             "margin decreased 5 pp",
-            Want::Held("arithmetic_mismatch"),
+            Want::Fails("arithmetic_mismatch"),
         ),
         (
             "a rise in points",
@@ -106,4 +108,28 @@ fn operand_dimensions_must_match() {
             Want::Held("operand_units_differ"),
         ),
     ]);
+}
+
+#[test]
+fn arithmetic_detail_names_each_operands_owner() {
+    let c = derived(
+        "revenue total 30",
+        DeriveOp::Sum,
+        vec![q("revenue 10"), q("revenue 20")],
+    );
+    let all = check_claim(&c, &scan_ctx());
+    let arithmetic = all
+        .iter()
+        .find(|o| o.method == CheckMethod::Arithmetic)
+        .expect("an arithmetic check");
+    let owners = &arithmetic.detail["operand_owners"];
+    assert_eq!(owners.as_array().map(Vec::len), Some(2), "{owners}");
+    assert_eq!(owners[0]["value"], serde_json::json!([8, 10]));
+    assert_eq!(owners[0]["label"], serde_json::json!([0, 8]));
+    assert_eq!(owners[1]["value"], serde_json::json!([8, 10]));
+    // The compared values keep their key.
+    assert_eq!(
+        arithmetic.detail["operands"],
+        serde_json::json!(["10", "20"])
+    );
 }
