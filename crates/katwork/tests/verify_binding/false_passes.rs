@@ -221,3 +221,22 @@ fn a_thai_points_word_joined_to_a_percent_word_is_points() {
         );
     }
 }
+
+#[test]
+fn a_reporting_word_before_the_figure_does_not_hide_a_conflict() {
+    never_passes(
+        "label-side reporting words",
+        &number(
+            "revenue 1250",
+            "revenue as reported 1,250; revenue as announced 1,300",
+        ),
+    );
+}
+
+#[test]
+fn a_joined_other_reading_of_the_same_fact_is_unresolved() {
+    never_passes(
+        "a series of other readings",
+        &number("revenue 1250", "revenue 1,250; revenue 1,300 or 1,400"),
+    );
+}
