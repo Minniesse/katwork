@@ -535,10 +535,6 @@ const CHANGED_PROBES: &[(&str, &str)] = &[
         "a Difference whose direction word goes the other way is contradicted (arithmetic_mismatch), once the subject binds (ruled)",
     ),
     (
-        "N-D5",
-        "a Difference whose direction word goes the other way is contradicted (arithmetic_mismatch), once the subject binds (ruled)",
-    ),
-    (
         "CX1a",
         "an operand cut from a range (`revenue 10 to 12`) is no standalone operand (operand_missing)",
     ),
@@ -764,7 +760,7 @@ fn probes_hold_against_2ae830c() {
             now_st == "Failed" || unfailed.contains(id_s)
         } else if now_st == "Failed" {
             // Only the ruled Difference contradictions: a probe never starts to fail otherwise.
-            ["J5", "N-D2", "N-D3", "N-D5"].contains(&id_s)
+            ["J5", "N-D2", "N-D3"].contains(&id_s)
         } else {
             match tag {
                 'F' if was_st == "Passed" => now_st != "Passed" || still.contains(id_s),

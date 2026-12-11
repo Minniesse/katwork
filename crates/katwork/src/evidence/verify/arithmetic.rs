@@ -246,8 +246,16 @@ pub(super) fn check(
         DeriveOp::Difference if increase || decrease => {
             let rose = values[1] > values[0];
             let fell = values[1] < values[0];
-            // The change goes the other way from the word: contradicted once the rest binds.
+            // The size of a change carries no sign of its own beside a direction word.
+            if value.effective.is_sign_negative() {
+                return open("arithmetic_mismatch", json!({"reason": "direction"}));
+            }
+            // The change goes the other way from the word: contradicted once the rest binds,
+            // that is when the size is the change's size (R13); any other size stays held.
             wrong_way = (increase && !rose) || (decrease && !fell);
+            if wrong_way && round_to(result.abs(), value.exp) != Some(value.effective) {
+                return open("arithmetic_mismatch", json!({"reason": "direction"}));
+            }
             (value.effective, result.abs())
         }
         _ => (value.effective, result),

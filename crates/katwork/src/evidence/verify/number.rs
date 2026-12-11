@@ -76,11 +76,11 @@ impl Qty {
                     .checked_sub(1)
                     .and_then(|before| text.get(before as usize))
                     .is_some_and(|c| matches!(c, '-' | '\u{2212}' | '\u{2013}')),
-            plus: n
-                .start
-                .checked_sub(1)
-                .and_then(|before| text.get(before as usize))
-                .is_some_and(|c| *c == '+'),
+            // An explicit plus, with spaces or as the full-width sign, stands just before it.
+            plus: text
+                .get(..n.start as usize)
+                .and_then(|before| before.iter().rev().find(|c| !c.is_whitespace()))
+                .is_some_and(|c| matches!(c, '+' | '\u{ff0b}')),
         })
     }
 }
@@ -1139,17 +1139,15 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
             // Two complete readings of the same fact with other values hold the claim open: the
             // same owned label and post, whose own parts meet the claim's subject too.
             if eligible && let Some(i) = s.index {
-                // The fact a figure states: its owned label and post without the report's own
-                // words (`as reported`).
-                let key = |index: usize| -> Option<(String, String)> {
+                // The fact a figure states: its owned label (R17). Words after the figure
+                // (`as reported`, `in Europe`) are not in the key; another entity or period is
+                // told apart by the claim's own words, which each reading must meet too.
+                let key = |index: usize| -> Option<String> {
                     let sides = scan.part(index)?;
-                    let text = |span: Option<(usize, usize)>| {
-                        span.map_or_else(String::new, |span| {
-                            steps(span.1.saturating_sub(span.0));
-                            bind::fact::without_reporting(&match_key(&scan.text(span)).text)
-                        })
-                    };
-                    Some((text(label_span(&sides)), text(post_span(&sides))))
+                    label_span(&sides).map(|span| {
+                        steps(span.1.saturating_sub(span.0));
+                        match_key(&scan.text(span)).text
+                    })
                 };
                 let mine_key = key(i);
                 // Every other figure of the same fact is read, however many other figures lie
@@ -1157,7 +1155,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                 // more readings than the budget stays open.
                 let same_fact: Vec<(&Qty, usize)> = sources
                     .iter()
-                    .filter(|t| !t.ambiguous && relate(&value, t) != Rel::Equal)
+                    .filter(|t| relate(&value, t) != Rel::Equal)
                     .filter_map(|t| t.index.map(|j| (t, j)))
                     .filter(|(_, j)| key(*j) == mine_key)
                     .collect();

@@ -190,11 +190,23 @@ fn a_thai_points_word_ends_at_a_boundary() {
 fn an_unlisted_direction_word_never_passes_a_wrong_change() {
     // `falls` and the like are no listed direction word; the claim's word is then a subject word
     // the operands do not hold, so the claim is held (pinned: a rise called a fall never passes).
-    for word in ["falls", "dropped", "drops", "declined", "down", "reduced", "ลดลง"] {
+    for word in [
+        "falls",
+        "dropped",
+        "drops",
+        "declined",
+        "down",
+        "reduced",
+        "ลดลง",
+    ] {
         let text = format!("sales {word} 50%");
         never_passes(
             word,
-            &derived(&text, DeriveOp::PercentChange, vec![q("sales 20"), q("sales 30")]),
+            &derived(
+                &text,
+                DeriveOp::PercentChange,
+                vec![q("sales 20"), q("sales 30")],
+            ),
         );
     }
 }

@@ -81,14 +81,24 @@ pub(in crate::evidence::verify) fn suffix(text: &[char], from: usize) -> Option<
     let (word, dimension) = WORDS.iter().find(|(w, _)| starts_with(text, at, w))?;
     let end = at + word.chars().count();
     // A word of letters ends at a non-letter: `pointsman` and `ppm` are no unit.
+    // A Thai word ends before the next Thai letter too (`จุดหมาย` is no points word).
     let thai = !word.is_ascii();
-    (thai || text.get(end).is_none_or(|c| !c.is_alphanumeric())).then_some((*dimension, end))
+    let letter = |c: &char| {
+        if thai {
+            ('\u{0e01}'..='\u{0e4e}').contains(c)
+        } else {
+            c.is_alphanumeric()
+        }
+    };
+    text.get(end)
+        .is_none_or(|c| !letter(c))
+        .then_some((*dimension, end))
 }
 
 /// What follows the figure ending at `end`: a percent sign or word, then a `-` or spaces, may
 /// stand between it and the word (`2.5%-pts`, `2.5 percent points`).
 pub(in crate::evidence::verify) fn per_after(text: &[char], end: usize) -> Per {
-    steps(48);
+    steps(WINDOW);
     suffix(text, end).map_or(Per::Unit, |(per, _)| per)
 }
 

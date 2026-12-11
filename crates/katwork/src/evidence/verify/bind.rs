@@ -31,7 +31,6 @@ pub(super) fn step() {
     steps(1);
 }
 
-pub(super) mod fact;
 mod gaps;
 pub(super) mod points;
 pub(super) use gaps::Through;
@@ -574,7 +573,14 @@ pub(super) fn bind(
             anchor_of[found] = at;
         }
     }
-    let figure_anchor: Vec<usize> = figs.iter().map(|f| anchor_of[f.found]).collect();
+    let figure_anchor: Vec<usize> = figs
+        .iter()
+        .map(|f| {
+            let at = anchor_of[f.found];
+            assert_ne!(at, usize::MAX, "every figure has an anchor");
+            at
+        })
+        .collect();
     // The first and last figure of the joined series each figure belongs to, in two passes.
     let joins = |k: usize| anchors[figure_anchor[k]].joins_next.is_some();
     let mut chain: Vec<(usize, usize)> = (0..figs.len()).map(|k| (k, k)).collect();
