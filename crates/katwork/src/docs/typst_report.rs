@@ -17,9 +17,12 @@ use typst::visualize::Geometry;
 use typst_layout::PagedDocument;
 use typst_pdf::{PdfOptions, PdfStandard, PdfStandards, Timestamp};
 
+mod ladder;
 mod typst_draw;
 
 pub use typst_draw::OwnPdf;
+
+use ladder::{MAX_KEEP_RETRIES, last_resort, settle};
 
 use super::pdf_layer::StrayMarks;
 use super::{
@@ -1981,44 +1984,6 @@ fn retry_once(
     .unwrap_or(Err(DocError::Internal))
 }
 
-/// The result of `render_pdf_report` once a retry (or the last resort) has ended without growing
-/// the kept rows: a render stands, and so does a cancellation (the caller asked to stop). Any
-/// other error of the retry, a named limit or the deadline included, is the retry's own doing, so
-/// the first render's error is the answer. The pool's deadline and cancel token still act at
-/// their next check.
-fn settle(
-    first: Result<Rendered, DocError>,
-    second: Result<Rendered, DocError>,
-) -> Result<Rendered, DocError> {
-    match second {
-        Ok(done) => Ok(done),
-        Err(DocError::Cancelled) => Err(DocError::Cancelled),
-        Err(_) => first,
-    }
-}
-
-/// The most renders of narrow retries (kept rows added as failures implicate them)
-/// `render_pdf_report` makes after main's layout failed. The last resort adds one more render of
-/// its own; every render is up to four draws (`render_once`), so a report costs at most 24.
-const MAX_KEEP_RETRIES: usize = 4;
-
-/// The rows the last resort keeps whole: every cited row of the tables `keep` has a row of, so
-/// that no table the failure did not touch changes. `None` when that is the set `tried` (the last
-/// retry) already: the draw would repeat it.
-fn last_resort(
-    cited: &BTreeSet<(usize, usize)>,
-    keep: &BTreeSet<(usize, usize)>,
-    tried: &BTreeSet<(usize, usize)>,
-) -> Option<BTreeSet<(usize, usize)>> {
-    let groups: BTreeSet<usize> = keep.iter().map(|&(group, _)| group).collect();
-    let last: BTreeSet<(usize, usize)> = cited
-        .iter()
-        .filter(|(group, _)| groups.contains(group))
-        .copied()
-        .collect();
-    (last != *tried).then_some(last)
-}
-
 /// The `(group, row)` of every table row of `blocks` (the laid-out report) with a cited cell.
 fn cited_rows(blocks: &[Value]) -> BTreeSet<(usize, usize)> {
     let mut out = BTreeSet::new();
@@ -2845,21 +2810,6 @@ mod tests {
         assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
         assert_eq!(kept, [BTreeSet::from([(0, 0)])]);
         assert_eq!(draws, 4, "main's layout and the retry, two draws each");
-    }
-
-    #[test]
-    fn the_last_resort_keeps_whole_only_the_cited_rows_of_the_tables_that_needed_a_row() {
-        let cited: BTreeSet<(usize, usize)> =
-            [(0, 1), (0, 2), (0, 3), (1, 0), (1, 4), (2, 0)].into();
-        let keep: BTreeSet<(usize, usize)> = [(0, 1), (1, 0)].into();
-        let tried: BTreeSet<(usize, usize)> = [(0, 1)].into();
-        assert_eq!(
-            last_resort(&cited, &keep, &tried),
-            Some([(0, 1), (0, 2), (0, 3), (1, 0), (1, 4)].into())
-        );
-        // Everything the last resort would keep is what the last retry kept: no draw.
-        let tried: BTreeSet<(usize, usize)> = [(0, 1), (0, 2), (0, 3)].into();
-        assert_eq!(last_resort(&cited, &[(0, 2)].into(), &tried), None);
     }
 
     #[test]
