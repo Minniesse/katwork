@@ -278,8 +278,8 @@ async fn release_and_drain(pool: &sqlx::PgPool, holder: &mut sqlx::PgConnection)
 /// the record drop their requests while queued, and a backend queued on a row lock does not notice
 /// a closed socket, so both are still in the queue while the blocker holds; the test looks once
 /// the run is over, with no sampling. A slot with no reserve, or a record given the pass's
-/// deadline, never starts the record, and a second `verify_version` in its place never reports (#244,
-/// #328).
+/// deadline, never starts the record, and a second `verify_version` in its place never reports
+/// (#244, #328).
 #[sqlx::test(migrations = "./migrations")]
 async fn a_cut_off_output_gets_its_reserve_to_record_unavailable(
     opts: PgPoolOptions,
@@ -340,7 +340,9 @@ async fn a_cut_off_output_gets_its_reserve_to_record_unavailable(
         let attempt = tokio::select! {
             biased;
             attempt = attempts.recv() => attempt.expect("the record reported its start"),
-            ended = &mut run => panic!("the run ended ({ended:?}) without the record taking its lock"),
+            ended = &mut run => {
+                panic!("the run ended ({ended:?}) without the record taking its lock")
+            }
         };
         // The deadline the record was handed, not the time the caller resumed.
         assert_eq!(
