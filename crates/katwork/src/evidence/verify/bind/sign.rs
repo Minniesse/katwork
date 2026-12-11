@@ -13,7 +13,7 @@ pub(in crate::evidence::verify) enum Sign {
 
 fn read(c: char) -> Option<Sign> {
     match c {
-        '+' | '\u{ff0b}' => Some(Sign::Plus),
+        '+' | '\u{ff0b}' | '\u{2795}' | '\u{fe62}' => Some(Sign::Plus),
         '\u{2212}' | '\u{ff0d}' | '\u{2796}' | '\u{2d7}' => Some(Sign::Minus),
         '-' | '\u{2013}' | '\u{2012}' | '\u{2010}' | '\u{2011}' | '\u{fe63}' => Some(Sign::Dash),
         _ => None,
@@ -25,7 +25,12 @@ fn gap(c: char) -> bool {
     c.is_whitespace()
         || matches!(
             c,
-            '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{ad}' | '\u{feff}'
+            '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{ad}'
+                | '\u{feff}'
         )
 }
 
