@@ -111,8 +111,8 @@ impl Budget for Scoped {
 }
 
 /// The most renders of narrow retries (kept rows added as failures implicate them)
-/// `render_pdf_report` makes after main's layout failed. The last resort adds one more render of
-/// its own; every render is up to four draws (`render_once`), so a report costs at most 24.
+/// `climb` makes after main's layout failed. The last resort adds one more render of
+/// its own; every render is up to four draws (`Ladder::render`), so a report costs at most 24.
 pub(super) const MAX_KEEP_RETRIES: usize = 4;
 
 /// The parameters of the last draw whose document `scan` read (`fixed`, `need`, `whole`, the kept
@@ -206,7 +206,7 @@ impl Ladder<'_> {
         // refused for a limit main's breaks can pass (a line over a table rule or the page, the page
         // cap, the output size) and a name would be cut otherwise, main's breaks are the last
         // fallback, so the change only adds successes. At most four draws: two per attempt. The
-        // retries of `render_pdf_report` (a split cited row, `MAX_KEEP_RETRIES` of them and a last
+        // retries of `climb` (a split cited row, `MAX_KEEP_RETRIES` of them and a last
         // resort) each make a render of their own, so a report that needs them costs at most six
         // renders: 24 draws.
         let drawn = match self.attempt(false, keep) {
@@ -388,7 +388,7 @@ impl Ladder<'_> {
     }
 }
 
-/// The result of `render_pdf_report` once a retry (or the last resort) has ended without growing
+/// The result of `climb` once a retry (or the last resort) has ended without growing
 /// the kept rows: a render stands, and so does a cancellation (the caller asked to stop). Any
 /// other error of the retry, a named limit or the deadline included, is the retry's own doing, so
 /// the first render's error is the answer. The pool's deadline and cancel token still act at
