@@ -362,7 +362,7 @@ def strip_rust(text):
 def mod_items(text):
     """[(name, [attribute body], brace depth)] for each `mod name;` item, with its whole outer attribute list."""
     items = []
-    for m in re.finditer(r'\bmod\s+(\w+)\s*;', text):
+    for m in re.finditer(r'\bmod\s+(?:r#)?(\w+)\s*;', text):
         head = re.sub(r'(?:pub(?:\s*\([^)]*\))?\s*)$', '', text[:m.start()].rstrip()).rstrip()
         attrs = []
         while head.endswith(']'):
@@ -372,36 +372,82 @@ def mod_items(text):
                 if depth == 0:
                     break
                 j -= 1
-            if j < 1 or head[j - 1] != '#':
+            if j < 1:
+                break
+            before = head[:j].rstrip()   # a comment between # and [ is blanked, so allow whitespace
+            if not before.endswith('#'):
                 break
             attrs.append(head[j + 1:-1])
-            head = head[:j - 1].rstrip()
+            head = before[:-1].rstrip()
         prefix = text[:m.start()]
         items.append((m.group(1), attrs, prefix.count('{') - prefix.count('}')))
     return items
 
 
-def alias_errors(ctx, f, src_files, pillars):
+def cfg_attr_sets_path(body):
+    """True when a cfg_attr body may apply a `path` attribute (its predicate does not count)."""
+    inner = body.strip()[len('cfg_attr'):].strip()
+    if not (inner.startswith('(') and inner.endswith(')')):
+        return True   # unknown shape: fail safe
+    parts, depth, cur = [], 0, ''
+    for ch in inner[1:-1]:
+        depth += (ch == '(') - (ch == ')')
+        if ch == ',' and depth == 0:
+            parts.append(cur)
+            cur = ''
+        else:
+            cur += ch
+    parts.append(cur)
+    for part in parts[1:]:
+        word = re.match(r'\s*(\w+)', part)
+        if word is None or word.group(1) == 'cfg_attr':
+            if re.search(r'\bpath\b', part):
+                return True
+        elif word.group(1) == 'path':
+            return True
+    return False
+
+
+def path_values(attrs, strings):
+    """Each path attribute of a module as its string, or None where it cannot be read."""
+    paths = []
+    for body in attrs:
+        word = re.match(r'\s*(\w+)', body)
+        if word and word.group(1) == 'path':
+            m = re.fullmatch(r'\s*path\s*=\s*"@(\d+)@"\s*', body)
+            paths.append(strings[int(m.group(1))] if m else None)
+        elif word and word.group(1) == 'cfg_attr' and cfg_attr_sets_path(body):
+            paths.append(None)
+    return paths
+
+
+def alias_targets(ctx, src_files):
+    """Source files that some other file reaches through a #[path] attribute."""
+    targets = set()
+    for f in src_files:
+        text, strings = strip_rust(ctx.read(os.path.join(ctx.root, f)) or '')
+        for _, attrs, _ in mod_items(text):
+            for value in path_values(attrs, strings):
+                if value is not None:
+                    targets.add(os.path.normpath(os.path.join(os.path.dirname(f), value)))
+    return targets
+
+
+def alias_errors(ctx, f, src_files, pillars, targets=()):
     """Errors for `#[path]` modules of source file f whose tests the generated filter would not select."""
     errors = []
     text, strings = strip_rust(ctx.read(os.path.join(ctx.root, f)) or '')
     package = next((n for n, d in ctx.dirs.items() if f.startswith(d + '/src/')), None)
     top_of_file = os.path.basename(f) in ('lib.rs', 'main.rs')
+    top_of_file_bin = os.path.basename(f) == 'main.rs'   # a bin target: the lib filter (kind(=lib)) never selects it
     for name, attrs, depth in mod_items(text):
-        paths = []
-        for body in attrs:
-            word = re.match(r'\s*(\w+)', body)
-            if word and word.group(1) == 'path':
-                m = re.fullmatch(r'\s*path\s*=\s*"@(\d+)@"\s*', body)
-                paths.append(strings[int(m.group(1))] if m else None)
-            elif word and word.group(1) == 'cfg_attr' and re.search(r'\bpath\b', body):
-                paths.append(None)
+        paths = path_values(attrs, strings)
         if not paths:
             continue
-        if paths[0] is None or len(paths) > 1 or depth:
+        if paths[0] is None or len(paths) > 1 or depth or f in targets:
             errors.append(f'{f}: cannot compute which tests `mod {name}` with a #[path] attribute runs '
-                          '(a cfg_attr path, several path attributes, or a declaration inside a block); '
-                          'declare it as a plain `mod`')
+                          '(a cfg_attr path, several path attributes, a declaration inside a block, or a file '
+                          'that is itself reached through #[path]); declare it as a plain `mod`')
             continue
         target = os.path.normpath(os.path.join(os.path.dirname(f), paths[0]))
         if target not in src_files or not ctx.test_attr.search(ctx.read(os.path.join(ctx.root, target)) or ''):
@@ -412,7 +458,7 @@ def alias_errors(ctx, f, src_files, pillars):
             continue   # a full run covers it
         for owner in sorted(owners):
             p = pillars.get(owner, {})
-            if package in p.get('packages', []) or (package == 'katwork' and top in p.get('lib_modules', [])):
+            if package in p.get('packages', []) or (package == 'katwork' and not top_of_file_bin and top in p.get('lib_modules', [])):
                 continue
             errors.append(f'{f} declares #[path = "{paths[0]}"] into src, so tests of {target} run as `{top}::` '
                           f'but pillar {owner} filters on {", ".join(p.get("lib_modules", [])) or "no lib module"}; '
@@ -494,8 +540,9 @@ def check(ctx):
             errors.append(f"lib test module {mod}:: (file {f}) is owned by {', '.join(sorted(owner_of[f]))} "
                           f"but listed in lib_modules of {', '.join(listed_mods.get(mod, [])) or 'no pillar'}")
     # a #[path] module into src: its tests get the declared name, which only the owning pillar's filter may miss
+    targets = alias_targets(ctx, src_files)
     for f in sorted(src_files):
-        errors += alias_errors(ctx, f, src_files, pillars)
+        errors += alias_errors(ctx, f, src_files, pillars, targets)
     # import edges: a pillar's tests or sources use a module another pillar owns
     crates = set(crate_of)
     users = []
