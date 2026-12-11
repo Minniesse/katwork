@@ -545,8 +545,6 @@ YML
 put pkgcall callee.yml <<'YML'
 name: callee
 on: workflow_call
-permissions:
-  contents: read
 jobs:
   x:
     runs-on: ubuntu-latest
