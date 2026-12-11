@@ -536,6 +536,7 @@ pub async fn record_unavailable(
     db::guarded(env.pool, async |conn| {
         let mut tx = conn.begin().await?;
         db::set_lock_timeout(&mut tx, env.lock_timeout).await?;
+        test_hooks::record_attempt(&mut tx, env.deadline).await;
         if let Some(f) = &env.fence {
             fence::check(&mut tx, f).await?;
         }
@@ -776,6 +777,47 @@ pub mod test_hooks {
     #[doc(hidden)]
     pub async fn pause_after_step_1<F: Future>(gate: Gate, fut: F) -> F::Output {
         AFTER_STEP_1.scope(gate, fut).await
+    }
+
+    /// What the `unavailable` write reports when it starts: the deadline it was given and the
+    /// backend its transaction runs on.
+    #[doc(hidden)]
+    #[derive(Clone, Copy, Debug)]
+    pub struct RecordAttempt {
+        pub deadline: Option<tokio::time::Instant>,
+        pub backend_pid: i32,
+    }
+
+    tokio::task_local! {
+        static RECORD_OBSERVER: tokio::sync::mpsc::UnboundedSender<RecordAttempt>;
+    }
+
+    /// Runs `fut` with the `unavailable` write reporting its start to `tx`, for it alone. Without
+    /// it the report is skipped, so nothing changes for a caller that does not observe.
+    #[doc(hidden)]
+    pub async fn observe_record_attempts<F: Future>(
+        tx: tokio::sync::mpsc::UnboundedSender<RecordAttempt>,
+        fut: F,
+    ) -> F::Output {
+        RECORD_OBSERVER.scope(tx, fut).await
+    }
+
+    pub(super) async fn record_attempt(
+        conn: &mut sqlx::PgConnection,
+        deadline: Option<tokio::time::Instant>,
+    ) {
+        let Ok(tx) = RECORD_OBSERVER.try_with(Clone::clone) else {
+            return;
+        };
+        let backend_pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(conn)
+            .await
+            .unwrap_or(0);
+        // A closed channel means the observer is gone; the write goes on regardless.
+        let _ = tx.send(RecordAttempt {
+            deadline,
+            backend_pid,
+        });
     }
 
     /// Runs `fut` with a pause after step 2 (the sources read and bound), for it alone.
