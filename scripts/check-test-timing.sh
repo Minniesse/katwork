@@ -51,6 +51,12 @@ DUR = re.compile(r'\bDuration::(from_millis|from_secs_f32|from_secs_f64|from_sec
                  r'|from_nanos|new)\s*\(')
 ZERO = re.compile(r'\bDuration::ZERO\b')
 AHEAD = re.compile(r"\+\s*interval\s*'\s*(\d+(?:\.\d+)?)\s*(milliseconds?|ms|seconds?|secs?|s)\s*'", re.I)
+# A real-time wait: a clock-bound call that only a paused clock (or the allow list) excuses.
+REALTIME = re.compile(r'(?<![\w.])(?:(?:tokio::time::|time::|thread::|std::thread::)?'
+                      r'(?:sleep|sleep_until|timeout|timeout_at)\s*\(|Instant::now\s*\(\s*\)\s*\+)'
+                      r'|\.(?:recv_timeout|wait_timeout|wait_timeout_while|park_timeout)\s*\(')
+PAUSED = re.compile(r'\bstart_paused\b|\btime::pause\s*\(|\bpause\s*\(\s*\)')
+REALTIME_ON = True  # the self-test turns it off for the fixtures of the duration rules
 ADVANCE = re.compile(r'\badvance(?:_by)?\s*\(')
 CMP = r'(?:<=|>=|==|!=|<|>)'
 E_DIRECT = re.compile(r'\belapsed\(\)(?:\s*\.\s*(?:as_\w+|subsec_\w+)\(\s*\))?\s*' + CMP + r'(?![>=])')
@@ -291,6 +297,25 @@ def hits_in(rel, raw):
         stmts[a] = (a, b)
     for a, b in stmts.values():
         found.append((a, 'elapsed', collapse(code[a:b + 1] if code[b] == ';' else code[a:b])[:160], (a, b)))
+    for m in ():  # TEMP: rule lands in the next commit
+        if m.group(0).startswith('fn') or re.search(r'\bfn\s+\Z', code[max(0, m.start() - 8):m.start()]):
+            continue
+        o = owner(m.start())
+        if o is None:
+            continue
+        # the fn's attributes sit before `fn`: look back over them for start_paused
+        head = code[max(0, o[0] - 300):o[0]]
+        head = head[head.rfind('}') + 1:] if '}' in head else head
+        if PAUSED.search(head + code[o[0]:o[1] + 1]):
+            continue
+        if 'Instant' in m.group(0):
+            end = statement(code, m.start())[1]
+        else:
+            end = match_close(code, m.end() - 1, '(', ')')
+        found.append((m.start(), 'realtime', collapse(code[m.start():end + 1])[:160], (m.start(), end)))
+    # A real-time call is not reported again for a hit inside it: that hit has its own entry.
+    found = [h for h in found if h[1] != 'realtime' or not any(
+        o is not h and o[1] != 'realtime' and h[3][0] <= o[0] <= h[3][1] for o in found)]
     # An elapsed statement already holds the Durations inside it.
     keep = [h for h in found if h[1] == 'elapsed' or not any(
         e[1] == 'elapsed' and e[3][0] <= h[0] <= e[3][1] for e in found)]
@@ -391,7 +416,9 @@ def reason(h):
 
 
 def self_test(cases):
+    global REALTIME_ON
     failures = []
+    REALTIME_ON = False
     with tempfile.TemporaryDirectory() as tmp:
         for n, (name, files, expected) in enumerate(cases):
             root = pathlib.Path(tmp, f'c{n}')
@@ -437,12 +464,22 @@ def self_test(cases):
         allow.write_text(entry.split('\t')[0] + '\n')
         if not check(root, allow)[1]:
             failures.append('an entry without a reason was accepted')
+    REALTIME_ON = True
+    for name, files, expected in REALTIME_CASES:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for rel, text in files.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(text)
+            new, _ = check(root, root / 'none.txt')
+            if len(new) != expected:
+                failures.append(f'{name}: expected {expected} hits, got {len(new)}: {new}')
     if failures:
         print('check-test-timing self-test FAILED:', file=sys.stderr)
         for f in failures:
             print('  ' + f, file=sys.stderr)
         return 1
-    print(f'check-test-timing self-test ok ({len(cases)} fixtures, allow-list rules)')
+    print(f'check-test-timing self-test ok ({len(cases) + len(REALTIME_CASES)} fixtures, allow-list rules)')
     return 0
 
 
@@ -556,6 +593,42 @@ CASES = [
     ('SQL lease put 1 s in the past', snippet("""sqlx::query("UPDATE l SET e=now()-interval '1 second'");"""), 0),
     ('SQL interval in a comment', snippet("// e=now()+interval '1 second'"), 0),
     ('the operand of advance is skipped', snippet('tokio::time::advance(Duration::from_millis(50)).await;'), 0),
+]
+
+# Real-time waits (#334). Run with REALTIME_ON; the fixtures above test the duration rules alone.
+OLD_315 = """#[test]
+fn held_retry() {
+    let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+    hook(move || {
+        let _ = held_tx.send(());
+        let _ = job_release.recv_timeout(std::time::Duration::from_secs(120));
+    });
+    let held = tokio::task::spawn_blocking(move || {
+        held_rx.recv_timeout(std::time::Duration::from_secs(120))
+    });
+}
+"""
+REALTIME_CASES = [
+    ('the original #315 hold waits (recv_timeout of 120 s) are flagged', {'crates/x/tests/t.rs': OLD_315}, 2),
+    ('a long tokio timeout without a paused clock is flagged', snippet(
+        'tokio::time::timeout(Duration::from_secs(60), rx).await.unwrap();'), 1),
+    ('a long tokio sleep without a paused clock is flagged', snippet('tokio::time::sleep(Duration::from_secs(30)).await;'), 1),
+    ('a thread sleep is flagged', snippet('std::thread::sleep(Duration::from_secs(30));'), 1),
+    ('a deadline built from Instant::now is flagged', snippet('let deadline = Instant::now() + LIMIT;'), 1),
+    ('a bare timeout call is flagged', snippet('timeout(LIMIT, rx).await.unwrap();'), 1),
+    ('a builder method named timeout is not a wait', snippet('let c = Client::builder().timeout(LIMIT);'), 0),
+    ('start_paused excuses the waits of its test', {'crates/x/tests/t.rs':
+        '#[tokio::test(start_paused = true)]\nasync fn t() {\n    tokio::time::timeout(LIMIT, rx).await.unwrap();\n}\n'}, 0),
+    ('tokio::time::pause in the body excuses the waits', snippet(
+        'tokio::time::pause(); tokio::time::timeout(LIMIT, rx).await.unwrap();'), 0),
+    ('start_paused on another test does not excuse this one', {'crates/x/tests/t.rs':
+        '#[tokio::test(start_paused = true)]\nasync fn a() {}\n#[tokio::test]\nasync fn b() {\n'
+        '    tokio::time::timeout(LIMIT, rx).await.unwrap();\n}\n'}, 1),
+    ('a wait in production code is not scanned', {'crates/x/src/lib.rs':
+        'fn p() { tokio::time::timeout(LIMIT, rx); }\n'}, 0),
+    ('a wait with a short literal is one hit, not two', snippet(
+        'tokio::time::timeout(Duration::from_millis(50), rx).await.unwrap();'), 1),
+    ('a wait in a comment', snippet('// tokio::time::timeout(LIMIT, rx)'), 0),
 ]
 
 
