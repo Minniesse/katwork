@@ -166,12 +166,17 @@ def load(path, out):
     return doc
 
 
-def check_workflow(doc, name, root, out, inherited=None, stack=()):
+def check_workflow(doc, name, root, out, inherited=None, stack=(), held=None):
     jobs = doc.get("jobs") or {}
     is_image = name == "craft-image.yml"
     if name == "craft-image.yaml":
         out.append(f"{name}: craft-image.yaml is reserved: the publisher lives in craft-image.yml alone")
     group = check_concurrency(name, doc.get("concurrency"), out)
+    if held and group is not None and str(group).strip().lower() == held:
+        out.append(f"{name}: its workflow group is the one its caller job already holds")
+    ev0 = events(doc)
+    if is_image and ev0 is not None and "workflow_call" in ev0:
+        out.append(f"{name}: craft-image.yml must not be callable (the publisher is not reusable)")
     if is_image and jobs:
         if group != CRAFT_GROUP:
             out.append(f"{name}: needs a concurrency block with group {CRAFT_GROUP}")
@@ -183,7 +188,7 @@ def check_workflow(doc, name, root, out, inherited=None, stack=()):
             out.append(f"{where}: not a mapping")
             continue
         job_group = check_concurrency(where, body.get("concurrency"), out)
-        if job_group is not None and job_group == group:
+        if job_group is not None and group is not None and str(job_group).strip().lower() == str(group).strip().lower():
             out.append(f"{where}: requests the concurrency group its workflow already holds, so it would wait on its own slot")
         if job in CRAFT_JOBS and not is_image and job_group != CRAFT_GROUP:
             out.append(f"{where}: needs a job concurrency block with group {CRAFT_GROUP}")
@@ -217,7 +222,7 @@ def check_workflow(doc, name, root, out, inherited=None, stack=()):
             out.append(f"{where}: the publish job must be a plain job, not a reusable workflow call")
             continue
         if "uses" in body:
-            check_call(where, body["uses"], root, perms, out, stack)
+            check_call(where, body["uses"], root, perms, out, stack, job_group)
             continue
         runs_on = body.get("runs-on")
         approved = isinstance(runs_on, str) and runs_on.strip() == FORK_ROUTING
@@ -239,7 +244,7 @@ def check_workflow(doc, name, root, out, inherited=None, stack=()):
                 out.append(f"{where}: a job that can write id-token or packages must not run on agentos or any pool but GitHub-hosted (the publisher keeps its own)")
 
 
-def check_call(where, uses, root, perms, out, stack):
+def check_call(where, uses, root, perms, out, stack, job_group=None):
     """A job that calls a reusable workflow: the callee must be readable here, and runs under the caller's authority."""
     prefix = "./.github/workflows/"
     callee = str(uses)[len(prefix):] if str(uses).startswith(prefix) else ""
@@ -252,7 +257,8 @@ def check_call(where, uses, root, perms, out, stack):
         return
     doc = load(path, out)
     if doc is not None:
-        check_workflow(doc, callee, root, out, inherited=perms, stack=(*stack, callee))
+        held = None if job_group is None else str(job_group).strip().lower()
+        check_workflow(doc, callee, root, out, inherited=perms, stack=(*stack, callee), held=held)
 
 
 def main(argv):
