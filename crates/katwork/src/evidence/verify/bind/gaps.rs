@@ -280,22 +280,21 @@ pub(super) fn joint(
             .map_or(0, |p| p + 1)
     });
     // The items before a comma: each runs back to the comma before it.
-    while last {
-        let Some(comma) = slice[..left].iter().rposition(|c| !c.is_whitespace()) else {
-            break;
-        };
-        let item = slice[..comma]
-            .iter()
-            .rposition(|c| *c == ',')
-            .map_or(0, |p| p + 1);
-        if slice[comma] != ',' || !words(item, comma) {
-            break;
-        }
-        left = item
-            + slice[item..]
+    if last {
+        while let Some(comma) = slice[..left].iter().rposition(|c| !c.is_whitespace()) {
+            let item = slice[..comma]
                 .iter()
-                .position(|c| !c.is_whitespace())
-                .unwrap_or(0);
+                .rposition(|c| *c == ',')
+                .map_or(0, |p| p + 1);
+            if slice[comma] != ',' || !words(item, comma) {
+                break;
+            }
+            left = item
+                + slice[item..]
+                    .iter()
+                    .position(|c| !c.is_whitespace())
+                    .unwrap_or(0);
+        }
     }
     let right = slice[e..].iter().position(word).map_or(slice.len(), |at| {
         let start = e + at;
