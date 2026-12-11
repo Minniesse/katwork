@@ -417,6 +417,56 @@ case_ 1 "a workflow and job that set no permissions" noperms "sets no permission
 good | sed "s/group: katwork-craft-build/group: \"\${{ 'katwork-craft-build' }}x\"/" | tree exprgroup
 case_ 1 "a concurrency group built from an expression" exprgroup "group must be a literal"
 
+# The publisher is a plain job: a reusable call would skip its runner and trigger checks.
+good | sed '/^  publish:/,$d' | tree pubcall
+cat >> "$tmp/pubcall/craft-image.yml" <<'YML'
+  publish:
+    permissions:
+      id-token: write
+    uses: ./.github/workflows/sign.yml
+YML
+put pubcall sign.yml <<'YML'
+name: sign
+on: workflow_call
+permissions:
+  contents: read
+jobs:
+  s:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo
+YML
+case_ 1 "a publish job that is a reusable call" pubcall "publish job must be a plain job"
+
+# GitHub runs .yaml workflow files too.
+good | sed '/^  publish:/,$d' | tree yamlext
+mv "$tmp/yamlext/craft-image.yml" "$tmp/yamlext/craft-image.yaml"
+case_ 1 "craft-image.yaml with jobs and no publish job" yamlext "needs the protected publish job"
+
+# A label is hosted only when the whole label is a hosted image name.
+build_perm halfhosted "id-token: write"
+sed -i 's/runs-on: \[self-hosted, Linux, X64, agentos\]/runs-on: ubuntu-agentos/' "$tmp/halfhosted/craft-image.yml"
+case_ 1 "id-token: write on a label that only starts like a hosted image" halfhosted "must not run on agentos"
+
+# Signing and registry writes do not combine outside the publisher.
+good | tree hostedboth
+put hostedboth b.yml <<YML
+name: b
+on: push
+permissions:
+  contents: read
+jobs:
+  x:
+    if: $PUBLISH_IF
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+      id-token: write
+    steps:
+      - run: echo
+YML
+case_ 1 "a hosted job holding both packages: write and id-token: write" hostedboth "both packages and id-token"
+
 # A duplicate key is a parse error, so no fixture can pass or fail on a silently dropped key.
 good | tree dupkey
 sed -i 's/^      id-token: write$/      id-token: write\n      id-token: write/' "$tmp/dupkey/craft-image.yml"
