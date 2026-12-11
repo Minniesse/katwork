@@ -77,7 +77,7 @@ def runner_pools(runs_on):
         runs_on = [runs_on]
     if not isinstance(runs_on, list) or not runs_on or not all(isinstance(x, str) for x in runs_on):
         return None
-    if any("${{" in x for x in runs_on):
+    if any("${{" in x or not x.isascii() for x in runs_on):
         return None
     labels = {x.strip().lower() for x in runs_on}
     if "self-hosted" not in labels and all(HOSTED_LABEL.fullmatch(x) for x in labels):
@@ -120,7 +120,7 @@ def load(path, out):
     if not isinstance(doc, dict):
         out.append(f"{path.name}: not a workflow mapping")
         return None
-    if not isinstance(doc.get("jobs") or {}, dict):
+    if "jobs" in doc and not isinstance(doc["jobs"], dict):
         out.append(f"{path.name}: jobs is not a mapping")
         return None
     return doc
@@ -153,6 +153,8 @@ def check_workflow(doc, name, root, out, inherited=None, stack=()):
             perms = inherited
         if perms is None:
             out.append(f"{where}: sets no permissions (job or workflow), so the repository default token applies")
+        elif not isinstance(perms, (str, dict)):
+            out.append(f"{where}: permissions must be a mapping or a string")
         writes = signing_writes(perms)
         is_publish = is_image and job == "publish"
         if is_image and not is_publish and writes:
