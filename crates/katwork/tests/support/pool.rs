@@ -92,13 +92,7 @@ struct ProbeFile(std::path::PathBuf);
 
 impl std::io::Write for ProbeFile {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.0)
-        {
-            let _ = std::io::Write::write_all(&mut file, bytes);
-        }
+        append_bytes(&self.0, bytes);
         Ok(bytes.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {
@@ -135,14 +129,19 @@ pub fn log_line(line: String) {
     reason = "Not every test binary that includes this file uses it"
 )]
 pub fn append_line(path: &std::path::Path, line: &str) {
-    use std::io::Write;
     let name = std::thread::current().name().unwrap_or("test").to_owned();
+    append_bytes(path, format!("{name}: {line}\n").as_bytes());
+}
+
+/// One `O_APPEND` write; a failed open or write is dropped.
+fn append_bytes(path: &std::path::Path, bytes: &[u8]) {
+    use std::io::Write;
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
     {
-        let _ = file.write_all(format!("{name}: {line}\n").as_bytes());
+        let _ = file.write_all(bytes);
     }
 }
 
