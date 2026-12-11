@@ -83,7 +83,27 @@ jobs:
           echo 'Test database did not become healthy.' >&2
           docker logs "$name"
           exit 1
-      - run: cargo test --workspace --locked
+      - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2
+        with:
+          tool: cargo-nextest@0.9.152
+          fallback: none
+      - name: Workspace tests (nextest runs test binaries at the same time)
+        # nextest hides a passing test's stderr, so the long-test probe (#257) and sqlx's
+        # slow-acquire warning also append their lines to a file; scripts/ci-nextest-probe.sh shows
+        # them live, prints the whole file on every exit path, and keeps nextest's exit status.
+        # RAYON_NUM_THREADS: Typst renders on rayon's process-wide pool, as wide as the machine,
+        # and nextest runs one test per core at once. Two threads cap the oversubscription inside
+        # each test process. A runner has about 8 cores to itself (32 vCPU, 4 runners); that share
+        # is an estimate, not a limit this step enforces.
+        # `--retries 0` stays explicit: NEXTEST_RETRIES in a runner's environment must not hide a
+        # flaky test.
+        run: exec bash scripts/ci-nextest-probe.sh cargo nextest run --workspace --locked --profile ci --retries 0
+        env:
+          DATABASE_URL: ${{ steps.postgres.outputs.database_url }}
+          KATWORK_PROBE_LOG: ${{ runner.temp }}/katwork-probe.log
+          RAYON_NUM_THREADS: 2
+      # nextest does not run doctests.
+      - run: cargo test --doc --workspace --locked
         env:
           DATABASE_URL: ${{ steps.postgres.outputs.database_url }}
       - run: cargo test -p katwork --locked --features smoke-fixtures --test smoke_fixtures
@@ -126,6 +146,7 @@ jobs:
         run: |
           python3 -IB scripts/tests/test-first.py
           python3 -IB scripts/tests/fuzz-lock.py
+          bash scripts/tests/ci-nextest-probe.sh
           # Checkout supplies the synthetic merge. Its parents are the current base and PR head.
           # Run the base branch's copy of the guard, so editing the guard scripts does not change the
           # verdict. This step itself comes from the PR: the reviewer checks any change to it. Until
