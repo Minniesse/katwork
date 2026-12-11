@@ -122,3 +122,6 @@ pub(super) fn bind(
     segments.push((from, block.len()));
     Bindings { segments }
 }
+
+#[cfg(test)]
+mod tests;
