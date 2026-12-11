@@ -532,3 +532,21 @@ fn first_eligible_candidate_wins() {
         assert_eq!(detail["owner"]["value"], json!([end - 5, end]), "{block}");
     }
 }
+
+#[test]
+fn only_a_sign_pair_bracket_joins_thai_runs() {
+    run(vec![
+        // A sign pair in brackets reads as one run (T09b).
+        (
+            "sign pair bracket",
+            number("กำไรขาดทุนสุทธิ 1,254", "กำไร (ขาดทุน) สุทธิ 1,254"),
+            NUM,
+        ),
+        // Any other bracketed word keeps the runs apart.
+        (
+            "note bracket",
+            number("ยอดขายหมายเหตุสุทธิ 1,254", "ยอดขาย (หมายเหตุ) สุทธิ 1,254"),
+            SUBJECT,
+        ),
+    ]);
+}
