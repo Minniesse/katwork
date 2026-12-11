@@ -550,3 +550,91 @@ fn only_a_sign_pair_bracket_joins_thai_runs() {
         ),
     ]);
 }
+
+#[test]
+fn deadline_in_another_clause_does_not_contradict() {
+    // F15: a deadline is not a fact about the meeting.
+    run(vec![
+        (
+            "F15",
+            date(
+                "Meeting 1 October 2025",
+                "Meeting postponed; deadline 2 October 2025",
+            ),
+            SUBJECT,
+        ),
+        (
+            "F15 thai",
+            date("สัมมนา 1 ต.ค. 2568", "สัมมนาเลื่อน; กำหนดส่ง 2 ต.ค. 2568"),
+            SUBJECT,
+        ),
+    ]);
+}
+
+#[test]
+fn same_event_other_date_still_fails() {
+    // X01: the other date is the meeting's own.
+    run(vec![
+        (
+            "X01",
+            date("Meeting 1 October 2025", "Meeting 2 October 2025"),
+            Want::Fails("date_mismatch"),
+        ),
+        (
+            "X01 thai",
+            date("ประชุม 1 ต.ค. 2568", "ประชุม 2 ต.ค. 2568"),
+            Want::Fails("date_mismatch"),
+        ),
+    ]);
+}
+
+#[test]
+fn period_attaches_to_its_own_figure() {
+    run(vec![
+        // T08b
+        (
+            "T08b",
+            number(
+                "revenue 1,250 in FY2026",
+                "costs 900; revenue 1,250 in FY2026",
+            ),
+            NUM,
+        ),
+        (
+            "F18",
+            number(
+                "รายได้ปี 2567 1,250 ล้านบาท",
+                "รายได้ 1,250 ล้านบาท ค่าใช้จ่ายปี 2567",
+            ),
+            SUBJECT,
+        ),
+        (
+            "F18b",
+            number(
+                "revenue 1,250 in FY2026",
+                "revenue 1,250; costs 900 in FY2026",
+            ),
+            SUBJECT,
+        ),
+        (
+            "T25",
+            number(
+                "รายได้ปี 2567 1,250 ล้านบาท",
+                "รายได้ปี 2567 1,250 ล้านบาท ค่าใช้จ่าย 900 ล้านบาท",
+            ),
+            NUM,
+        ),
+    ]);
+}
+
+#[test]
+fn period_of_another_figure_does_not_contradict() {
+    run(vec![(
+        "other figure's period",
+        number(
+            "revenue 1,250 in FY2025",
+            "revenue 1,250; costs 900 in FY2026",
+        ),
+        SUBJECT,
+    )]);
+}
