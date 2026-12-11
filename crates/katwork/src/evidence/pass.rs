@@ -535,8 +535,8 @@ pub async fn record_unavailable(
     let code = "verification_unavailable";
     db::guarded(env.pool, async |conn| {
         let mut tx = conn.begin().await?;
-        db::set_lock_timeout(&mut tx, env.lock_timeout).await?;
-        test_hooks::record_attempt(&mut tx, env.deadline).await;
+        let backend_pid = db::set_lock_timeout_for_backend(&mut tx, env.lock_timeout).await?;
+        test_hooks::record_attempt(backend_pid, env.deadline).await;
         if let Some(f) = &env.fence {
             fence::check(&mut tx, f).await?;
         }
@@ -788,8 +788,14 @@ pub mod test_hooks {
         pub backend_pid: i32,
     }
 
+    #[derive(Clone)]
+    struct RecordObserver {
+        tx: tokio::sync::mpsc::UnboundedSender<RecordAttempt>,
+        stall: bool,
+    }
+
     tokio::task_local! {
-        static RECORD_OBSERVER: tokio::sync::mpsc::UnboundedSender<RecordAttempt>;
+        static RECORD_OBSERVER: RecordObserver;
     }
 
     /// Runs `fut` with the `unavailable` write reporting its start to `tx`, for it alone. Without
@@ -799,25 +805,36 @@ pub mod test_hooks {
         tx: tokio::sync::mpsc::UnboundedSender<RecordAttempt>,
         fut: F,
     ) -> F::Output {
-        RECORD_OBSERVER.scope(tx, fut).await
+        RECORD_OBSERVER
+            .scope(RecordObserver { tx, stall: false }, fut)
+            .await
     }
 
-    pub(super) async fn record_attempt(
-        conn: &mut sqlx::PgConnection,
-        deadline: Option<tokio::time::Instant>,
-    ) {
-        let Ok(tx) = RECORD_OBSERVER.try_with(Clone::clone) else {
+    /// As `observe_record_attempts`, and the write then waits forever after its report, doing no
+    /// further I/O, so a test with a paused clock sees only the deadline that bounds it.
+    #[doc(hidden)]
+    pub async fn stall_record_attempts<F: Future>(
+        tx: tokio::sync::mpsc::UnboundedSender<RecordAttempt>,
+        fut: F,
+    ) -> F::Output {
+        RECORD_OBSERVER
+            .scope(RecordObserver { tx, stall: true }, fut)
+            .await
+    }
+
+    /// No I/O: the pid comes from the statement the write already runs.
+    pub(super) async fn record_attempt(backend_pid: i32, deadline: Option<tokio::time::Instant>) {
+        let Ok(observer) = RECORD_OBSERVER.try_with(Clone::clone) else {
             return;
         };
-        let backend_pid = sqlx::query_scalar("SELECT pg_backend_pid()")
-            .fetch_one(conn)
-            .await
-            .expect("the backend pid of an observed record");
         // A closed channel means the observer is gone; the write goes on regardless.
-        let _ = tx.send(RecordAttempt {
+        let _ = observer.tx.send(RecordAttempt {
             deadline,
             backend_pid,
         });
+        if observer.stall {
+            std::future::pending::<()>().await;
+        }
     }
 
     /// Runs `fut` with a pause after step 2 (the sources read and bound), for it alone.
