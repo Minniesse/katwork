@@ -5,9 +5,15 @@ use std::{cell::RefCell, time::Instant};
 
 use tokio_util::sync::CancellationToken;
 
-use super::{DocError, heap};
+use super::{
+    DocError,
+    clock::{Clock, RealClock},
+    heap,
+};
 
 struct Scope {
+    /// The clock `deadline` is compared with: the pool's, for a pool job.
+    clock: std::sync::Arc<dyn Clock>,
     deadline: Instant,
     cancel: Option<CancellationToken>,
     /// `DocLimits::max_read_bytes`: the live bytes the job may hold on this thread.
@@ -40,8 +46,27 @@ pub fn scope<T>(
     max_read_bytes: u64,
     f: impl FnOnce() -> T,
 ) -> T {
+    scope_on(
+        std::sync::Arc::new(RealClock),
+        deadline,
+        cancel,
+        max_read_bytes,
+        f,
+    )
+}
+
+/// `scope` on `clock`: the deadline is compared with that clock's time, so a pool and the jobs
+/// it runs read one clock.
+pub fn scope_on<T>(
+    clock: std::sync::Arc<dyn Clock>,
+    deadline: Instant,
+    cancel: Option<CancellationToken>,
+    max_read_bytes: u64,
+    f: impl FnOnce() -> T,
+) -> T {
     let outer = SCOPE.with_borrow_mut(|scope| {
         scope.replace(Scope {
+            clock,
             deadline,
             cancel,
             max_read_bytes,
@@ -96,7 +121,7 @@ fn cut_off() -> bool {
                 .as_ref()
                 .is_some_and(CancellationToken::is_cancelled)
                 || scope.expire_after.is_some_and(|after| scope.checks > after)
-                || Instant::now() >= scope.deadline
+                || scope.clock.now() >= scope.deadline
         })
     })
 }
@@ -158,7 +183,7 @@ pub fn check() -> Result<(), DocError> {
             return Err(DocError::Cancelled);
         }
         if scope.expire_after.is_some_and(|after| scope.checks > after)
-            || Instant::now() >= scope.deadline
+            || scope.clock.now() >= scope.deadline
         {
             return Err(DocError::Timeout);
         }
@@ -218,5 +243,25 @@ mod tests {
         let cancelled = CancellationToken::new();
         cancelled.cancel();
         assert_eq!(offered_in(far, Some(cancelled)), None);
+    }
+
+    #[test]
+    fn a_scope_on_a_manual_clock_times_out_when_that_clock_passes_its_deadline() {
+        use std::{sync::Arc, time::Duration};
+
+        use super::super::clock::ManualClock;
+        let clock = Arc::new(ManualClock::new());
+        let deadline = clock.now() + Duration::from_secs(60);
+        let slot = early_slot();
+        with_early(slot.clone(), || {
+            scope_on(clock.clone(), deadline, None, u64::MAX, || {
+                assert_eq!(check(), Ok(()));
+                clock.advance(Duration::from_secs(61));
+                assert_eq!(check(), Err(DocError::Timeout));
+                // The cutoff is on the same clock: this offer is too late.
+                offer_error(DocError::Malformed("claim_unreadable"));
+            });
+        });
+        assert!(take_early::<()>(&slot).is_none());
     }
 }
