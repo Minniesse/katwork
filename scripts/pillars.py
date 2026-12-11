@@ -384,6 +384,9 @@ def mod_items(text):
     return items
 
 
+RAW_IDENT = re.compile(r'\br#(?=\w)')
+
+
 def cfg_attr_sets_path(body):
     """True when a cfg_attr body may apply a `path` attribute (its predicate does not count)."""
     inner = body.strip()[len('cfg_attr'):].strip()
@@ -412,6 +415,7 @@ def path_values(attrs, strings):
     """Each path attribute of a module as its string, or None where it cannot be read."""
     paths = []
     for body in attrs:
+        body = RAW_IDENT.sub('', body)   # `r#path` names the same attribute as `path`
         word = re.match(r'\s*(\w+)', body)
         if word and word.group(1) == 'path':
             m = re.fullmatch(r'\s*path\s*=\s*"@(\d+)@"\s*', body)
