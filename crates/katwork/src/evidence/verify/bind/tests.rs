@@ -458,7 +458,7 @@ type Shape = (
 
 #[test]
 fn work_is_linear() {
-    let shapes: [Shape; 10] = [
+    let shapes: [Shape; 12] = [
         (
             "P01",
             "margin 2.5 pp.",
@@ -542,6 +542,26 @@ fn work_is_linear() {
             Some("cost 1"),
             "Unverified number_ambiguous",
             "cost 1;",
+        ),
+        // Every figure after a long run of signs and gaps (the sign run is read once per figure).
+        (
+            "P10",
+            "cost \u{2212} \u{3164} \u{2800} \u{200b} + 1;",
+            ClaimKind::Number,
+            "cost 1",
+            None,
+            "Unverified number_ambiguous",
+            "cost 1;",
+        ),
+        // Readings whose identity is unresolved (each opens with a word that names no place).
+        (
+            "P11",
+            "Pilot cost 2;",
+            ClaimKind::Number,
+            "cost 1",
+            None,
+            "Unverified number_ambiguous",
+            "Europe cost 1;",
         ),
         // One long joined series: every figure shares one group.
         (

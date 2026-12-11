@@ -1083,7 +1083,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                 };
                 let outside = scan.outside();
                 steps(sources.len() + outside.len());
-                let differs = |t: &Qty| relate(mine, t) != Rel::Equal;
+                let differs = |t: &Qty| t.ambiguous || relate(mine, t) != Rel::Equal;
                 let inside = sources
                     .iter()
                     .filter(|t| t.index != Some(i) && differs(t))
