@@ -8,7 +8,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use typst::foundations::{Datetime, Dict, Label};
 use typst::introspection::{Location, MetadataElem, Tag};
 use typst::layout::{Frame, FrameItem, Transform};
@@ -17,6 +16,10 @@ use typst::utils::PicoStr;
 use typst::visualize::Geometry;
 use typst_layout::PagedDocument;
 use typst_pdf::{PdfOptions, PdfStandard, PdfStandards, Timestamp};
+
+mod typst_draw;
+
+pub use typst_draw::OwnPdf;
 
 use super::pdf_layer::StrayMarks;
 use super::{
@@ -31,32 +34,6 @@ use super::{
     typst_world::{self, DeadlineStop, ReportWorld},
 };
 use crate::{evidence::citation::CitationRow, ids::CitationId};
-
-/// Proof that a PDF's bytes are the ones `render_pdf_report` exported from KatWork's own
-/// template and bundled fonts. Only this module can make one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OwnPdf {
-    sha256: [u8; 32],
-}
-
-impl OwnPdf {
-    fn of(bytes: &[u8]) -> OwnPdf {
-        OwnPdf {
-            sha256: Sha256::digest(bytes).into(),
-        }
-    }
-
-    /// Whether `bytes` are exactly the bytes this witness was made for.
-    pub(crate) fn vouches_for(&self, bytes: &[u8]) -> bool {
-        self.sha256 == <[u8; 32]>::from(Sha256::digest(bytes))
-    }
-}
-
-/// A witness for tests of read-back inside this crate.
-#[cfg(test)]
-pub(crate) fn own_pdf_for_test(bytes: &[u8]) -> OwnPdf {
-    OwnPdf::of(bytes)
-}
 
 /// Citation references one report may hold: each is a footnote, and Typst lays footnotes out in
 /// up to five passes.
@@ -2496,14 +2473,6 @@ mod tests {
             pairs <= 10 * 3_000,
             "{pairs} pairs for 3,000 boxes in a row"
         );
-    }
-
-    #[test]
-    fn own_pdf_vouches_for_its_bytes_only() {
-        let own = own_pdf_for_test(b"%PDF-1.7 a");
-        assert!(own.vouches_for(b"%PDF-1.7 a"));
-        assert!(!own.vouches_for(b"%PDF-1.7 b"));
-        assert!(!own.vouches_for(b""));
     }
 
     #[test]
