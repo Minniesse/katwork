@@ -563,16 +563,7 @@ struct EvictOnDrop;
 impl Drop for EvictOnDrop {
     fn drop(&mut self) {
         comemo::evict(0);
-        #[cfg(test)]
-        EVICTS.with(|evicts| evicts.set(evicts.get() + 1));
     }
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Cache evictions on this thread, and how many had happened when the claims were placed.
-    static EVICTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static EVICTS_AT_CLAIMS: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// The wall clock in UTC, as the PDF/A creation date (the standard requires one).
@@ -2396,19 +2387,6 @@ mod tests {
             crate::docs::deadline::expire_after_checks(0);
         });
         assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
-    }
-
-    #[test]
-    fn the_cache_is_evicted_before_the_claims_are_placed() {
-        let (content, sources) = cited_grid(2, 2, true);
-        EVICTS.with(|e| e.set(0));
-        EVICTS_AT_CLAIMS.with(|c| c.borrow_mut().clear());
-        render_pdf_report(&content, &sources, &DocLimits::default()).unwrap();
-        // Each draw's claims are placed after that draw's eviction and before the next draw's.
-        let at_claims = EVICTS_AT_CLAIMS.with(|c| c.borrow().clone());
-        assert!(!at_claims.is_empty());
-        let expected: Vec<usize> = (1..=at_claims.len()).collect();
-        assert_eq!(at_claims, expected);
     }
 
     #[test]

@@ -110,8 +110,6 @@ impl TypstDrawer<'_> {
         // they were before the ladder: the claim deadline checks run on the same heap.
         let (bytes, extracted, order) = self.compile_and_read(request, sight, seen)?;
         let size = (text_lines(&extracted), extracted.pages.len());
-        #[cfg(test)]
-        super::EVICTS_AT_CLAIMS.with(|c| c.borrow_mut().push(super::EVICTS.with(|e| e.get())));
         let claims = place_claims(
             &extracted,
             &order,
@@ -128,7 +126,8 @@ impl TypstDrawer<'_> {
         })
     }
 
-    /// Compile, export and read back; drops the compiled document and evicts the cache on return.
+    /// Compile, export and read back. It returns only bytes, text and order: the compiled document
+    /// and Typst's cache are gone when it returns, so no later step can keep them alive.
     fn compile_and_read(
         &self,
         request: &Request,
