@@ -17,7 +17,7 @@ fn cell(displayed: Option<&str>, format: Option<&str>) -> CellFacts {
 }
 
 fn claimed(text: &str, c: CellFacts) -> ClaimInput {
-    claim(ClaimKind::Number, text, vec![cell_quoting("2.5", c)])
+    claim(ClaimKind::Number, text, vec![cell_quoting("2.5 pp", c)])
 }
 
 fn run(rows: Vec<(&str, ClaimInput, Want)>) {

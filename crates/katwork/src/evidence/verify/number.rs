@@ -12,6 +12,7 @@ use super::qualifier::{self, Meaning, Qualifier};
 use super::scan::{Scan, Sides, Through};
 use super::subject::{self, MIN_CONF, RunEnd, Source, Subject};
 use super::{Basis, CheckMethod, CheckOutcome, CheckVerdict, ResolvedRef};
+use crate::docs::{CellFacts, numfmt};
 use crate::evidence::instruction::instruction_like;
 
 /// A quantity as the comparisons read it.
@@ -124,6 +125,41 @@ fn per_after(text: &str, end: usize) -> Per {
     }
 }
 
+/// What a number cell counts, from its two witnesses: the text it displays after the number and
+/// the literal its active format section shows after it. A missing witness says nothing; one
+/// that names points or basis points decides, and two that name different ones conflict.
+fn cell_per(cell: Option<&CellFacts>) -> Result<Per, Value> {
+    let Some(cell) = cell else {
+        return Ok(Per::Unit);
+    };
+    let display = cell.displayed.as_deref().map(|shown| {
+        let chars: Vec<char> = shown.chars().collect();
+        let digits = |c: &char| c.is_ascii_digit() || matches!(c, '.' | ',');
+        let start = chars.iter().position(char::is_ascii_digit).unwrap_or(0);
+        let run = chars[start..].iter().take_while(|c| digits(c)).count();
+        let end = start
+            + chars[start..start + run]
+                .iter()
+                .rposition(char::is_ascii_digit)
+                .map_or(0, |at| at + 1);
+        per_after(shown, end)
+    });
+    let format = cell
+        .cached
+        .as_deref()
+        .zip(cell.number_format.as_deref())
+        .and_then(|(cached, format)| numfmt::suffix(cached, format))
+        .map(|suffix| per_after(&suffix, 0));
+    match (display.unwrap_or(Per::Unit), format.unwrap_or(Per::Unit)) {
+        (a, b) if a == b => Ok(a),
+        (Per::Unit, b) => Ok(b),
+        (a, Per::Unit) => Ok(a),
+        (a, b) => Err(
+            json!({"reason": "cell_per_conflict", "display": format!("{a:?}"), "format": format!("{b:?}")}),
+        ),
+    }
+}
+
 /// `value` × 10^`scale`.
 fn scaled(value: Decimal, scale: u8) -> Option<Decimal> {
     (0..scale).try_fold(value, |v, _| v.checked_mul(Decimal::TEN))
@@ -221,6 +257,10 @@ pub(super) fn quantities(scan: &Scan, method: CheckMethod) -> Result<Vec<Qty>, S
             } else {
                 context.as_ref().and_then(|(_, unit)| unit.clone())
             };
+            let per = match cell_per(scan.cell) {
+                Ok(per) => per,
+                Err(detail) => return Err((method, "scale_unstated", detail)),
+            };
             let cell_qty = |raw, effective, scale| Qty {
                 raw,
                 effective,
@@ -230,7 +270,7 @@ pub(super) fn quantities(scan: &Scan, method: CheckMethod) -> Result<Vec<Qty>, S
                 raw_exp: None,
                 ambiguous: false,
                 index: None,
-                per: Per::Unit,
+                per,
                 flipped: false,
                 doubly_negative: false,
             };

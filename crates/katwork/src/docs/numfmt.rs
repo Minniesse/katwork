@@ -724,6 +724,23 @@ pub(crate) fn scaling(cached: &str, number_format: &str) -> Option<(u32, u32)> {
     Some((u32::try_from(percent).ok()?, layout.thousands))
 }
 
+/// The literal text the active section of `number_format` shows after the number of `cached`
+/// (`0.0 "pp"` gives ` pp` for any value the section takes); `None` when the code does not
+/// parse, no section fits the value, or the section holds no number KatWork renders. The
+/// sections the value does not take are never read.
+pub(crate) fn suffix(cached: &str, number_format: &str) -> Option<String> {
+    let value = number(cached)?;
+    let sections = parse(number_format)?;
+    let section = &sections[number_section(&sections, value)?];
+    let layout = layout(section)?;
+    Some(
+        section.tokens[layout.end..]
+            .iter()
+            .filter_map(literal)
+            .collect(),
+    )
+}
+
 /// `magnitude` (not negative) under `section`, padding left out and the result trimmed of
 /// spaces; `None` when [`layout`] finds no number in the section.
 fn render(section: &Section, magnitude: Decimal) -> Option<String> {
