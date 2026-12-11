@@ -46,7 +46,7 @@ struct Layout {
     /// with a digit, by start.
     figures: Vec<bind::Figure>,
     /// Whether a range or a product joins each figure to the next.
-    joined_next: Vec<bool>,
+    links: Vec<Option<bind::Group>>,
     /// Clause separators, by start, outside every figure and date, for each set of weak
     /// separators a claim's own label holds (see [`Through`]).
     separators: [Vec<(usize, usize)>; 8],
@@ -176,46 +176,6 @@ pub(super) fn read<'a>(
 /// label it (`revenue: 1,250`).
 const AFTER_FIGURE: &[&str] = &["(", "[", "- ", "– ", "ส่วน"];
 
-/// Text between two figures that joins them into one range, product or alternative
-/// (`1,250 to 1,300`, `1,250–1,300`, `ถึง`, `between ... and`, `1,250 x 2`, `1,250 or 1,300`).
-const JOINERS: &[&str] = &[
-    "บวก",
-    "ลบ",
-    "หาร",
-    "multiplied by",
-    "divided by",
-    "by",
-    ":",
-    "/",
-    "÷",
-    "=",
-    "&",
-    "plus",
-    "minus",
-    "less",
-    "times",
-    "คูณ",
-    "plus or minus",
-    "till",
-    "and/or",
-    "vs",
-    "vs.",
-    "versus",
-    "-",
-    "–",
-    "—",
-    "to",
-    "ถึง",
-    "จนถึง",
-    "through",
-    "until",
-    "or",
-    "หรือ",
-    "x",
-    "×",
-    "*",
-];
-
 impl Layout {
     fn new(
         block: Vec<char>,
@@ -249,17 +209,15 @@ impl Layout {
                 .into_iter()
                 .map(|(s, e)| (s, e, AND_THAI)),
         );
+        let links = bind::links(&block, &figures);
         let mut layout = Layout {
             quote_start,
             quote_end,
             block,
             figures,
-            joined_next: vec![],
+            links,
             separators: Default::default(),
         };
-        layout.joined_next = (0..layout.figures.len())
-            .map(|k| k + 1 < layout.figures.len() && layout.joins(k))
-            .collect();
         strong.sort_unstable();
         let strong_ends: Vec<usize> = strong.iter().map(|(_, e)| *e).collect();
         let starts: Vec<usize> = layout.figures.iter().map(|f| f.start).collect();
@@ -315,7 +273,7 @@ impl Layout {
         // A range or product between two figures is not a clause break (`ระหว่าง 1,250 และ
         // 1,300`). The joined gaps are sorted and disjoint: each separator is looked up.
         let joined: Vec<(usize, usize)> = (0..layout.figures.len())
-            .filter(|k| layout.joined_next[*k])
+            .filter(|k| layout.links[*k].is_some())
             .map(|k| (layout.figures[k].reach, layout.figures[k + 1].start))
             .collect();
         let mut sets: [Vec<(usize, usize)>; 8] = Default::default();
@@ -346,42 +304,6 @@ impl Layout {
         }
         layout.separators = sets;
         layout
-    }
-
-    fn text(&self, from: usize, to: usize) -> String {
-        let to = to.min(self.block.len());
-        self.block[from.min(to)..to]
-            .iter()
-            .collect::<String>()
-            .trim()
-            .to_lowercase()
-    }
-
-    /// Whether figure `k` and the next are one range, product or alternative.
-    fn joins(&self, k: usize) -> bool {
-        let (here, next) = (self.figures[k], self.figures[k + 1]);
-        if next.start < here.reach {
-            return false;
-        }
-        let between = bind::without_unit_words(&self.text(here.reach, next.start));
-        // A sign word read into the next figure (`minus 1,300`, `plus or minus 10`) joins too.
-        let next_text = self.text(next.start, next.end);
-        if let Some(word) = next_text
-            .split(' ')
-            .next()
-            .filter(|w| w.chars().all(char::is_alphabetic) && !w.is_empty())
-        {
-            let joined = format!("{between} {word}");
-            if JOINERS.contains(&joined.trim()) {
-                return true;
-            }
-        }
-        let opens_range = || {
-            let before = self.text(here.start.saturating_sub(16), here.start);
-            before.ends_with("between") || before.ends_with("ระหว่าง")
-        };
-        JOINERS.contains(&between.as_str())
-            || (matches!(between.as_str(), "and" | "และ") && opens_range())
     }
 
     fn has_words(&self, from: usize, to: usize) -> bool {
@@ -438,7 +360,7 @@ impl Layout {
         let mut groups: Vec<(usize, usize)> = Vec::new();
         for j in first..hi {
             match groups.last_mut() {
-                Some(last) if j > first && self.joined_next[j - 1] => last.1 = j,
+                Some(last) if j > first && self.links[j - 1].is_some() => last.1 = j,
                 _ => groups.push((j, j)),
             }
         }
@@ -470,6 +392,10 @@ impl Layout {
             figure: figure.filter(|s| worded(*s)).map(cut),
             own: cut((self.figures[a].start, self.figures[b].reach)),
             joined: a != b,
+            group: self.links[a..b]
+                .iter()
+                .find_map(|l| *l)
+                .unwrap_or(bind::Group::Standalone),
             wide_label: None,
             wide_figure: None,
         })
@@ -493,6 +419,8 @@ pub(super) struct Sides {
     pub figure: Option<(usize, usize)>,
     pub own: (usize, usize),
     pub joined: bool,
+    /// How the joiner groups it (`Standalone` unless `joined`).
+    pub group: bind::Group,
     /// The label and figure sides when no weak separator ends a clause (see [`THROUGH_ALL`]),
     /// for the sign-pair and label searches: `profit and loss` is one label there.
     pub wide_label: Option<(usize, usize)>,
@@ -561,6 +489,7 @@ impl Scan<'_> {
             figure,
             own: cut((pos, pos + len)),
             joined: false,
+            group: bind::Group::Standalone,
             wide_label: None,
             wide_figure: None,
         })

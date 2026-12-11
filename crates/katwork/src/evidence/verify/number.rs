@@ -6,6 +6,7 @@ use katwork_thai::{Ctx, Flags, Found, Number, NumberRole, TooLong, Unit, find_nu
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde_json::{Value, json};
 
+use super::bind;
 use super::cell::{self, CellValue};
 use super::qualifier::{self, Meaning, Qualifier};
 use super::scan::{Scan, Sides, Through};
@@ -1011,7 +1012,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
     // twice, so a ref's parts are read in at most twice its quote's length.
     type Met = (Result<(), subject::Miss>, Vec<String>);
     let mut read_parts: std::collections::HashMap<Sides, Met> = std::collections::HashMap::new();
-    let mut part_met = |s: &Qty| -> (Result<(), subject::Miss>, bool, Vec<String>) {
+    let mut part_met = |s: &Qty| -> (Result<(), subject::Miss>, Option<bind::Group>, Vec<String>) {
         let miss = |code: &'static str, detail| subject::Miss {
             verdict: CheckVerdict::Inconclusive,
             code,
@@ -1025,7 +1026,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                     &scan.source,
                     true,
                 ),
-                false,
+                None,
                 std::iter::once(scan.exact.to_owned())
                     .chain(std::iter::once(headers.clone()))
                     .collect(),
@@ -1035,7 +1036,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                     "subject_not_in_source",
                     json!({"reason": "figure_not_located"}),
                 )),
-                false,
+                None,
                 vec![],
             ),
             Some(Some(sides)) => {
@@ -1044,7 +1045,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                     .or_insert_with(|| by_side(claim, scan, &sides, &claim.subject.periods, ctx))
                     .clone();
                 texts.push(headers.clone());
-                (met, sides.joined, texts)
+                (met, sides.joined.then_some(sides.group), texts)
             }
         }
     };
@@ -1124,8 +1125,12 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                     detail,
                 )
             };
-            if joined {
-                out.push(mismatch(json!({"reason": "range"})));
+            if let Some(group) = joined {
+                out.push(mismatch(json!({"reason": match group {
+                    bind::Group::Operator => "operator",
+                    bind::Group::Alternative => "alternative",
+                    _ => "range",
+                }})));
             }
             if let Some(i) = s.index {
                 let theirs = belonging(&scan.paired, i);

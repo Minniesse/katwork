@@ -572,13 +572,41 @@ const CHANGED_PROBES: &[(&str, &str)] = &[
         "CX5c",
         "a standalone `ฯ` ends a clause, so the label of another segment is not the figure's",
     ),
+    (
+        "Z-J1",
+        "an operator, range or alternative joiner groups the figures across units and currency",
+    ),
+    (
+        "Z-J2",
+        "an operator, range or alternative joiner groups the figures across units and currency",
+    ),
+    (
+        "Z-J3",
+        "an operator, range or alternative joiner groups the figures across units and currency",
+    ),
+    (
+        "Z-J5",
+        "an operator, range or alternative joiner groups the figures across units and currency",
+    ),
+    (
+        "CX6a",
+        "`+` and the minus sign join figures into one operation",
+    ),
+    (
+        "CX6b",
+        "`+` and the minus sign join figures into one operation",
+    ),
+    ("CX7a", "`between` opens a range before a currency prefix"),
+    (
+        "X-J8",
+        "a `+` between figures is an operator join, so each figure carries the join qualifier",
+    ),
 ];
 
 /// False probes that pass at the baseline and are not yet fixed. Each fix commit removes the ids
 /// it fixes, so the list shrinks to empty at merge.
 const PENDING_PROBES: &[&str] = &[
-    "CX1a", "CX1b", "CX2c", "CX3a", "CX3b", "CX6a", "CX6b", "CX7a", "X-T3", "Z-S12", "Z-S24",
-    "Z-J1", "Z-J2", "Z-J3", "Z-J5", "R6-5", "R6-6",
+    "CX1a", "CX1b", "CX2c", "CX3a", "CX3b", "X-T3", "Z-S12", "Z-S24", "R6-5", "R6-6",
 ];
 
 /// False probes that still pass on purpose: the first is the issue's keep case for a label

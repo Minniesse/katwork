@@ -39,8 +39,7 @@ pub(super) enum Side {
 }
 
 /// How a figure joins its neighbours.
-#[derive(Debug, Clone, Copy, PartialEq)]
-#[expect(dead_code, reason = "set by the joiner step")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Group {
     Standalone,
     Range,
@@ -229,6 +228,110 @@ fn strong_separators(block: &[char], covered: &[bool], lower: &[char]) -> Vec<(u
     strong
 }
 
+/// Text between two figures that joins them into one range, product or alternative
+/// (`1,250 to 1,300`, `1,250–1,300`, `ถึง`, `between ... and`, `1,250 x 2`, `1,250 or 1,300`),
+/// with how it joins them.
+const JOINERS: &[(&str, Group)] = &[
+    ("บวก", Group::Operator),
+    ("บวกกับ", Group::Operator),
+    ("ลบ", Group::Operator),
+    ("หาร", Group::Operator),
+    ("หารด้วย", Group::Operator),
+    ("multiplied by", Group::Operator),
+    ("multiplied with", Group::Operator),
+    ("divided by", Group::Operator),
+    ("added to", Group::Operator),
+    ("by", Group::Operator),
+    (":", Group::Operator),
+    ("÷", Group::Operator),
+    ("=", Group::Operator),
+    ("plus", Group::Operator),
+    ("minus", Group::Operator),
+    ("less", Group::Operator),
+    ("times", Group::Operator),
+    ("คูณ", Group::Operator),
+    ("plus or minus", Group::Operator),
+    ("+", Group::Operator),
+    ("\u{2212}", Group::Operator),
+    ("x", Group::Operator),
+    ("×", Group::Operator),
+    ("*", Group::Operator),
+    ("/", Group::Alternative),
+    ("&", Group::Alternative),
+    ("and/or", Group::Alternative),
+    ("vs", Group::Alternative),
+    ("vs.", Group::Alternative),
+    ("versus", Group::Alternative),
+    ("or", Group::Alternative),
+    ("หรือ", Group::Alternative),
+    ("till", Group::Range),
+    ("-", Group::Range),
+    ("–", Group::Range),
+    ("—", Group::Range),
+    ("to", Group::Range),
+    ("ถึง", Group::Range),
+    ("จนถึง", Group::Range),
+    ("through", Group::Range),
+    ("until", Group::Range),
+];
+
+fn joiner(text: &str) -> Option<Group> {
+    JOINERS.iter().find(|(j, _)| *j == text).map(|(_, g)| *g)
+}
+
+/// `block[from..to]` trimmed and lower-cased.
+fn text(block: &[char], from: usize, to: usize) -> String {
+    let to = to.min(block.len());
+    block[from.min(to)..to]
+        .iter()
+        .collect::<String>()
+        .trim()
+        .to_lowercase()
+}
+
+/// How figure `k` joins the next one, if it does: a joiner between them, across a unit word or
+/// currency on either side, or a sign the next figure's token consumed, or `and` inside a
+/// `between` / `ระหว่าง` range.
+fn joins(block: &[char], figures: &[Figure], k: usize) -> Option<Group> {
+    let (here, next) = (figures[k], *figures.get(k + 1)?);
+    if next.start < here.reach {
+        return None;
+    }
+    let between = without_unit_words(&text(block, here.reach, next.start));
+    let next_text = text(block, next.start, next.end);
+    // A sign word read into the next figure (`minus 1,300`, `plus or minus 10`) joins too.
+    if let Some(word) = next_text
+        .split(' ')
+        .next()
+        .filter(|w| w.chars().all(char::is_alphabetic) && !w.is_empty())
+        && let Some(group) = joiner(format!("{between} {word}").trim())
+    {
+        return Some(group);
+    }
+    // A sign the figure's own token consumed (`1,250 baht \u{2212}300 baht`).
+    if between.is_empty() {
+        let first = next_text.chars().next()?;
+        if matches!(first, '+' | '\u{2212}') {
+            return joiner(&first.to_string());
+        }
+    }
+    // The currency before the first figure may sit between `between` and the figure.
+    let opens_range = || {
+        let before = without_unit_words(&text(block, here.start.saturating_sub(24), here.start));
+        before.ends_with("between") || before.ends_with("ระหว่าง")
+    };
+    joiner(&between).or_else(|| {
+        (matches!(between.as_str(), "and" | "และ") && opens_range()).then_some(Group::Range)
+    })
+}
+
+/// How each figure joins the next, by index in `figures`.
+pub(super) fn links(block: &[char], figures: &[Figure]) -> Vec<Option<Group>> {
+    (0..figures.len())
+        .map(|k| joins(block, figures, k))
+        .collect()
+}
+
 /// Reads the block's hard segments. The block and its scanner output are all it sees.
 pub(super) fn bind(
     block: &[char],
@@ -250,16 +353,32 @@ pub(super) fn bind(
             .partition_point(|s| s.1 < at)
             .min(segments.len() - 1)
     };
-    let mut anchors: Vec<Anchor> = figures(block, numbers)
+    let figs = figures(block, numbers);
+    let links = links(block, &figs);
+    // A figure takes the group of the join after it, else of the join before it.
+    let group_of = |k: usize| {
+        links[k]
+            .or_else(|| k.checked_sub(1).and_then(|p| links[p]))
+            .unwrap_or(Group::Standalone)
+    };
+    let mut anchors: Vec<Anchor> = figs
         .iter()
-        .map(|f| (Kind::Figure { found: f.found }, (f.start, f.reach)))
-        .chain(
-            dates
-                .iter()
-                .enumerate()
-                .map(|(found, d)| (Kind::Date { found }, (d.start as usize, d.end as usize))),
-        )
-        .map(|(kind, value)| Anchor {
+        .enumerate()
+        .map(|(k, f)| {
+            (
+                Kind::Figure { found: f.found },
+                (f.start, f.reach),
+                group_of(k),
+            )
+        })
+        .chain(dates.iter().enumerate().map(|(found, d)| {
+            (
+                Kind::Date { found },
+                (d.start as usize, d.end as usize),
+                Group::Standalone,
+            )
+        }))
+        .map(|(kind, value, group)| Anchor {
             kind,
             value,
             segment: segment_of(value.0),
@@ -269,7 +388,7 @@ pub(super) fn bind(
             post: Side::Empty,
             post_reach: None,
             joint_post: false,
-            group: Group::Standalone,
+            group,
             value_first: false,
         })
         .collect();
