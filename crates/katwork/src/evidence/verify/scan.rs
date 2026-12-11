@@ -42,52 +42,13 @@ struct Layout {
     quote_start: usize,
     quote_end: usize,
     block: Vec<char>,
-    /// The block's quantities (amounts in words aside) and the runs it could not read that start
-    /// with a digit, by start.
-    figures: Vec<bind::Figure>,
-    /// Whether a range or a product joins each figure to the next.
-    links: Vec<Option<bind::Group>>,
-    /// Clause separators, by start, outside every figure and date, for each set of weak
-    /// separators a claim's own label holds (see [`Through`]).
-    separators: [Vec<(usize, usize)>; 8],
+    bindings: bind::Bindings,
 }
 
-/// Which weak separators (a comma, `and`, `และ`) the claim's own words before its figure hold,
-/// as a bit set: the label side runs back past such a separator only then (`selling and
-/// administrative expenses 1,250`); otherwise it starts after it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Through(u8);
-
-const COMMA: u8 = 1;
-const AND: u8 = 2;
-const AND_THAI: u8 = 4;
 /// The set a source's own clause reading uses (dates, the source's other labels): every weak
 /// separator ends a clause only between two figures.
-pub(super) const THROUGH_ALL: Through = Through(7);
-
-impl Through {
-    /// The weak separators in `before`, the claim's text before its figure.
-    pub fn of(before: &str) -> Through {
-        let lower = before.to_lowercase();
-        let chars: Vec<char> = lower.chars().collect();
-        let and = chars.windows(3).enumerate().any(|(i, w)| {
-            w == ['a', 'n', 'd']
-                && i.checked_sub(1)
-                    .and_then(|p| chars.get(p))
-                    .is_none_or(|c| !c.is_alphanumeric())
-                && chars.get(i + 3).is_none_or(|c| !c.is_alphanumeric())
-        });
-        Through(
-            if lower.contains(',') { COMMA } else { 0 }
-                | if and { AND } else { 0 }
-                | if lower.contains("และ") {
-                    AND_THAI
-                } else {
-                    0
-                },
-        )
-    }
-}
+pub(super) use super::bind::THROUGH_ALL;
+pub(super) use super::bind::Through;
 
 /// A ref read for comparison, or why its figures cannot be compared, first match: a cell fact
 /// that bars the value (`Cell`), a block too long to scan or a quote that cuts a figure or a
@@ -146,13 +107,13 @@ pub(super) fn read<'a>(
         }
     }
     let context = number::context(r, ctx);
-    let layout = Layout::new(
+    let bindings = bind::bind(&block, &block_numbers, &block_dates);
+    let layout = Layout {
+        quote_start: *quote_start as usize,
+        quote_end: *quote_end as usize,
         block,
-        *quote_start as usize,
-        *quote_end as usize,
-        &block_numbers,
-        &block_dates,
-    );
+        bindings,
+    };
     Ok(Scan {
         ordinal,
         exact,
@@ -171,255 +132,37 @@ pub(super) fn read<'a>(
     })
 }
 
-/// Separators that end a figure's clause only right after a figure (spaces between): a colon,
-/// an opening bracket, a spaced dash, ส่วน, and a space before a Thai word. Before a figure they
-/// label it (`revenue: 1,250`).
-const AFTER_FIGURE: &[&str] = &["(", "[", "- ", "– ", "ส่วน"];
-
 impl Layout {
-    fn new(
-        block: Vec<char>,
-        quote_start: usize,
-        quote_end: usize,
-        numbers: &[Found<Number>],
-        dates: &[Found<DateValue>],
-    ) -> Layout {
-        let len = block.len();
-        let figures = bind::figures(&block, numbers);
-        // A sign inside a figure or a date (`1,250`, `ต.ค.`, `พ.ศ.`) separates nothing; a full
-        // stop ends a clause only before a space or the block's end.
-        let covered = bind::covered(len, numbers, dates);
-        let lower = bind::lowered(&block);
-        let find_words = |words: &[&str]| bind::find_words(&lower, &covered, words);
-        // Strong separators always end a clause (`bind` finds them); weak ones (a comma, and,
-        // และ, a space before a Thai word after a figure) only between two figures, so `property,
-        // plant and equipment` and `ค่าใช้จ่ายในการขายและบริหาร` stay one label.
-        let mut strong: Vec<(usize, usize)> = bind::bind(&block, numbers, dates).separators();
-        let weak: Vec<(usize, usize)> = block
-            .iter()
-            .enumerate()
-            .filter(|(i, c)| !covered[*i] && **c == ',')
-            .map(|(i, _)| (i, i + 1))
-            .collect();
-        let mut weak: Vec<(usize, usize, u8)> =
-            weak.into_iter().map(|(s, e)| (s, e, COMMA)).collect();
-        weak.extend(find_words(&["and"]).into_iter().map(|(s, e)| (s, e, AND)));
-        weak.extend(
-            find_words(&["และ"])
-                .into_iter()
-                .map(|(s, e)| (s, e, AND_THAI)),
-        );
-        let links = bind::links(&block, &figures);
-        let mut layout = Layout {
-            quote_start,
-            quote_end,
-            block,
-            figures,
-            links,
-            separators: Default::default(),
-        };
-        strong.sort_unstable();
-        let strong_ends: Vec<usize> = strong.iter().map(|(_, e)| *e).collect();
-        let starts: Vec<usize> = layout.figures.iter().map(|f| f.start).collect();
-        let reaches: Vec<usize> = layout.figures.iter().map(|f| f.reach).collect();
-        let clause_of = |pos: usize| {
-            let i = strong.partition_point(|s| s.0 < pos);
-            let from = i.checked_sub(1).map_or(0, |p| strong_ends[p]);
-            let to = strong.get(i).map_or(len, |s| s.0);
-            (from, to)
-        };
-        let opens_with_words = |pos: usize| {
-            let (from, _) = clause_of(pos);
-            let first = starts.partition_point(|s| *s < from);
-            let first_start = starts.get(first).copied().unwrap_or(pos).min(pos);
-            layout.has_words(from, first_start)
-        };
-        // Right after a figure, in a clause that opens with words: an opening bracket, a spaced
-        // dash and ส่วน end its clause (strong); a space before a Thai word is weak.
-        let mut after: Vec<(usize, usize)> = Vec::new();
-        for f in &layout.figures {
-            if !opens_with_words(f.start) {
-                continue;
-            }
-            let mut at = f.reach;
-            while layout.block.get(at).is_some_and(|c| *c == ' ') {
-                at += 1;
-            }
-            let spaced = at > f.reach;
-            let here = &lower[at.min(len)..];
-            if spaced && here.first().is_some_and(|c| subject::is_thai(*c)) {
-                weak.push((f.reach, at, 0));
-            }
-            for word in AFTER_FIGURE {
-                let w: Vec<char> = word.chars().collect();
-                let needs_space = word.starts_with('-') || word.starts_with('–');
-                if here.starts_with(&w) && (spaced || !needs_space) {
-                    after.push((at, at + w.len()));
-                }
-            }
-        }
-        // A weak separator ends a clause with a figure on each side of it in its clause, and
-        // (kinds the claim's label does not hold) wherever it stands.
-        let between = |s: usize, e: usize| {
-            let (from, to) = clause_of(s);
-            let left = reaches
-                .iter()
-                .zip(&starts)
-                .any(|(r, st)| *r <= s && *st >= from);
-            let right = starts.partition_point(|st| *st < e);
-            left && starts.get(right).is_some_and(|st| *st < to)
-        };
-        let weak_ok: Vec<bool> = weak.iter().map(|(s, e, _)| between(*s, *e)).collect();
-        // A range or product between two figures is not a clause break (`ระหว่าง 1,250 และ
-        // 1,300`). The joined gaps are sorted and disjoint: each separator is looked up.
-        let joined: Vec<(usize, usize)> = (0..layout.figures.len())
-            .filter(|k| layout.links[*k].is_some())
-            .map(|k| (layout.figures[k].reach, layout.figures[k + 1].start))
-            .collect();
-        let mut sets: [Vec<(usize, usize)>; 8] = Default::default();
-        for (mask, set) in sets.iter_mut().enumerate() {
-            let mut kept = strong.clone();
-            kept.extend(after.iter().copied());
-            kept.extend(
-                weak.iter()
-                    .zip(&weak_ok)
-                    .filter(|((_, _, kind), ok)| **ok || (*kind != 0 && mask as u8 & kind == 0))
-                    .map(|((s, e, _), _)| (*s, *e)),
-            );
-            kept.retain(|(s, _)| {
-                let i = joined.partition_point(|(a, _)| a <= s);
-                i == 0 || !(joined[i - 1].0..joined[i - 1].1).contains(s)
-            });
-            kept.sort_unstable();
-            let mut separators: Vec<(usize, usize)> = Vec::with_capacity(kept.len());
-            for s in kept {
-                if separators
-                    .last()
-                    .is_none_or(|last: &(usize, usize)| s.0 >= last.1)
-                {
-                    separators.push(s);
-                }
-            }
-            *set = separators;
-        }
-        layout.separators = sets;
-        layout
-    }
-
-    fn has_words(&self, from: usize, to: usize) -> bool {
-        self.block[from.min(to)..to.min(self.block.len())]
-            .iter()
-            .any(|c| c.is_alphanumeric())
-    }
-
-    /// A numbered-list marker or a leading percent opening a clause (`1.`, `(1)`, `1)`, `๑.`,
-    /// `10% ...`): not one of the clause's figures.
-    fn is_marker(&self, k: usize, clause_start: usize) -> bool {
-        let f = self.figures[k];
-        if self.has_words(clause_start, f.start) {
-            return false;
-        }
-        let after = self.block.get(f.end).copied();
-        let before = self.block[clause_start..f.start]
-            .iter()
-            .rev()
-            .find(|c| !c.is_whitespace())
-            .copied();
-        f.percent || matches!(after, Some('.' | ')')) || (before == Some('(') && after == Some(')'))
+    /// A span cut to the quote.
+    fn cut(&self, span: (usize, usize)) -> (usize, usize) {
+        let (from, to) = (span.0.max(self.quote_start), span.1.min(self.quote_end));
+        (from.min(to), to)
     }
 
     /// The two sides of the figure that starts at `start` in the block, as code-point spans cut
-    /// to the quote. In its clause (the text between two separators), laid out "label figure"
-    /// (words before the first figure, none after the last), the label side runs back to the
-    /// previous figure; laid out "figure label", the figure side runs on to the next figure;
-    /// with words on both sides of the clause's figures, it has both. A side with no words in
-    /// the block is `None`. A range, product or alternative joins its figures into one part
-    /// (`joined`). `None` when no figure starts there.
+    /// to the quote (see `Bindings::reading`). `None` when no figure starts there.
     fn sides(&self, start: usize, through: Through) -> Option<Sides> {
-        let mut sides = self.sides_in(start, through)?;
-        if let Some(all) = self.sides_in(start, THROUGH_ALL) {
-            (sides.wide_label, sides.wide_figure) = (all.label, all.figure);
-        }
-        Some(sides)
-    }
-
-    fn sides_in(&self, start: usize, through: Through) -> Option<Sides> {
-        let k = self
-            .figures
-            .binary_search_by_key(&start, |f| f.start)
-            .ok()?;
-        let fig = self.figures[k];
-        let (clause_start, clause_end) = self.clause(fig.start, through);
-        let lo = self.figures.partition_point(|f| f.start < clause_start);
-        let hi = self.figures.partition_point(|f| f.start < clause_end);
-        let mut first = lo;
-        if first < hi && first != k && self.is_marker(first, clause_start) {
-            first += 1;
-        }
-        // The clause's figures, grouped by joiners.
-        let mut groups: Vec<(usize, usize)> = Vec::new();
-        for j in first..hi {
-            match groups.last_mut() {
-                Some(last) if j > first && self.links[j - 1].is_some() => last.1 = j,
-                _ => groups.push((j, j)),
-            }
-        }
-        let g = groups.iter().position(|(a, b)| *a <= k && k <= *b)?;
-        let (a, b) = groups[g];
-        let lead = self.has_words(clause_start, self.figures[groups[0].0].start);
-        let last = groups[groups.len() - 1].1;
-        let trail = self.has_words(self.figures[last].reach, clause_end);
-        let previous = g.checked_sub(1).map(|p| self.figures[groups[p].1].reach);
-        let next = groups.get(g + 1).map(|n| self.figures[n.0].start);
-        let label = (previous.unwrap_or(clause_start), self.figures[b].reach);
-        let figure = (self.figures[a].start, next.unwrap_or(clause_end));
-        let (label, figure) = match (lead, trail) {
-            (true, false) | (false, false) => (Some(label), None),
-            (false, true) => (None, Some(figure)),
-            (true, true) => (Some(label), Some(figure)),
-        };
-        let worded = |span: (usize, usize)| {
-            let words_before = self.has_words(span.0, self.figures[a].start);
-            let words_after = self.has_words(self.figures[b].reach, span.1);
-            words_before || words_after
-        };
-        let cut = |span: (usize, usize)| {
-            let (from, to) = (span.0.max(self.quote_start), span.1.min(self.quote_end));
-            (from.min(to), to)
-        };
+        let read = self.bindings.reading(&self.block, start, through)?;
+        let wide = self.bindings.reading(&self.block, start, THROUGH_ALL);
         Some(Sides {
-            label: label.filter(|s| worded(*s)).map(cut),
-            figure: figure.filter(|s| worded(*s)).map(cut),
-            own: cut((self.figures[a].start, self.figures[b].reach)),
-            joined: a != b,
-            group: self.links[a..b]
-                .iter()
-                .find_map(|l| *l)
-                .unwrap_or(bind::Group::Standalone),
-            wide_label: None,
-            wide_figure: None,
+            label: read.label.map(|s| self.cut(s)),
+            figure: read.figure.map(|s| self.cut(s)),
+            own: self.cut(read.own),
+            group: read.group,
+            wide_label: wide.and_then(|w| w.label).map(|s| self.cut(s)),
+            wide_figure: wide.and_then(|w| w.figure).map(|s| self.cut(s)),
         })
-    }
-
-    /// The clause around `pos`: between the separators before and after it.
-    fn clause(&self, pos: usize, through: Through) -> (usize, usize) {
-        let separators = &self.separators[usize::from(through.0)];
-        let i = separators.partition_point(|s| s.0 < pos);
-        let from = i.checked_sub(1).map_or(0, |p| separators[p].1);
-        let to = separators.get(i).map_or(self.block.len(), |s| s.0);
-        (from, to)
     }
 }
 
 /// A figure's two sides (see `Layout::sides`): its label side, its figure side, the figure
-/// itself, and whether a joiner groups it with another figure.
+/// itself, and how a joiner groups it with another figure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct Sides {
     pub label: Option<(usize, usize)>,
     pub figure: Option<(usize, usize)>,
     pub own: (usize, usize),
-    pub joined: bool,
-    /// How the joiner groups it (`Standalone` unless `joined`).
+    /// How the joiner groups it (`Standalone` when none does).
     pub group: bind::Group,
     /// The label and figure sides when no weak separator ends a clause (see [`THROUGH_ALL`]),
     /// for the sign-pair and label searches: `profit and loss` is one label there.
@@ -471,24 +214,18 @@ impl Scan<'_> {
         if !same {
             return None;
         }
-        let (from, to) = self.layout.clause(pos, THROUGH_ALL);
-        let cut = |span: (usize, usize)| {
-            let (from, to) = (
-                span.0.max(self.layout.quote_start),
-                span.1.min(self.layout.quote_end),
-            );
-            (from.min(to), to)
-        };
-        let label = self
+        let (from, to) = self
             .layout
-            .has_words(from, pos)
-            .then(|| cut((from, pos + len)));
-        let figure = self.layout.has_words(pos + len, to).then(|| cut((pos, to)));
+            .bindings
+            .clause(self.layout.block.len(), pos, THROUGH_ALL);
+        let cut = |span| self.layout.cut(span);
+        let has_words = |from, to| bind::Bindings::has_words(&self.layout.block, from, to);
+        let label = has_words(from, pos).then(|| cut((from, pos + len)));
+        let figure = has_words(pos + len, to).then(|| cut((pos, to)));
         Some(Sides {
             label,
             figure,
             own: cut((pos, pos + len)),
-            joined: false,
             group: bind::Group::Standalone,
             wide_label: None,
             wide_figure: None,

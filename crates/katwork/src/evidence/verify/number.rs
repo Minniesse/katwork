@@ -553,25 +553,6 @@ pub(super) fn by_side(
     (met, texts)
 }
 
-/// Pairs of words that name the two signs of one line (`profit or loss`, `กำไร/ขาดทุน`).
-const SIGN_PAIRS: &[(&str, &str)] = &[
-    ("profit", "loss"),
-    ("profits", "losses"),
-    ("gain", "loss"),
-    ("gains", "losses"),
-    ("income", "expense"),
-    ("income", "loss"),
-    ("surplus", "deficit"),
-    ("inflow", "outflow"),
-    ("inflows", "outflows"),
-    ("receipts", "payments"),
-    ("assets", "liabilities"),
-    ("increase", "decrease"),
-    ("กำไร", "ขาดทุน"),
-    ("รายได้", "ค่าใช้จ่าย"),
-    ("เพิ่มขึ้น", "ลดลง"),
-];
-
 /// Whether a claim word is only the second alternative of a sign pair in `texts` (`profit or
 /// loss`, `profit/loss`, `profit and loss`, `กำไรหรือขาดทุน`, `surplus [deficit]`), or is found
 /// only inside round brackets (`increase (decrease)`): such a word names the line's other sign.
@@ -579,7 +560,7 @@ fn only_alternative(words: &[subject::Term], texts: &[String], ctx: &Ctx) -> boo
     let claimed: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
     let paired = texts.iter().any(|text| {
         let key = match_key(text).text;
-        SIGN_PAIRS.iter().any(|(first, second)| {
+        bind::SIGN_PAIRS.iter().any(|(first, second)| {
             claimed.contains(second)
                 && !claimed.contains(first)
                 && key.contains(first)
@@ -1045,7 +1026,11 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                     .or_insert_with(|| by_side(claim, scan, &sides, &claim.subject.periods, ctx))
                     .clone();
                 texts.push(headers.clone());
-                (met, sides.joined.then_some(sides.group), texts)
+                (
+                    met,
+                    (sides.group != bind::Group::Standalone).then_some(sides.group),
+                    texts,
+                )
             }
         }
     };

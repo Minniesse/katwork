@@ -1,15 +1,20 @@
-//! The reading side of claim binding (issue #171): which span of a block owns which figure,
-//! decided from the block and its scanner output alone, never from a claim. This step holds the
-//! clause segments only; anchors, gaps and joiners are added by the later steps.
+//! The reading side of claim binding (issue #171): which span of a block owns which figure or
+//! date, decided from the block and its scanner output alone, never from a claim. It holds the
+//! block's clause segments, its anchors (a figure or a date with its group, label and post), the
+//! joiners that group figures, the weak separators with the claim's own choice of which of them
+//! it crosses (`Through`), and the sign pairs that name the two signs of one line.
 //!
-//! Imports are limited to `std`, `katwork_thai` and the word-shape helpers of `subject` and
-//! `qualifier` that read no claim, so `number` can read these types without a cycle.
+//! Imports are limited to `std`, `katwork_thai` and the word-shape helpers of `subject` that
+//! read no claim, so `number` can read these types without a cycle.
 use katwork_thai::{DateValue, Flags, Found, Number, NumberRole, Unit};
 
 use super::subject::{UNIT_WORDS, with_unit_words};
 
+mod gaps;
+pub(super) use gaps::{THROUGH_ALL, Through};
+
 /// Words that end a clause wherever they stand.
-pub(super) const STRONG_WORDS: &[&str] = &["แต่", "while", "whereas", "but"];
+const STRONG_WORDS: &[&str] = &["แต่", "while", "whereas", "but"];
 
 /// A block's hard clause segments: the text between two strong separators (`;`, `!`, `?`, a
 /// standalone `ฯ`, a newline, a full stop before a space that is no abbreviation, a colon before
@@ -20,10 +25,17 @@ pub(super) struct Bindings {
     pub segments: Vec<(usize, usize)>,
     /// Every figure and date of the block, by start.
     pub anchors: Vec<Anchor>,
+    /// The block's figures, by start (the anchors of kind `Figure`, with their ends).
+    figures: Vec<Figure>,
+    /// The index in `anchors` of each of `figures`.
+    figure_anchor: Vec<usize>,
+    /// Clause separators for each set of weak separators a claim's label holds (see
+    /// [`Through`]), by start.
+    separators: [Vec<(usize, usize)>; 8],
 }
 
 /// What an anchor is: the index of its scanner reading in `numbers` or `dates`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
     Figure { found: usize },
     Date { found: usize },
@@ -64,12 +76,14 @@ pub(super) struct Anchor {
     pub post_reach: Option<usize>,
     pub joint_post: bool,
     pub group: Group,
+    /// How the figure joins the next one, if it does.
+    pub joins_next: Option<Group>,
     pub value_first: bool,
 }
 
 /// A quantity (or an unread run starting with a digit) of the block, as the layout sees it.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Figure {
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Figure {
     /// Index into the scanner's `numbers`.
     pub found: usize,
     pub start: usize,
@@ -81,7 +95,7 @@ pub(super) struct Figure {
 }
 
 /// The block's figures, by start.
-pub(super) fn figures(block: &[char], numbers: &[Found<Number>]) -> Vec<Figure> {
+fn figures(block: &[char], numbers: &[Found<Number>]) -> Vec<Figure> {
     let len = block.len();
     let mut figures: Vec<Figure> = numbers
         .iter()
@@ -115,19 +129,8 @@ pub(super) fn figures(block: &[char], numbers: &[Found<Number>]) -> Vec<Figure> 
     figures
 }
 
-impl Bindings {
-    /// The strong separators, as the gaps between consecutive segments.
-    pub fn separators(&self) -> Vec<(usize, usize)> {
-        self.segments.windows(2).map(|w| (w[0].1, w[1].0)).collect()
-    }
-}
-
 /// Which code points lie inside a figure or a date the scanner read.
-pub(super) fn covered(
-    len: usize,
-    numbers: &[Found<Number>],
-    dates: &[Found<DateValue>],
-) -> Vec<bool> {
+fn covered(len: usize, numbers: &[Found<Number>], dates: &[Found<DateValue>]) -> Vec<bool> {
     let mut covered = vec![false; len];
     for (s, e) in numbers
         .iter()
@@ -146,7 +149,7 @@ pub(super) fn covered(
 }
 
 /// The block lower-cased code point by code point, so offsets stay the block's.
-pub(super) fn lowered(block: &[char]) -> Vec<char> {
+fn lowered(block: &[char]) -> Vec<char> {
     block
         .iter()
         .map(|c| c.to_lowercase().next().unwrap_or(*c))
@@ -154,7 +157,7 @@ pub(super) fn lowered(block: &[char]) -> Vec<char> {
 }
 
 /// Every occurrence of one of `words` outside figures and dates; a Latin word is a whole word.
-pub(super) fn find_words(lower: &[char], covered: &[bool], words: &[&str]) -> Vec<(usize, usize)> {
+fn find_words(lower: &[char], covered: &[bool], words: &[&str]) -> Vec<(usize, usize)> {
     let len = lower.len();
     let edge = |c: Option<&char>| c.is_none_or(|c| !c.is_alphanumeric());
     let mut out = Vec::new();
@@ -227,6 +230,25 @@ fn strong_separators(block: &[char], covered: &[bool], lower: &[char]) -> Vec<(u
     strong.sort_unstable();
     strong
 }
+
+/// Pairs of words that name the two signs of one line (`profit or loss`, `กำไร/ขาดทุน`).
+pub(super) const SIGN_PAIRS: &[(&str, &str)] = &[
+    ("profit", "loss"),
+    ("profits", "losses"),
+    ("gain", "loss"),
+    ("gains", "losses"),
+    ("income", "expense"),
+    ("income", "loss"),
+    ("surplus", "deficit"),
+    ("inflow", "outflow"),
+    ("inflows", "outflows"),
+    ("receipts", "payments"),
+    ("assets", "liabilities"),
+    ("increase", "decrease"),
+    ("กำไร", "ขาดทุน"),
+    ("รายได้", "ค่าใช้จ่าย"),
+    ("เพิ่มขึ้น", "ลดลง"),
+];
 
 /// Text between two figures that joins them into one range, product or alternative
 /// (`1,250 to 1,300`, `1,250–1,300`, `ถึง`, `between ... and`, `1,250 x 2`, `1,250 or 1,300`),
@@ -326,13 +348,14 @@ fn joins(block: &[char], figures: &[Figure], k: usize) -> Option<Group> {
 }
 
 /// How each figure joins the next, by index in `figures`.
-pub(super) fn links(block: &[char], figures: &[Figure]) -> Vec<Option<Group>> {
+fn links(block: &[char], figures: &[Figure]) -> Vec<Option<Group>> {
     (0..figures.len())
         .map(|k| joins(block, figures, k))
         .collect()
 }
 
-/// Reads the block's hard segments. The block and its scanner output are all it sees.
+/// Reads the block: its hard segments, its anchors and the clause separators around them. The
+/// block and its scanner output are all it sees.
 pub(super) fn bind(
     block: &[char],
     numbers: &[Found<Number>],
@@ -343,9 +366,9 @@ pub(super) fn bind(
     let strong = strong_separators(block, &covered, &lower);
     let mut segments = Vec::with_capacity(strong.len() + 1);
     let mut from = 0;
-    for (s, e) in strong {
-        segments.push((from, s));
-        from = e;
+    for (s, e) in &strong {
+        segments.push((from, *s));
+        from = *e;
     }
     segments.push((from, block.len()));
     let segment_of = |at: usize| {
@@ -369,6 +392,7 @@ pub(super) fn bind(
                 Kind::Figure { found: f.found },
                 (f.start, f.reach),
                 group_of(k),
+                links[k],
             )
         })
         .chain(dates.iter().enumerate().map(|(found, d)| {
@@ -376,9 +400,10 @@ pub(super) fn bind(
                 Kind::Date { found },
                 (d.start as usize, d.end as usize),
                 Group::Standalone,
+                None,
             )
         }))
-        .map(|(kind, value, group)| Anchor {
+        .map(|(kind, value, group, joins_next)| Anchor {
             kind,
             value,
             segment: segment_of(value.0),
@@ -389,16 +414,33 @@ pub(super) fn bind(
             post_reach: None,
             joint_post: false,
             group,
+            joins_next,
             value_first: false,
         })
         .collect();
     anchors.sort_by_key(|a| a.value.0);
-    Bindings { segments, anchors }
+    let figure_anchor = figs
+        .iter()
+        .map(|f| {
+            anchors
+                .iter()
+                .position(|a| a.kind == Kind::Figure { found: f.found })
+                .unwrap_or_default()
+        })
+        .collect();
+    let separators = gaps::separator_sets(block, &covered, &lower, strong, &figs, &links);
+    Bindings {
+        segments,
+        anchors,
+        figures: figs,
+        figure_anchor,
+        separators,
+    }
 }
 
 /// `text` (trimmed and lowercased) without a unit word at either end: `baht to` and
 /// `ถึงร้อยละ` are `to` and `ถึง`.
-pub(super) fn without_unit_words(text: &str) -> String {
+fn without_unit_words(text: &str) -> String {
     let mut out = text.to_owned();
     for (word, _, _) in UNIT_WORDS {
         let word = word.to_lowercase();
@@ -414,7 +456,7 @@ pub(super) fn without_unit_words(text: &str) -> String {
 
 /// `reach` moved past a points word right after it (`2.5% points`, `25 bps`, `2.5 จุด`), which
 /// belongs to the figure as its unit does.
-pub(super) fn past_points(block: &[char], reach: usize) -> usize {
+fn past_points(block: &[char], reach: usize) -> usize {
     const POINTS: &[&str] = &[
         "percentage points",
         "percentage point",
