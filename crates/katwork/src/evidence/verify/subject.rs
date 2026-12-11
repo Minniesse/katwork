@@ -269,8 +269,12 @@ pub fn terms(claim_text: &str, ctx: &Ctx) -> Result<Subject, TooLong> {
             t
         })
         .collect();
-    let names = readings::entity_words(std::iter::once(claim_text), 4);
+    // The words the scanner reads as a unit or currency (`THB`) name no entity.
+    let is_unit = |w: &String| {
+        find_numbers(&format!("1 {w}"), ctx).is_ok_and(|f| f.iter().any(|n| n.value.unit.is_some()))
+    };
     let acronyms = readings::entity_words(std::iter::once(claim_text), 2);
+    let names = acronyms.iter().filter(|w| !is_unit(w)).cloned().collect();
     Ok(Subject {
         words,
         periods,

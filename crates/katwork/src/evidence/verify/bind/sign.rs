@@ -132,8 +132,9 @@ fn between(c: char) -> bool {
     !c.is_numeric() && read(c).is_none() && !matches!(c, '.' | ';' | ',' | ':')
 }
 
-/// Whether a sign stands before `before`'s end across up to three marks and one unit word.
-fn signed_beyond(before: &[char]) -> bool {
+/// Whether a sign stands before `before`'s end across up to three marks and one unit word; a
+/// dash counts only when it leads a unit word or the figure already has a sign (`signed`).
+fn signed_beyond(before: &[char], signed: bool) -> bool {
     let (mut k, mut marks, mut unit) = (before.len(), 3, true);
     loop {
         while k > 0 && is_gap(before[k - 1]) {
@@ -144,7 +145,7 @@ fn signed_beyond(before: &[char]) -> bool {
         };
         if let Some(sign) = read(c) {
             // A dash is a minus only when it leads a unit word (`-USD 50`).
-            return sign != Sign::Dash || !unit;
+            return sign != Sign::Dash || !unit || signed;
         }
         if !c.is_alphanumeric() && marks > 0 {
             if !classified(before, k - 1) {
@@ -256,9 +257,8 @@ pub(in crate::evidence::verify) fn bind(
     let unresolved = (stop.is_some() && !classified(before, at - 1))
         || (!read_negative && sign_word(&before[..at]));
     // A sign, then marks or a unit word that are no gap (`−~50`, `−€50`, `−USD 50`), then the figure.
-    let apart = count == 0
-        && stop.is_some()
-        && (signed_beyond(&before[..at]) || marked_before(&before[..at]));
+    let apart =
+        stop.is_some() && (signed_beyond(&before[..at], count > 0) || marked_before(&before[..at]));
     // A minus after the figure and its unit (`50 baht −`), or a dash against it (`1,250.00-`).
     let rest = text.get(end..).unwrap_or_default();
     // The whole gap run is skipped, then at most REACH marks and letters; a mark no rule
@@ -283,7 +283,7 @@ pub(in crate::evidence::verify) fn bind(
         let ends = !next.is_some_and(|n| n.is_numeric());
         match read(c) {
             Some(Sign::Minus) => ends,
-            Some(Sign::Dash) => skipped == 0 && !next.is_some_and(|n| n.is_alphanumeric()),
+            Some(Sign::Dash) => !next.is_some_and(|n| n.is_alphanumeric()),
             _ => false,
         }
     });
