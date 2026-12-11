@@ -18,11 +18,12 @@ pub(in crate::evidence::verify) enum Sign {
 
 fn read(c: char) -> Option<Sign> {
     match c {
-        '+' | '\u{ff0b}' | '\u{2795}' | '\u{fe62}' | '\u{207a}' | '\u{208a}' | '\u{fb29}' => {
-            Some(Sign::Plus)
-        }
+        '+' | '\u{ff0b}' | '\u{2795}' | '\u{fe62}' | '\u{207a}' | '\u{208a}' | '\u{fb29}'
+        | '\u{2d6}' => Some(Sign::Plus),
         '\u{2212}' | '\u{ff0d}' | '\u{2796}' | '\u{2d7}' | '\u{207b}' | '\u{208b}' | '\u{2052}'
-        | '\u{b1}' | '\u{2213}' => Some(Sign::Minus),
+        | '\u{b1}' | '\u{2213}' | '\u{2a2a}' | '\u{2238}' | '\u{2a29}' | '\u{2a2c}' => {
+            Some(Sign::Minus)
+        }
         '-' | '\u{2013}' | '\u{2012}' | '\u{2010}' | '\u{2011}' | '\u{fe63}' | '\u{2014}'
         | '\u{2015}' | '\u{2043}' | '\u{1806}' | '\u{2e3a}' | '\u{fe58}' => Some(Sign::Dash),
         _ => None,
@@ -128,7 +129,13 @@ pub(in crate::evidence::verify) fn bind(
         }
         at -= 1;
     };
-    let after_figure = stop.is_some_and(|c| c.is_numeric() || c == '%');
+    // A whole figure before the run (`1,250 − 300`), not a period code that ends in a digit (`Q3`).
+    let token_has_letter = before[..at]
+        .iter()
+        .rev()
+        .take_while(|c| !is_gap(**c))
+        .any(|c| c.is_alphabetic());
+    let after_figure = stop.is_some_and(|c| c.is_numeric() || c == '%') && !token_has_letter;
     let operator = count > 0 && after_figure;
     // A sign, then marks or a unit word that are no gap (`−~50`, `−€50`, `−USD 50`), then the figure.
     let apart = count == 0 && stop.is_some() && signed_beyond(&before[..at]);
