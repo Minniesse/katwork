@@ -421,12 +421,6 @@ thread_local! {
     };
 }
 
-// Characters `join_figure_units` examined for a unit: a test bounds the work of one call.
-#[cfg(test)]
-thread_local! {
-    static UNIT_SCAN_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 #[cfg(test)]
 thread_local! {
     // Hooks that act only on the tied draw (the draw given widths to tie to): each makes it fail
@@ -463,19 +457,25 @@ thread_local! {
 /// `text` with the space between a figure and a listed unit after it (`FIGURE_UNITS`: `12 kg`)
 /// made a no-break space, so the unit is never left alone at the start of the next line.
 fn join_figure_units(text: &str) -> String {
+    join_figure_units_counted(text).0
+}
+
+/// `join_figure_units` and the characters it examined for a unit: a test bounds the work of one
+/// call.
+fn join_figure_units_counted(text: &str) -> (String, usize) {
+    let mut steps = 0;
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     for (i, &c) in chars.iter().enumerate() {
         // Only a space after a numeral looks ahead, and by a unit's length at most.
         let joins = c == ' ' && i > 0 && chars[i - 1].is_numeric() && {
             let window = &chars[i + 1..(i + 1 + UNIT_WINDOW).min(chars.len())];
-            #[cfg(test)]
-            UNIT_SCAN_STEPS.with(|steps| steps.set(steps.get() + window.len()));
+            steps += window.len();
             unit_len(window) > 0
         };
         out.push(if joins { '\u{A0}' } else { c });
     }
-    out
+    (out, steps)
 }
 
 /// Which text of a table cell a draw of its table uses (`soften_runs`, `cell_figures`): `Old` is
@@ -1088,6 +1088,11 @@ fn after_compile(pages: usize, limits: &DocLimits) -> Result<(), DocError> {
 /// `scan` and the template, which gives a figure's column its width. Boxes
 /// that merely touch do not count.
 fn lines_overlap(blocks: &[Block]) -> bool {
+    overlap_pairs(blocks).0
+}
+
+/// `lines_overlap` and the pairs of boxes it compared: a test bounds the work of many lines.
+fn overlap_pairs(blocks: &[Block]) -> (bool, usize) {
     use std::cmp::{Ordering, Reverse};
     use std::collections::{BTreeMap, BinaryHeap};
     /// An `f32` in the total order, to key a map and a heap.
@@ -1104,8 +1109,7 @@ fn lines_overlap(blocks: &[Block]) -> bool {
             self.0.total_cmp(&other.0)
         }
     }
-    #[cfg(test)]
-    OVERLAP_COMPARISONS.set(0);
+    let mut compared = 0;
     let mut lines: Vec<&super::LineBox> = blocks.iter().flat_map(|b| &b.lines).collect();
     lines.sort_by(|a, b| a.page.cmp(&b.page).then(a.rect[0].total_cmp(&b.rect[0])));
     // The boxes to the left that still reach the current one, on the current page: by the
@@ -1132,26 +1136,19 @@ fn lines_overlap(blocks: &[Block]) -> bool {
         let from = (Key(line.rect[1] - tallest), 0);
         let to = (Key(line.rect[3]), usize::MAX);
         let overlaps = by_bottom.range(from..=to).any(|(_, a)| {
-            #[cfg(test)]
-            OVERLAP_COMPARISONS.set(OVERLAP_COMPARISONS.get() + 1);
+            compared += 1;
             let shared = a.rect[3].min(line.rect[3]) - a.rect[1].max(line.rect[1]);
             let smaller = (a.rect[3] - a.rect[1]).min(line.rect[3] - line.rect[1]);
             shared > smaller / 2.0
         });
         if overlaps {
-            return true;
+            return (true, compared);
         }
         tallest = tallest.max(line.rect[3] - line.rect[1]);
         by_bottom.insert((Key(line.rect[1]), id), line);
         by_right.push(Reverse((Key(line.rect[2]), Key(line.rect[1]), id)));
     }
-    false
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Pairs of boxes the last `lines_overlap` compared (a test bounds the work of many lines).
-    static OVERLAP_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    (false, compared)
 }
 
 /// What the compiled document shows of its tables: whether the ink of a line of text crosses a
@@ -2249,15 +2246,12 @@ mod tests {
     #[test]
     fn a_long_run_of_letters_costs_the_unit_join_a_bounded_number_of_steps() {
         let text = format!("{}1", "a".repeat(40_000));
-        UNIT_SCAN_STEPS.with(|steps| steps.set(0));
-        assert_eq!(join_figure_units(&text), text);
-        let steps = UNIT_SCAN_STEPS.with(|steps| steps.get());
+        let (joined, steps) = join_figure_units_counted(&text);
+        assert_eq!(joined, text);
         assert!(steps <= 40, "{steps} characters examined in 40,001");
         // A space after a numeral looks at no more than a unit's length and one more.
         let spaced = "1 abcdefgh".repeat(1_000);
-        UNIT_SCAN_STEPS.with(|steps| steps.set(0));
-        join_figure_units(&spaced);
-        let steps = UNIT_SCAN_STEPS.with(|steps| steps.get());
+        let steps = join_figure_units_counted(&spaced).1;
         assert!(
             steps <= 6_000,
             "{steps} characters examined for 1,000 spaces"
@@ -2355,8 +2349,8 @@ mod tests {
                 (1, [72.0, y, 500.0, y + 10.0])
             })
             .collect();
-        assert!(!lines_overlap(&[block_of(&rects)]));
-        let pairs = OVERLAP_COMPARISONS.get();
+        let (overlap, pairs) = overlap_pairs(&[block_of(&rects)]);
+        assert!(!overlap);
         assert!(pairs <= 10 * 3_000, "{pairs} pairs for 3,000 lines");
     }
 
@@ -2482,8 +2476,8 @@ mod tests {
                 (1, [72.0, y, 500.0, y + 10.0])
             })
             .collect();
-        assert!(!lines_overlap(&[block_of(&up)]));
-        let pairs = OVERLAP_COMPARISONS.get();
+        let (overlap, pairs) = overlap_pairs(&[block_of(&up)]);
+        assert!(!overlap);
         assert!(
             pairs <= 10 * 3_000,
             "{pairs} pairs for 3,000 lines stacked upward"
@@ -2496,8 +2490,8 @@ mod tests {
                 (1, [x, 100.0, x + 10.0, 110.0])
             })
             .collect();
-        assert!(!lines_overlap(&[block_of(&row)]));
-        let pairs = OVERLAP_COMPARISONS.get();
+        let (overlap, pairs) = overlap_pairs(&[block_of(&row)]);
+        assert!(!overlap);
         assert!(
             pairs <= 10 * 3_000,
             "{pairs} pairs for 3,000 boxes in a row"
