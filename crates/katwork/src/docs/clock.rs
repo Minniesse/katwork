@@ -47,8 +47,7 @@ impl ManualClock {
 
     /// Moves the clock forward by `by` and wakes every wait it reached.
     pub fn advance(&self, by: Duration) {
-        let _ = by;
-        todo!("B3")
+        self.now.send_modify(|now| *now += by);
     }
 }
 
@@ -63,8 +62,14 @@ impl Clock for ManualClock {
         *self.now.borrow()
     }
     fn sleep_until(&self, at: Instant) -> Sleep {
-        let _ = at;
-        todo!("B3")
+        let mut now = self.now.subscribe();
+        Box::pin(async move {
+            // The sender lives as long as the clock; if it is gone, nothing can move the clock.
+            let closed = now.wait_for(|now| *now >= at).await.is_err();
+            if closed {
+                std::future::pending::<()>().await
+            }
+        })
     }
 }
 
