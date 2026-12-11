@@ -812,7 +812,7 @@ pub mod test_hooks {
         let backend_pid = sqlx::query_scalar("SELECT pg_backend_pid()")
             .fetch_one(conn)
             .await
-            .unwrap_or(0);
+            .expect("the backend pid of an observed record");
         // A closed channel means the observer is gone; the write goes on regardless.
         let _ = tx.send(RecordAttempt {
             deadline,

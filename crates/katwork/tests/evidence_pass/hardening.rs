@@ -318,6 +318,16 @@ async fn a_cut_off_output_gets_its_reserve_to_record_unavailable(
         lock_timeout: std::time::Duration::from_secs(600),
         ..env.env(&ex)
     };
+    // The queued backends stay queued after their clients drop only if the server does not probe
+    // for dead clients.
+    let probe: String = sqlx::query_scalar("SHOW client_connection_check_interval")
+        .fetch_one(&env.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        probe, "0",
+        "a server that probes dead clients ends queued backends early"
+    );
     // Cleanup runs on every path, a failed assertion or a panic included.
     let body = async {
         let (tx, mut attempts) = tokio::sync::mpsc::unbounded_channel();
@@ -326,9 +336,11 @@ async fn a_cut_off_output_gets_its_reserve_to_record_unavailable(
             pass::verify_run(&timed, RunId(env.f.run)),
         );
         tokio::pin!(run);
+        // Biased: after a host stall both are ready, and the report is the one that happened first.
         let attempt = tokio::select! {
-            ended = &mut run => panic!("the run ended ({ended:?}) without the record taking its lock"),
+            biased;
             attempt = attempts.recv() => attempt.expect("the record reported its start"),
+            ended = &mut run => panic!("the run ended ({ended:?}) without the record taking its lock"),
         };
         // The deadline the record was handed, not the time the caller resumed.
         assert_eq!(
