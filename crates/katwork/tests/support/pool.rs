@@ -45,20 +45,65 @@ pub type Emit = Arc<dyn Fn(String) + Send + Sync>;
 
 static DIAGNOSTICS: Once = Once::new();
 
-/// The diagnostics subscriber, writing to `writer`.
+/// The diagnostics subscriber, writing to `writer`. When `KATWORK_PROBE_LOG` is set, sqlx's
+/// slow-acquire warnings also go to that file (see [`subscriber_to`]).
 pub fn subscriber<W>(writer: W) -> impl tracing::Subscriber + Send + Sync
 where
     W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
 {
-    tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::new(
-            "sqlx::pool::acquire=warn,katwork_test_pool=warn",
-        ))
+    subscriber_to(
+        writer,
+        std::env::var_os("KATWORK_PROBE_LOG").map(Into::into),
+    )
+}
+
+/// [`subscriber`] with the probe file chosen. nextest hides a passing test's stderr, so the
+/// slow-acquire warning (target `sqlx::pool::acquire`) is also appended to `probe_log`, which CI
+/// shows in the job log. The probe's own lines reach the file through [`log_line`], so this file
+/// layer takes only the sqlx target and nothing is written twice.
+pub fn subscriber_to<W>(
+    writer: W,
+    probe_log: Option<std::path::PathBuf>,
+) -> impl tracing::Subscriber + Send + Sync
+where
+    W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
+{
+    use tracing_subscriber::{Layer, layer::SubscriberExt};
+    let stderr = tracing_subscriber::fmt::layer()
         .with_writer(writer)
         .with_ansi(false)
         // libtest names a test's thread after the test, so this names the test.
         .with_thread_names(true)
-        .finish()
+        .with_filter(EnvFilter::new(
+            "sqlx::pool::acquire=warn,katwork_test_pool=warn",
+        ));
+    let file = probe_log.map(|path| {
+        tracing_subscriber::fmt::layer()
+            .with_writer(move || ProbeFile(path.clone()))
+            .with_ansi(false)
+            .with_thread_names(true)
+            .with_filter(EnvFilter::new("sqlx::pool::acquire=warn"))
+    });
+    tracing_subscriber::registry().with(stderr).with(file)
+}
+
+/// One `O_APPEND` write per call, like [`append_line`]; a failed write is dropped.
+struct ProbeFile(std::path::PathBuf);
+
+impl std::io::Write for ProbeFile {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.0)
+        {
+            let _ = std::io::Write::write_all(&mut file, bytes);
+        }
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Installs the subscriber once per test process. A subscriber a test installed itself stays.

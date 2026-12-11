@@ -269,3 +269,32 @@ fn a_probe_line_reaches_the_live_log_file() {
         "{text}"
     );
 }
+
+// sqlx's slow-acquire warning must reach the live file too: nextest hides a passing test's
+// stderr, and a pool wait is the stall this probe exists to explain. A probe line is not written
+// twice (`log_line` appends it itself).
+#[test]
+fn a_slow_acquire_warning_reaches_the_live_log_file() {
+    let dir = std::env::temp_dir().join(format!("katwork-probe-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir(&dir).unwrap();
+    let file = dir.join("probe.log");
+    let stderr = Arc::new(Mutex::new(Vec::new()));
+    let sink = stderr.clone();
+    tracing::subscriber::with_default(
+        pool::subscriber_to(move || Sink(sink.clone()), Some(file.clone())),
+        || {
+            tracing::warn!(target: "sqlx::pool::acquire", "acquired a connection after 6 s");
+            tracing::warn!(target: "katwork_test_pool", "probe line");
+        },
+    );
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(text.contains("acquired a connection after 6 s"), "{text}");
+    assert!(
+        text.contains("a_slow_acquire_warning_reaches_the_live_log_file"),
+        "{text}"
+    );
+    let stderr = String::from_utf8(stderr.lock().unwrap().clone()).unwrap();
+    assert_eq!(stderr.lines().count(), 2, "{stderr}");
+}
