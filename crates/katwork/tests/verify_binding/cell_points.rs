@@ -127,3 +127,38 @@ fn an_accounting_negative_section_still_shows_points() {
         ("points claim", on("margin change -2.5 pp"), NUM),
     ]);
 }
+
+#[test]
+fn an_unreadable_active_layout_is_no_scalar() {
+    // `0.0E+00 "pp"` renders nothing KatWork reads: the unit is unresolved, so a scalar claim
+    // and a points claim are both held, with or without a display.
+    let sci = "0.0E+00 \"pp\"";
+    run(vec![
+        (
+            "no display, scalar claim",
+            claimed("margin change 2.5", cell(None, Some(sci))),
+            OPEN,
+        ),
+        (
+            "no display, points claim",
+            claimed("margin change 2.5 pp", cell(None, Some(sci))),
+            OPEN,
+        ),
+        (
+            "display shows the exponent, scalar claim",
+            claimed("margin change 2.5", cell(Some("2.5E+00 pp"), Some(sci))),
+            OPEN,
+        ),
+        // A format with no literal that could be a unit is still a scalar.
+        (
+            "General is a scalar",
+            claimed("margin change 2.5", cell(None, Some("General"))),
+            NUM,
+        ),
+        (
+            "an exponent without a literal is a scalar",
+            claimed("margin change 2.5", cell(None, Some("0.0E+00"))),
+            NUM,
+        ),
+    ]);
+}
