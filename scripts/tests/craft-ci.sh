@@ -173,6 +173,8 @@ good | tree route
 put route route.yml <<'YML'
 name: route
 on: pull_request
+permissions:
+  contents: read
 jobs:
   x:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","agentos"]') || 'ubuntu-latest' }}
@@ -245,7 +247,7 @@ jobs:
       - run: echo
 YML
 case_ 1 "a privileged caller of a reusable workflow that runs on agentos" call "must not run on agentos"
-sed -i 's/\[self-hosted, agentos\]/ubuntu-latest/' "$tmp/call/callee.yml"
+sed -i 's/\[self-hosted, agentos\]/ubuntu-latest/;s/^on: workflow_call/on: workflow_call\npermissions:\n  contents: read/' "$tmp/call/callee.yml"
 case_ 0 "a privileged caller of a reusable workflow on a hosted runner" call
 sed -i 's|uses: ./.github/workflows/callee.yml|uses: example/other/.github/workflows/callee.yml@main|' "$tmp/call/caller.yml"
 case_ 1 "a privileged call of a workflow the checker cannot resolve" call "privileged call must name a local workflow"
@@ -302,6 +304,8 @@ good | tree otherconc
 put otherconc c.yml <<'YML'
 name: c
 on: push
+permissions:
+  contents: read
 concurrency:
   group: some-group
   cancel-in-progress: false
@@ -320,6 +324,8 @@ good | tree otherstr
 put otherstr s.yml <<'YML'
 name: s
 on: push
+permissions:
+  contents: read
 concurrency: some-group
 jobs:
   x:
@@ -332,6 +338,8 @@ good | tree jobconc
 put jobconc j.yml <<'YML'
 name: j
 on: push
+permissions:
+  contents: read
 jobs:
   x:
     runs-on: ubuntu-latest
@@ -364,6 +372,8 @@ good | tree ci
 put ci ci.yml <<'YML'
 name: ci
 on: pull_request
+permissions:
+  contents: read
 jobs:
   craft-sandbox:
     runs-on: ubuntu-latest
@@ -379,6 +389,33 @@ sed -i 's/group: katwork-craft-build/group: katwork-craft-ci/' "$tmp/ci/ci.yml"
 case_ 1 "a CI craft job in another Craft group" ci "must be exactly katwork-craft-build"
 sed -i '/^    concurrency:/,/queue: max/d' "$tmp/ci/ci.yml"
 case_ 1 "a CI craft job with no concurrency block" ci "needs a job concurrency block"
+
+# A bare label is a self-hosted selector too: a runner is picked by any of its labels.
+build_perm barelabel "id-token: write"
+sed -i 's/runs-on: \[self-hosted, Linux, X64, agentos\]/runs-on: agentos/' "$tmp/barelabel/craft-image.yml"
+case_ 1 "id-token: write on the bare label agentos" barelabel "must not run on agentos"
+good | sed 's/runs-on: \[self-hosted, Linux, X64, agentos\]/runs-on: [agentos-publish]/' | tree barepub
+case_ 1 "a PR build job selecting the publish pool by its bare label" barepub "agentos-publish runner pool"
+build_perm baregpu "id-token: write"
+sed -i 's/runs-on: \[self-hosted, Linux, X64, agentos\]/runs-on: gpu/' "$tmp/baregpu/craft-image.yml"
+case_ 1 "id-token: write on an unknown bare runner label" baregpu "must not run on agentos"
+
+# A job with no permissions anywhere gets the repository default token, which can be write-all.
+good | tree noperms
+put noperms n.yml <<'YML'
+name: n
+on: pull_request
+jobs:
+  x:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo
+YML
+case_ 1 "a workflow and job that set no permissions" noperms "sets no permissions"
+
+# A concurrency group built from an expression cannot be proven to be the shared group.
+good | sed "s/group: katwork-craft-build/group: \"\${{ 'katwork-craft-build' }}x\"/" | tree exprgroup
+case_ 1 "a concurrency group built from an expression" exprgroup "group must be a literal"
 
 # A duplicate key is a parse error, so no fixture can pass or fail on a silently dropped key.
 good | tree dupkey
