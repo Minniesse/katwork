@@ -261,8 +261,8 @@ async fn a_cut_off_output_gets_its_reserve_to_record_unavailable(
     let took = began.elapsed();
     let ended = tokio::time::Instant::now();
     // The pass and its record each dropped their request while it was queued, and a backend
-    // queued on a row lock does not notice a closed socket, so both are still in the lock queue
-    // while the blocker holds. `verify_run` returning is the signal; nothing here samples. A
+    // queued on a row lock does not notice a closed socket (unless the server probes for dead
+    // clients, checked below), so both are still in the lock queue while the blocker holds. `verify_run` returning is the signal; nothing here samples. A
     // transaction is told apart by its pid and start.
     let waits: Vec<String> = sqlx::query_scalar(
         "SELECT pid::text || ' ' || xact_start::text FROM pg_stat_activity
@@ -272,6 +272,14 @@ async fn a_cut_off_output_gets_its_reserve_to_record_unavailable(
     .fetch_all(&env.pool)
     .await
     .unwrap();
+    let probe: String = sqlx::query_scalar("SHOW client_connection_check_interval")
+        .fetch_one(&env.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        probe, "0",
+        "a server that probes dead clients ends queued backends early"
+    );
     // Release the blocker, then wait for the queued transactions to end: an exclusive lock on the
     // row is granted only after every shared holder is gone. A backend that never ends fails
     // this on the server's lock timeout instead of hanging the test.
@@ -296,7 +304,7 @@ async fn a_cut_off_output_gets_its_reserve_to_record_unavailable(
     assert!(outcomes.is_empty(), "{outcomes:?}");
     assert!(
         waits.len() >= 2,
-        "the pass and the record of the cut-off output each waited on the lock: {waits:?}"
+        "expected at least two lock waits, the pass's and the record's: {waits:?}"
     );
     // The record's lock wait ends with the slot (10 s), not before it and not at its own
     // `lock_timeout` or a later deadline. The lower bound is the deadline itself, which a timer
