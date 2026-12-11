@@ -361,3 +361,80 @@ fn a_figure_clipped_from_a_relocated_quote_keeps_the_blocks_suffix() {
         &claim(ClaimKind::Number, "margin 5 points", vec![relocated]),
     );
 }
+
+#[test]
+fn a_change_or_share_never_borrows_a_unit_either() {
+    for (op, text) in [
+        (DeriveOp::PercentChange, "revenue increased 100%"),
+        (DeriveOp::Share, "revenue share 50%"),
+        (DeriveOp::Ratio, "revenue ratio 0.5"),
+    ] {
+        never_passes(
+            text,
+            &derived(text, op, vec![q("revenue 10 baht"), q("revenue 20")]),
+        );
+    }
+    passes(
+        "control: both operands state the unit",
+        derived(
+            "revenue increased 100%",
+            DeriveOp::PercentChange,
+            vec![q("revenue 10 baht"), q("revenue 20 baht")],
+        ),
+    );
+}
+
+#[test]
+fn two_modifiers_are_no_two_entities() {
+    for source in [
+        "Reported revenue 1,250. Announced revenue 1,300",
+        "Revised revenue 1,250; Original revenue 1,300",
+        "Audited revenue 1,250; Preliminary revenue 1,300",
+        "Quarterly revenue 1,250; Annual revenue 1,300",
+        "Restated revenue 1,250; Originally reported revenue 1,300",
+    ] {
+        never_passes(source, &number("revenue 1250", source));
+    }
+    // Names of places and organisations are entities.
+    passes(
+        "control: places",
+        number("revenue 1250", "Europe revenue 1250; Asia revenue 1300"),
+    );
+}
+
+#[test]
+fn every_minus_sign_the_normaliser_knows_is_one() {
+    for sign in ["\u{2796}", "\u{2d7}", "\u{2010}", "\u{2011}"] {
+        let text = format!("sales increased {sign} 50%");
+        never_passes(
+            &text,
+            &derived(
+                &text,
+                DeriveOp::PercentChange,
+                vec![q("sales 10"), q("sales 15")],
+            ),
+        );
+    }
+}
+
+#[test]
+fn a_points_word_is_not_the_start_of_a_hyphenated_compound() {
+    let total = |src: &str| {
+        derived(
+            "margin total 10 points",
+            DeriveOp::Sum,
+            vec![q(src), q(src)],
+        )
+    };
+    for src in [
+        "margin 5 point-of-sale",
+        "margin 5 pp-m",
+        "margin 5 pts-based",
+    ] {
+        never_passes(src, &total(src));
+    }
+    passes(
+        "control: a points word before a full stop and a comma",
+        total("margin 5 points, in 2025"),
+    );
+}
