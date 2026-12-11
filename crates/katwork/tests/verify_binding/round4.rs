@@ -446,3 +446,63 @@ fn cells_have_entities_and_a_mark_before_a_qualifier_word_holds() {
         never_passes(src, &number(&claim, src));
     }
 }
+
+#[test]
+fn a_minus_behind_a_plus_short_capitals_and_a_trailing_dash_hold() {
+    // Review of 677d285: signs further back than the one on the figure, short entities in
+    // capitals, a dash after the figure across a gap.
+    for src in [
+        "sales \u{2212}~+50 baht",
+        "sales \u{2212} ~ +50 baht",
+        "sales \u{2212} reported +50 baht",
+        "sales \u{2212}#+50 baht",
+        "sales - ~+50 baht",
+        "sales 50 baht -",
+        "sales 50 baht \u{2013}",
+        "sales 50 baht   -",
+    ] {
+        let claim = "sales 50 baht";
+        never_passes(src, &number(claim, src));
+    }
+    for text in [
+        "sales increased \u{2212}~+50%",
+        "sales increased \u{2212}*+50%",
+        "sales increased \u{2212}\u{2018}+50%",
+        "sales increased 50% -",
+        "sales increased 50%  \u{2013}",
+    ] {
+        never_passes(text, &rise(text));
+    }
+    never_passes(
+        "operand",
+        &change("sales increased 50%", "sales 10 -", "sales 15"),
+    );
+    for (claim, src) in [
+        ("US revenue 50", "US Virgin Islands revenue 50"),
+        ("UK revenue 50", "UK Overseas Territories revenue 50"),
+        ("USA revenue 50", "USA Today revenue 50"),
+        ("UAE revenue 50", "UAE Dubai revenue 50"),
+    ] {
+        never_passes(src, &number(claim, src));
+    }
+    never_passes(
+        "operands",
+        &change(
+            "US sales increased 50%",
+            "US Virgin Islands sales 10",
+            "US Virgin Islands sales 15",
+        ),
+    );
+    passes(
+        "control: a currency code",
+        number("Revenue: THB 1,250", "Total revenue: THB 1,250"),
+    );
+    passes(
+        "control: an acronym entity",
+        number("US revenue 50", "US revenue 50"),
+    );
+    passes(
+        "control: a dash before text",
+        number("sales 50 baht", "sales 50 baht - audited"),
+    );
+}
