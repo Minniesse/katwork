@@ -33,7 +33,7 @@ pub use rollup::{flags, is_disputed, roll_up};
 pub(crate) const MAX_FIGURE_REFS: usize = 16;
 
 /// Stored on every check row; a change to what these functions return needs a new version.
-pub const VERIFIER_VERSION: u32 = 1;
+pub const VERIFIER_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
