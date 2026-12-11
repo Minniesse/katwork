@@ -458,7 +458,7 @@ type Shape = (
 
 #[test]
 fn work_is_linear() {
-    let shapes: [Shape; 8] = [
+    let shapes: [Shape; 9] = [
         (
             "P01",
             "margin 2.5 pp.",
@@ -523,6 +523,16 @@ fn work_is_linear() {
             "Unverified number_ambiguous",
             "cost 1; cost",
         ),
+        // A narrowed quote of the match; the block holds many other readings of the fact.
+        (
+            "P08",
+            "cost 2;",
+            ClaimKind::Number,
+            "cost 1",
+            Some("cost 1"),
+            "Unverified number_ambiguous",
+            "cost 1;",
+        ),
         // One long joined series: every figure shares one group.
         (
             "P06",
@@ -551,6 +561,7 @@ fn work_is_linear() {
                 None => whole(&block),
             };
             let (steps, got) = work(kind, claim, r);
+            eprintln!("{name} at {size}: {steps} steps");
             if got != verdict {
                 failures.push(format!(
                     "{name} at {size}: roll-up {got:?}, want {verdict:?}"
