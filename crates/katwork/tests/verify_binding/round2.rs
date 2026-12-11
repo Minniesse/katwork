@@ -222,3 +222,76 @@ fn readings_of_another_entity_are_other_facts() {
         &number("revenue 1250", "revenue 1250; revenue 1300"),
     );
 }
+
+#[test]
+fn the_variants_of_each_rule_hold_too() {
+    let pct =
+        |text: &str, a: &str, b: &str| derived(text, DeriveOp::PercentChange, vec![q(a), q(b)]);
+    let total = |text: &str, a: &str, b: &str| derived(text, DeriveOp::Sum, vec![q(a), q(b)]);
+    // Spaced signs: Thai direction word, wide spaces, another order of operands.
+    for text in [
+        "ยอดขายเพิ่มขึ้น \u{2212} 50%",
+        "ยอดขายเพิ่มขึ้น\u{3000}-\u{3000}50%",
+    ] {
+        never_passes(text, &pct(text, "ยอดขาย 10", "ยอดขาย 15"));
+    }
+    never_passes(
+        "reversed operands",
+        &pct("sales increased \u{2212} 50%", "sales 15", "sales 10"),
+    );
+    // A zero change: full-width digits and a signed zero.
+    for text in [
+        "sales increased \u{ff10}%",
+        "sales increased -0%",
+        "sales decreased +0%",
+    ] {
+        never_passes(text, &pct(text, "sales 10", "sales 10"));
+    }
+    // A borrowed unit: Thai unit word, currency sign, a difference.
+    never_passes(
+        "Thai unit",
+        &total("รายได้รวม 30 บาท", "รายได้ 10 บาท", "รายได้ 20"),
+    );
+    never_passes(
+        "currency sign",
+        &total("revenue total 30 ฿", "revenue ฿10", "revenue 20"),
+    );
+    never_passes(
+        "a difference",
+        &derived(
+            "revenue difference 10 baht",
+            DeriveOp::Difference,
+            vec![q("revenue 30 baht"), q("revenue 20")],
+        ),
+    );
+    // A suffix that ends in a wide space run or a full-width letter is no points word.
+    let wide = "\u{3000}".repeat(30);
+    for src in [
+        format!("margin 5{wide}pointsman"),
+        format!("margin 5{}จุดหมาย", " ".repeat(60)),
+        "margin 5 points\u{ff38}".to_owned(),
+    ] {
+        never_passes(
+            &src,
+            &total("margin total 10 points", &src, "margin 5 points"),
+        );
+    }
+    // Readings the claim does not tell apart by capitals stay one fact (Thai names).
+    never_passes(
+        "Thai entities",
+        &number("รายได้ 1,250", "รายได้ 1,250; รายได้ 1,300"),
+    );
+    // A narrow quote of Thai or full-width text keeps the block's other reading.
+    never_passes(
+        "Thai narrow quote",
+        &number_in("รายได้ 1,250", "รายได้ 1,250", "รายได้ 1,250; รายได้ 1,300"),
+    );
+    never_passes(
+        "full-width narrow quote",
+        &number_in(
+            "revenue 1250",
+            "revenue \u{ff11},\u{ff12}\u{ff15}\u{ff10}",
+            "revenue \u{ff11},\u{ff12}\u{ff15}\u{ff10}; revenue \u{ff11},\u{ff13}\u{ff10}\u{ff10}",
+        ),
+    );
+}
