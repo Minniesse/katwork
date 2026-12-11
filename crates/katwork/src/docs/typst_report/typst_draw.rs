@@ -106,6 +106,35 @@ impl TypstDrawer<'_> {
         sight: &mut Sight,
         seen: &mut Scan,
     ) -> Result<Drawn, DocError> {
+        // The compiled document and Typst's cache are gone before the claims are placed, as
+        // they were before the ladder: the claim deadline checks run on the same heap.
+        let (bytes, extracted, order) = self.compile_and_read(request, sight, seen)?;
+        let size = (text_lines(&extracted), extracted.pages.len());
+        #[cfg(test)]
+        super::EVICTS_AT_CLAIMS.with(|c| c.borrow_mut().push(super::EVICTS.with(|e| e.get())));
+        let claims = place_claims(
+            &extracted,
+            &order,
+            self.specs,
+            self.ordinals,
+            &self.places,
+            &mut sight.cause,
+        );
+        Ok(Drawn {
+            own_pdf: Some(OwnPdf::of(&bytes)),
+            bytes,
+            claims,
+            size,
+        })
+    }
+
+    /// Compile, export and read back; drops the compiled document and evicts the cache on return.
+    fn compile_and_read(
+        &self,
+        request: &Request,
+        sight: &mut Sight,
+        seen: &mut Scan,
+    ) -> Result<(Vec<u8>, super::super::Extracted, Vec<usize>), DocError> {
         let (data, order) = data_with(
             self.content,
             self.sources,
@@ -194,23 +223,7 @@ impl TypstDrawer<'_> {
         if lines_overlap(&extracted.blocks) {
             return Err(DocError::TooComplex("overflow"));
         }
-        let size = (text_lines(&extracted), extracted.pages.len());
-        #[cfg(test)]
-        super::EVICTS_AT_CLAIMS.with(|c| c.borrow_mut().push(super::EVICTS.with(|e| e.get())));
-        let claims = place_claims(
-            &extracted,
-            &order,
-            self.specs,
-            self.ordinals,
-            &self.places,
-            &mut sight.cause,
-        );
-        Ok(Drawn {
-            own_pdf: Some(OwnPdf::of(&bytes)),
-            bytes,
-            claims,
-            size,
-        })
+        Ok((bytes, extracted, order))
     }
 }
 

@@ -355,11 +355,11 @@ impl Ladder<'_> {
         };
         self.budget.offer(&main);
         let request = Request {
-            fixed: base.fixed.clone(),
-            need: base.need.clone(),
+            fixed: base.fixed,
+            need: base.need,
             whole: base.whole,
-            keep: base.keep.clone(),
-            tie: base.columns.clone(),
+            keep: base.keep,
+            tie: base.columns,
         };
         let tied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let drawn = self.drawer.draw(&request, self.budget).result?;
