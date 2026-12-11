@@ -529,35 +529,8 @@ pub(super) fn by_side(
     // A claim whose words all stand after its figure does not meet a source figure that has a
     // label side: the label is the source's subject, and the claim names none.
     let unlabelled = claim.before.is_empty() && !claim.after.is_empty() && label.is_some();
-    // A claim that holds a weak separator reads a side across it only as the source has the
-    // words: its words before the figure end the source's label before the figure, its words
-    // after the figure start the source's text after it.
-    let key = |from: usize, to: usize| subject::word_key(&scan.text((from, to)), ctx);
-    let crossed = claim.through.label()
-        && sides
-            .label
-            .is_some_and(|(from, _)| !key(from, sides.own.0).ends_with(&claim.before_key))
-        || claim.through.post()
-            && sides
-                .figure
-                .is_some_and(|(_, to)| !key(sides.own.1, to).starts_with(&claim.after_key));
-    // A joint label or post is met only by reproducing it whole.
-    let joint = !claim.before.is_empty()
-        && sides
-            .joint_label
-            .is_some_and(|(from, to)| !claim.before_key.ends_with(&key(from, to)))
-        || !claim.after.is_empty()
-            && sides
-                .joint_post
-                .is_some_and(|(from, to)| !claim.after_key.starts_with(&key(from, to)));
-    // The words read in the text after the figure start right after it.
-    let post_text = sides.figure.map(|(_, to)| scan.text((sides.own.1, to)));
-    let starts = |words: &[subject::Term]| {
-        post_text
-            .as_deref()
-            .is_none_or(|t| subject::starts_at(words, t, ctx))
-    };
-    let held = |reason: &'static str| miss("subject_not_in_source", json!({ "reason": reason }));
+    let (crossed, joint) = scan.unreproduced(claim, sides, ctx);
+    let held = |reason: &str| miss("subject_not_in_source", json!({ "reason": reason }));
     let words_met = |before_side: &str, nearby: bool| {
         if !nearby {
             return Err(held("words_not_next_to_figure"));
@@ -574,7 +547,8 @@ pub(super) fn by_side(
     } else {
         words_met(
             &before_side,
-            (label.is_some() || starts(&claim.before)) && starts(&claim.after),
+            (label.is_some() || scan.starts(sides, &claim.before, ctx))
+                && scan.starts(sides, &claim.after, ctx),
         )
     };
     // A sign pair is classified before any boundary: a claim word that names the line's other
@@ -866,6 +840,7 @@ pub(super) fn field_qualifiers(
         )
     })
 }
+
 /// What every ref of one claim is compared with, read once per claim.
 pub(super) struct ClaimSide<'a> {
     pub subject: &'a Subject,
@@ -925,13 +900,13 @@ impl<'a> ClaimSide<'a> {
             .collect();
         // The text after the figure starts past its unit word; after a date, past the date.
         let chars: Vec<char> = text.chars().collect();
-        let after_from = match &figure {
-            Some((i, _)) => bind::reach(&chars, &numbers[*i]),
-            None => to,
-        };
-        let before_text: String = chars.iter().take(from).collect();
-        let after_text: String = chars.iter().skip(after_from).collect();
-        let through = Through::of(&before_text, &after_text);
+        let after_from = figure
+            .as_ref()
+            .map_or(to, |(i, _)| bind::reach(&chars, &numbers[*i]));
+        let through = Through::of(
+            &chars.iter().take(from).collect::<String>(),
+            &chars.iter().skip(after_from).collect::<String>(),
+        );
         let joined = |words: &[subject::Term]| words.iter().map(|w| w.text.as_str()).collect();
         let (before_key, after_key) = (joined(&before), joined(&after));
         ClaimSide {

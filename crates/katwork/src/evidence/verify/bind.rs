@@ -11,7 +11,8 @@ use katwork_thai::{DateValue, Flags, Found, Number, NumberRole, Unit};
 use super::subject::{UNIT_WORDS, with_unit_words};
 
 mod gaps;
-pub(super) use gaps::{Reading, THROUGH_ALL, Through};
+use gaps::Reading;
+pub(super) use gaps::{THROUGH_ALL, Through};
 
 /// Words that end a clause wherever they stand.
 const STRONG_WORDS: &[&str] = &["แต่", "while", "whereas", "but"];
@@ -518,7 +519,7 @@ pub(super) fn bind(
             anchors
                 .iter()
                 .position(|a| a.kind == Kind::Figure { found: f.found })
-                .unwrap_or_default()
+                .expect("every figure has an anchor")
         })
         .collect();
     let separators = gaps::separator_sets(block, &covered, &lower, strong, &figs, &links);

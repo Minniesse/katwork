@@ -278,12 +278,7 @@ pub(super) fn joint(
 impl Bindings {
     /// The clause around `pos` under the weak separators `mask` holds: between the separators
     /// before and after it.
-    pub(in crate::evidence::verify) fn clause(
-        &self,
-        len: usize,
-        pos: usize,
-        mask: u8,
-    ) -> (usize, usize) {
+    fn clause(&self, len: usize, pos: usize, mask: u8) -> (usize, usize) {
         let separators = &self.separators[usize::from(mask)];
         let i = separators.partition_point(|s| s.0 < pos);
         let from = i.checked_sub(1).map_or(0, |p| separators[p].1);
@@ -292,7 +287,7 @@ impl Bindings {
     }
 
     /// Whether `block[from..to]` holds a letter or a digit.
-    pub(in crate::evidence::verify) fn has_words(block: &[char], from: usize, to: usize) -> bool {
+    pub(super) fn has_words(block: &[char], from: usize, to: usize) -> bool {
         block[from.min(to)..to.min(block.len())]
             .iter()
             .any(|c| c.is_alphanumeric())

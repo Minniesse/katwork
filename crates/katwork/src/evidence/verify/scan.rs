@@ -207,6 +207,44 @@ impl Scan<'_> {
         self.layout.sides(at, through)
     }
 
+    /// Whether the claim fails to reproduce what the source's words around a figure need. A claim
+    /// that holds a weak separator reads a side across it only as the source has the words: its
+    /// words before the figure end the source's label, its words after start the source's text
+    /// after it. A joint label or post is met only by reproducing it whole. Returns (crossed, joint).
+    pub fn unreproduced(
+        &self,
+        claim: &number::ClaimSide,
+        sides: &Sides,
+        ctx: &Ctx,
+    ) -> (bool, bool) {
+        let key = |from: usize, to: usize| subject::word_key(&self.text((from, to)), ctx);
+        let crossed = claim.through.label()
+            && sides
+                .label
+                .is_some_and(|(from, _)| !key(from, sides.own.0).ends_with(&claim.before_key))
+            || claim.through.post()
+                && sides
+                    .figure
+                    .is_some_and(|(_, to)| !key(sides.own.1, to).starts_with(&claim.after_key));
+        let joint = !claim.before.is_empty()
+            && sides
+                .joint_label
+                .is_some_and(|(from, to)| !claim.before_key.ends_with(&key(from, to)))
+            || !claim.after.is_empty()
+                && sides
+                    .joint_post
+                    .is_some_and(|(from, to)| !claim.after_key.starts_with(&key(from, to)));
+        (crossed, joint)
+    }
+
+    /// Whether `words`, read in the text after the figure, start right after it (true when no
+    /// text follows the figure).
+    pub fn starts(&self, sides: &Sides, words: &[subject::Term], ctx: &Ctx) -> bool {
+        sides
+            .figure
+            .is_none_or(|(_, to)| subject::starts_at(words, &self.text((sides.own.1, to)), ctx))
+    }
+
     /// The block's text over a span.
     pub fn text(&self, (from, to): (usize, usize)) -> String {
         self.layout.block[from.min(to)..to.min(self.layout.block.len())]
