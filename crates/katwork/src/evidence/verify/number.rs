@@ -1072,6 +1072,10 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
             }
             let (s, joined, met, texts, _) = tried.swap_remove(found);
             // Another reading of the claim's fact with another value holds the claim open.
+            // A cell has no label of its own: its headers say who it is about.
+            if eligible && s.index.is_none() && claim.subject.partial(&scan.field_texts()) {
+                return hold("number_ambiguous", json!({"reason": "entity"}));
+            }
             if eligible && let Some(i) = s.index {
                 let outside = scan.outside();
                 steps(sources.len() + outside.len());

@@ -135,7 +135,6 @@ pub(super) fn check(
         }
         // The subject an operand holds is what its own anchor owns, never the rest of the quote
         // (a cell's value, which has no anchor, reads the whole ref).
-        let mut entity = BTreeSet::new();
         let source = match qty.index {
             None => scan.source.clone(),
             Some(at) => {
@@ -162,8 +161,7 @@ pub(super) fn check(
                 } else {
                     owned
                 };
-                entity = side.subject.others(&[scan.exact.to_owned()]);
-                partial |= side.subject.partial(&[scan.exact.to_owned()]);
+
                 let fields: Vec<(&str, bool)> = owned.iter().map(|t| (t.as_str(), true)).collect();
                 let Ok(mut source) = Source::read(&fields, ctx) else {
                     return open("text_too_long", json!({"arg": arg}));
@@ -173,7 +171,10 @@ pub(super) fn check(
             }
         };
         operands.push(qty.clone());
-        entities.push(entity);
+        // Who the operand is about: its quote and its headers, a cell's row and column too.
+        let texts = scan.field_texts();
+        partial |= side.subject.partial(&texts);
+        entities.push(side.subject.others(&texts));
         sources.push(source);
         scans.push(scan);
     }

@@ -189,6 +189,28 @@ fn sign_word(before: &[char]) -> bool {
         .any(|w| word == *w || (!w.is_ascii() && word.ends_with(w)))
 }
 
+/// Whether a true minus or a mark no rule classifies stands among the last words and marks before
+/// `before`'s end (`sales − about 50`), up to a digit or a clause end.
+fn marked_before(before: &[char]) -> bool {
+    let (mut k, mut seen, mut chars) = (before.len(), 0, 0);
+    while k > 0 && seen < REACH && chars < MAX_STRETCH {
+        let c = before[k - 1];
+        k -= 1;
+        if is_gap(c) {
+            continue;
+        }
+        if c.is_numeric() || matches!(c, '.' | ';' | ',' | ':') {
+            return false;
+        }
+        if read(c) == Some(Sign::Minus) || !classified(before, k) {
+            return true;
+        }
+        let inside = c.is_alphabetic() && before.get(k + 1).is_some_and(|n| n.is_alphabetic());
+        (seen, chars) = (seen + usize::from(!inside), chars + 1);
+    }
+    false
+}
+
 /// The most words and marks of such text a sign reaches across (a currency word, a mark, a
 /// unit of several words); a run of letters is one word.
 const REACH: usize = 6;
@@ -234,7 +256,9 @@ pub(in crate::evidence::verify) fn bind(
     let unresolved = (stop.is_some() && !classified(before, at - 1))
         || (!read_negative && sign_word(&before[..at]));
     // A sign, then marks or a unit word that are no gap (`−~50`, `−€50`, `−USD 50`), then the figure.
-    let apart = count == 0 && stop.is_some() && signed_beyond(&before[..at]);
+    let apart = count == 0
+        && stop.is_some()
+        && (signed_beyond(&before[..at]) || marked_before(&before[..at]));
     // A minus after the figure and its unit (`50 baht −`), or a dash against it (`1,250.00-`).
     let rest = text.get(end..).unwrap_or_default();
     // The whole gap run is skipped, then at most REACH marks and letters; a mark no rule

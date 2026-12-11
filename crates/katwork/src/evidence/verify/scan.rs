@@ -306,6 +306,15 @@ impl Scan<'_> {
             .collect()
     }
 
+    /// The texts of the quote and of its headers (a cell's row and column headers): who the quote
+    /// is about.
+    pub fn field_texts(&self) -> Vec<String> {
+        self.fields
+            .iter()
+            .map(|(text, _)| (*text).to_owned())
+            .collect()
+    }
+
     /// The words a figure's sides hold before and after it (label and post), for who it is about.
     pub fn sides_text(&self, sides: &Sides) -> Vec<String> {
         let spans = [sides.label_span(), sides.post_span()]
