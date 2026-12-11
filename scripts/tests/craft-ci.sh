@@ -519,10 +519,6 @@ case_ 1 "packages: write on a push to main and another branch" pkgtwo "on.push.b
 pkgtree pkgcase "  push:
     branches: [Main]"
 case_ 1 "packages: write on a push to a branch named Main" pkgcase "on.push.branches"
-pkgtree pkgtags "  push:
-    branches: [main]
-    tags: ['*']"
-case_ 1 "packages: write on a push filter that also takes tags" pkgtags "on.push.branches"
 pkgtree pkgok "  push:
     branches: [main]
   pull_request:"

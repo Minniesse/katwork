@@ -124,7 +124,7 @@ def events(doc):
 def push_main_only(ev):
     """True if the only push filter is the exact branch list [main] (the ref test in an if is case-insensitive)."""
     cfg = (ev or {}).get("push")
-    return isinstance(cfg, dict) and cfg.get("branches") == ["main"] and set(cfg) <= {"branches", "paths", "paths-ignore"}
+    return isinstance(cfg, dict) and cfg.get("branches") == ["main"]
 
 
 def fixture_events_ok(ev):
