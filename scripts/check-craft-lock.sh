@@ -32,6 +32,8 @@ REQUIRE_THAI_GATE=""
 PROFILE_APPS="wordcraft pdfcraft deckcraft filmcraft vectorcraft figcraft photocraft lightcraft effectcraft soundcraft"
 
 check() {
+  # awk reads an operand like name=value as an assignment: qualify a relative lock path.
+  case "$1" in /*|./*|../*) lockfile=$1 ;; *) lockfile=./$1 ;; esac
   # The paths go through the environment: awk -v would decode a backslash escape in them.
   CRAFT_LOCK="$1" CRAFT_PROFILES="${3:-}" LC_ALL=C awk -v apps="$APPS" -v gates="$GATES" -v thai="$REQUIRE_THAI_GATE" \
     -v allow_missing="${2:-}" -v profile_apps="$PROFILE_APPS" '
@@ -113,7 +115,7 @@ check() {
       if (!bad) printf "check-craft-lock: ok (%d rows)\n", rows; exit bad
     }
     function n_apps(   c, k) { c = 0; for (k in a) c++; return c }
-  ' "$1"
+  ' "$lockfile"
 }
 
 check_profiles() {
