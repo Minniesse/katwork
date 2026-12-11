@@ -137,16 +137,51 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
         result
     };
     // A different date contradicts the claim only as a fact about the claim's subject: the
-    // clause of one differing date of the quote holds the claim's words (a deadline in another
-    // clause is not a fact about the meeting). A claim with no subject words, and a quote with no
-    // differing date (the date is a cell's serial or fact), is read against the whole ref.
+    // differing reading's own spans hold the claim's words (the clause of the quote, or the
+    // header fact it was read from; a deadline in another clause is not a fact about the
+    // meeting). A cell's serial belongs to the whole cell. A claim with no subject words never
+    // contradicts.
     let contradicted = || -> Result<(), Miss> {
         let differs = |d: &Found<DateValue>| {
             d.conf >= MIN_CONF && subject::compare(&date.value, &d.value) == PeriodCmp::Different
         };
+        if claim.before.is_empty() && claim.after.is_empty() {
+            return Err(Miss {
+                verdict: CheckVerdict::Inconclusive,
+                code: "subject_not_in_source",
+                detail: json!({"reason": "claim_has_no_subject"}),
+            });
+        }
         let own: Vec<&Found<DateValue>> = scan.dates.iter().filter(|d| differs(d)).collect();
-        if own.is_empty() || (claim.before.is_empty() && claim.after.is_empty()) {
-            return met();
+        let not_bound = || Miss {
+            verdict: CheckVerdict::Inconclusive,
+            code: "subject_not_in_source",
+            detail: json!({"reason": "date_not_bound"}),
+        };
+        if own.is_empty() {
+            // A cell's serial is a fact about the whole cell; a date in a header fact is a fact
+            // about that header only.
+            if serial.as_ref().is_some_and(differs) {
+                return met();
+            }
+            let mut result = Err(not_bound());
+            for (text, strong) in scan.fields.iter().skip(1) {
+                if !strong
+                    || !find_dates(text, ctx)
+                        .unwrap_or_default()
+                        .iter()
+                        .any(differs)
+                {
+                    continue;
+                }
+                if let Ok(own) = Source::read(&[(text, *strong)], ctx) {
+                    result = subject::check_date(&subject.words, &[], &own, true);
+                }
+                if result.is_ok() {
+                    break;
+                }
+            }
+            return result;
         }
         let field_dates: Vec<Vec<Found<DateValue>>> = scan
             .fields
