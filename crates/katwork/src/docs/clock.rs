@@ -67,3 +67,35 @@ impl Clock for ManualClock {
         todo!("B3")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        sync::Arc,
+        task::{Context, Poll, Waker},
+    };
+
+    use super::*;
+
+    #[test]
+    fn a_manual_clock_moves_only_when_advanced() {
+        let clock = ManualClock::new();
+        let start = clock.now();
+        clock.advance(Duration::ZERO);
+        assert_eq!(clock.now(), start);
+        clock.advance(Duration::from_secs(5));
+        assert_eq!(clock.now(), start + Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_manual_sleep_ends_once_the_clock_reaches_its_instant() {
+        let clock = Arc::new(ManualClock::new());
+        let mut sleep = clock.sleep_until(clock.now() + Duration::from_secs(10));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(matches!(sleep.as_mut().poll(&mut cx), Poll::Pending));
+        clock.advance(Duration::from_secs(9));
+        assert!(matches!(sleep.as_mut().poll(&mut cx), Poll::Pending));
+        clock.advance(Duration::from_secs(1));
+        assert!(matches!(sleep.as_mut().poll(&mut cx), Poll::Ready(())));
+    }
+}
