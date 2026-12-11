@@ -84,7 +84,11 @@ const CLASSIFIED: [(u32, u32, &str); 28] = [
     (0x2039, 0x203a, "single guillemets"),
     (0x203c, 0x203d, "exclamation and interrobang"),
     (0x20a0, 0x20cf, "currency symbols"),
-    (0x2103, 0x2109, "degree Celsius and Fahrenheit"),
+    (
+        0x2103,
+        0x2109,
+        "letterlike units (degree Celsius and Fahrenheit)",
+    ),
     (0x3001, 0x3003, "CJK comma, full stop"),
     (0x3008, 0x3011, "CJK brackets"),
     (0x3014, 0x301b, "CJK brackets"),
@@ -185,8 +189,12 @@ fn sign_word(before: &[char]) -> bool {
         .any(|w| word == *w || (!w.is_ascii() && word.ends_with(w)))
 }
 
-/// The widest stretch of such text a sign reaches across (a currency word, a mark, a unit).
-const REACH: usize = 8;
+/// The most words and marks of such text a sign reaches across (a currency word, a mark, a
+/// unit of several words); a run of letters is one word.
+const REACH: usize = 6;
+
+/// The most code points of that stretch.
+const MAX_STRETCH: usize = 64;
 
 /// The signs of the figure that stands in `text[start..end]`, bound once: the run of signs and
 /// gaps before it, a sign across a word or mark before it, and a minus after it (past its unit).
@@ -231,19 +239,19 @@ pub(in crate::evidence::verify) fn bind(
     let rest = text.get(end..).unwrap_or_default();
     // The whole gap run is skipped, then at most REACH marks and letters; a mark no rule
     // classifies in that stretch leaves the sign unresolved.
-    let (mut seen, mut skipped, mut mark) = (0, 0, false);
+    let (mut seen, mut chars, mut skipped, mut mark) = (0, 0, 0, false);
     while let Some(&c) = rest.get(skipped) {
         if is_gap(c) {
             skipped += 1;
-        } else if between(c) && seen < REACH {
-            (mark, seen, skipped) = (
-                mark || !classified(text, end + skipped),
-                seen + 1,
-                skipped + 1,
-            );
-        } else {
+            continue;
+        }
+        // A run of letters is one word; every mark is its own.
+        let word = c.is_alphabetic() && skipped > 0 && rest[skipped - 1].is_alphabetic();
+        if !between(c) || chars == MAX_STRETCH || (!word && seen == REACH) {
             break;
         }
+        mark |= !classified(text, end + skipped);
+        (seen, chars, skipped) = (seen + usize::from(!word), chars + 1, skipped + 1);
     }
     let trailing = rest.get(skipped).copied();
     let after = trailing.is_some_and(|c| {

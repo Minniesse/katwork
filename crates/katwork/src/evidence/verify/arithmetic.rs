@@ -102,6 +102,7 @@ pub(super) fn check(
     let mut sources: Vec<Source> = Vec::new();
     let mut operands: Vec<Qty> = Vec::new();
     let mut entities: Vec<BTreeSet<String>> = Vec::new();
+    let mut partial = false;
     for &arg in &derive.args {
         let index = usize::from(arg);
         let Some(r) = claim.refs.get(index).filter(|r| is_resolved(r)) else {
@@ -162,6 +163,7 @@ pub(super) fn check(
                     owned
                 };
                 entity = side.subject.others(&[scan.exact.to_owned()]);
+                partial |= side.subject.partial(&[scan.exact.to_owned()]);
                 let fields: Vec<(&str, bool)> = owned.iter().map(|t| (t.as_str(), true)).collect();
                 let Ok(mut source) = Source::read(&fields, ctx) else {
                     return open("text_too_long", json!({"arg": arg}));
@@ -344,7 +346,7 @@ pub(super) fn check(
     });
     // Every operand is about the same entity (`France 10` and `Germany 15` are no change), once
     // the subject binds.
-    if met.is_ok() && entities.windows(2).any(|w| w[0] != w[1]) {
+    if met.is_ok() && (partial || entities.windows(2).any(|w| w[0] != w[1])) {
         return open("number_ambiguous", json!({"reason": "operand_entities"}));
     }
     let qualified = !side.counts.is_empty() || scans.iter().any(|s| !s.counts.is_empty());

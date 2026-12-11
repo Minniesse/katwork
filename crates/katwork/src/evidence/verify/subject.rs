@@ -182,9 +182,10 @@ pub struct Term {
 pub struct Subject {
     pub words: Vec<Term>,
     pub periods: Vec<Found<DateValue>>,
-    /// The entity words the claim text names (capitalised, no period code, acronym or month).
+    /// The entity words the claim text names (capitalised, no period code or month; a word in
+    /// capitals only from four letters).
     pub names: BTreeSet<String>,
-    /// The same with its acronyms (`THB`).
+    /// The same with the short acronyms too (`THB`, `UK`).
     pub acronyms: BTreeSet<String>,
 }
 
@@ -195,13 +196,13 @@ impl Subject {
 
     /// Whether the claim names part of the entity of a figure whose label and post are `texts`:
     /// a capitalised word of the claim is one of theirs, and they hold another entity word that
-    /// is no listed place and no word of the claim (`Guinea` against `Papua New Guinea`).
+    /// is no word of the claim, a listed place included (`Guinea` against `Papua New Guinea`).
     pub fn partial(&self, texts: &[String]) -> bool {
-        let theirs = readings::entity_words(texts.iter().map(String::as_str), true);
+        let theirs = readings::entity_words(texts.iter().map(String::as_str), 2);
         let extra = theirs
             .iter()
             .filter(|n| !self.owns(n) && !self.acronyms.contains(*n));
-        !self.names.is_disjoint(&theirs) && readings::places(extra.cloned().collect()).is_none()
+        !self.names.is_disjoint(&theirs) && extra.count() > 0
     }
 
     /// Who the figure with label and post `texts` is about: the places they name that the claim
@@ -211,9 +212,9 @@ impl Subject {
         readings::places(names.into_iter().filter(|n| !self.owns(n)).collect())
     }
 
-    /// The entity words of an operand's own texts that are not the claim's words.
+    /// The entity words of an operand's texts (its whole quote) that are not the claim's words.
     pub fn others(&self, texts: &[String]) -> BTreeSet<String> {
-        let mut names = readings::entity_words(texts.iter().map(String::as_str), true);
+        let mut names = readings::entity_words(texts.iter().map(String::as_str), 2);
         names.retain(|n| !self.owns(n));
         names
     }
@@ -268,8 +269,8 @@ pub fn terms(claim_text: &str, ctx: &Ctx) -> Result<Subject, TooLong> {
             t
         })
         .collect();
-    let names = readings::entity_words(std::iter::once(claim_text), false);
-    let acronyms = readings::entity_words(std::iter::once(claim_text), true);
+    let names = readings::entity_words(std::iter::once(claim_text), 4);
+    let acronyms = readings::entity_words(std::iter::once(claim_text), 2);
     Ok(Subject {
         words,
         periods,

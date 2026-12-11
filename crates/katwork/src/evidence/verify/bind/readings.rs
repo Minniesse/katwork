@@ -35,10 +35,11 @@ pub(in crate::evidence::verify) fn capitalised(
 }
 
 /// The entity words of some texts: their capitalised words that are no period code (a digit)
-/// no month, and no acronym or currency code (`THB`) unless `acronyms` asks for them.
+/// no month. A word in capitals counts when it has `shortest_caps` letters or more (`FRANCE`
+/// at 4, `UK` and `THB` at 2).
 pub(in crate::evidence::verify) fn entity_words<'a>(
     texts: impl Iterator<Item = &'a str>,
-    acronyms: bool,
+    shortest_caps: usize,
 ) -> BTreeSet<String> {
     const MONTHS: [&str; 12] = [
         "january",
@@ -57,7 +58,7 @@ pub(in crate::evidence::verify) fn entity_words<'a>(
     let words = texts
         .flat_map(|t| t.split(|c: char| !c.is_alphanumeric()))
         .filter(|w| !w.chars().any(char::is_numeric))
-        .filter(|w| w.chars().any(char::is_lowercase) || (acronyms && w.chars().count() > 1));
+        .filter(|w| w.chars().any(char::is_lowercase) || w.chars().count() >= shortest_caps);
     capitalised(words.map(str::to_owned))
         .into_iter()
         .filter(|w| !MONTHS.contains(&w.as_str()))
