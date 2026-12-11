@@ -338,7 +338,13 @@ fn ownership_is_claim_independent() {
         for (claim, wins) in claims {
             let (supported, sides) = judged(claim, block);
             assert_eq!(supported, wins, "{claim:?} against {block:?}");
-            assert_eq!(sides, [owned], "{claim:?} against {block:?}");
+            // Other figures are read too (a rival reading of the same fact); this figure always
+            // has the same sides.
+            let mine: Vec<Sides> = sides.into_iter().filter(|s| s.own == owned.own).collect();
+            assert!(
+                !mine.is_empty() && mine.iter().all(|s| *s == owned),
+                "{claim:?} against {block:?}"
+            );
         }
     }
 }

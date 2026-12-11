@@ -65,7 +65,12 @@ impl Qty {
             index,
             per: per_after(text, n.end as usize),
             flipped: false,
-            doubly_negative: false,
+            // The scanner reads `−(1,254)` as one bracketed figure; the minus stands just before it.
+            doubly_negative: n.flags.contains(Flags::PAREN_NEGATIVE)
+                && n.start
+                    .checked_sub(1)
+                    .and_then(|before| text.chars().nth(before as usize))
+                    .is_some_and(|c| matches!(c, '-' | '\u{2212}' | '\u{2013}')),
         })
     }
 }
@@ -674,11 +679,14 @@ fn decide(c: &Qty, sources: &[Qty], sign_words: bool) -> Decision {
     if c.ambiguous {
         return Decision::Open("number_ambiguous");
     }
-    if let Some(s) = sources.iter().find(|s| relate(c, s) == Rel::Equal) {
-        return if s.ambiguous {
-            Decision::Open("number_ambiguous")
-        } else {
+    // The first equal figure that is not ambiguous decides; equal figures that are all ambiguous
+    // hold the claim open.
+    let mut equal = sources.iter().filter(|s| relate(c, s) == Rel::Equal);
+    if let Some(first) = equal.next() {
+        return if !first.ambiguous || equal.any(|s| !s.ambiguous) {
             Decision::Equal
+        } else {
+            Decision::Open("number_ambiguous")
         };
     }
     let [s] = sources else {
@@ -809,6 +817,20 @@ pub(super) fn pair(
 /// The comparator meanings that belong to the figure at `index`: those paired with it and those
 /// paired with no figure (a postfix comparator such as "or more" pairs with the next figure, so
 /// an unpaired one is kept, to fail closed).
+/// The spans that own the figure `s` matched, as offsets in the block clipped to the quote:
+/// the figure, the words before it and the words after it. `null` for a cell's value.
+fn owner(scan: &Scan, s: &Qty) -> Value {
+    let Some(sides) = s.index.and_then(|i| scan.part(i)) else {
+        return Value::Null;
+    };
+    let span = |span: Option<(usize, usize)>| span.map_or(Value::Null, |(a, b)| json!([a, b]));
+    json!({
+        "value": [sides.own.0, sides.own.1],
+        "label": span(sides.label.map(|(from, _)| (from, sides.own.0))),
+        "post": span(sides.figure.map(|(_, to)| (sides.own.1, to))),
+    })
+}
+
 fn belonging(paired: &[(Meaning, Option<usize>)], index: usize) -> Vec<Meaning> {
     let mut found: Vec<Meaning> = paired
         .iter()
@@ -974,7 +996,12 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
     let mut looked = 0;
     let mut label_of: std::collections::HashMap<Sides, bool> = std::collections::HashMap::new();
     let mut labelled = |s: &Qty| {
-        if !flips || header_reversed || s.effective.abs() != mine.effective.abs() {
+        // The sign is read before the size is compared, and the size at the claim's precision.
+        if !flips
+            || s.doubly_negative
+            || header_reversed
+            || round_to(s.effective.abs(), mine.exp) != Some(mine.effective.abs())
+        {
             return false;
         }
         let Some(i) = s.index else {
@@ -1066,23 +1093,37 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
     let mut out = Vec::new();
     match decide(&value, &sources, sign_words) {
         Decision::Equal => {
-            // A value the quote holds more than once: the first equal figure whose own part
-            // meets the subject is the match; at most MAX_EQUAL_TRIED are tried.
+            // A value the quote holds more than once: the first equal figure that is eligible is
+            // the match (its part meets the subject, nothing joins it, its comparators are the
+            // claim's); at most MAX_EQUAL_TRIED are tried.
             let candidates: Vec<&Qty> = sources
                 .iter()
                 .filter(|s| !s.ambiguous && relate(&value, s) == Rel::Equal)
                 .collect();
             let mut tried = Vec::new();
+            let mut eligible = false;
             for s in candidates.iter().take(MAX_EQUAL_TRIED) {
                 let (met, joined, texts) = part_met(s);
-                let ok = met.is_ok();
+                eligible = met.is_ok()
+                    && joined.is_none()
+                    && s.index
+                        .is_none_or(|i| belonging(&scan.paired, i) == claim.comparators);
                 tried.push((*s, joined, met, texts));
-                if ok {
+                if eligible {
                     break;
                 }
             }
-            let found = tried.iter().position(|(_, _, met, _)| met.is_ok());
-            if found.is_none() && candidates.len() > MAX_EQUAL_TRIED {
+            // None eligible: what the first figure that meets the subject reports (else the first).
+            let found = if eligible {
+                tried.len() - 1
+            } else {
+                tried
+                    .iter()
+                    .position(|(_, _, met, _)| met.is_ok())
+                    .unwrap_or(0)
+            };
+            if !eligible && candidates.len() > MAX_EQUAL_TRIED && tried.iter().all(|t| t.2.is_err())
+            {
                 return vec![stopped(
                     (
                         CheckMethod::Number,
@@ -1092,14 +1133,49 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                     at,
                 )];
             }
-            let Some((s, joined, met, texts)) =
-                (!tried.is_empty()).then(|| tried.swap_remove(found.unwrap_or(0)))
-            else {
+            if tried.is_empty() {
                 return vec![stopped(
                     (CheckMethod::Number, "number_ambiguous", json!({})),
                     at,
                 )];
-            };
+            }
+            let (s, joined, met, texts) = tried.swap_remove(found);
+            // Two complete readings of the same fact with other values hold the claim open: the
+            // same owned label and post, whose own parts meet the claim's subject too.
+            if eligible && let Some(i) = s.index {
+                let key = |index: usize| -> Option<(String, String)> {
+                    let sides = scan.part(index)?;
+                    let text = |span: Option<(usize, usize)>| {
+                        span.map_or_else(String::new, |span| match_key(&scan.text(span)).text)
+                    };
+                    Some((
+                        text(sides.label.map(|(from, _)| (from, sides.own.0))),
+                        text(sides.figure.map(|(_, to)| (sides.own.1, to))),
+                    ))
+                };
+                let mine_key = key(i);
+                let conflict = sources
+                    .iter()
+                    .filter(|t| !t.ambiguous && relate(&value, t) != Rel::Equal)
+                    .filter_map(|t| t.index.map(|j| (t, j)))
+                    .take(MAX_EQUAL_TRIED)
+                    .any(|(t, j)| {
+                        key(j) == mine_key && {
+                            let (met, joined, _) = part_met(t);
+                            met.is_ok() && joined.is_none()
+                        }
+                    });
+                if conflict {
+                    return vec![stopped(
+                        (
+                            CheckMethod::Number,
+                            "number_ambiguous",
+                            json!({"reason": "conflicting_readings"}),
+                        ),
+                        at,
+                    )];
+                }
+            }
             // A word found only in a bracketed alternative names the line's other sign.
             if met.is_ok()
                 && !s.flipped
@@ -1114,6 +1190,13 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                     ),
                     at,
                 )];
+            }
+            let mut detail = detail;
+            if met.is_ok() {
+                detail["owner"] = owner(scan, s);
+                if s.index.is_none() {
+                    detail["origin"] = json!("cell");
+                }
             }
             out.push(settle(
                 Compared::Equal(Basis::Exact),

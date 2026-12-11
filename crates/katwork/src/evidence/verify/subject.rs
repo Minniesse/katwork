@@ -171,6 +171,9 @@ pub struct Term {
     pub around: Option<(String, String)>,
     /// For a slot noun and its letter read as one word (`entity a`), the two as written.
     pub parts: Vec<String>,
+    /// Only spaces and brackets, with at least one bracket, stand between this word and the one
+    /// before it (`กำไร (ขาดทุน) สุทธิ`): a source reads such words as one run too.
+    pub bridged: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -417,6 +420,12 @@ pub(super) fn runs(text: &str) -> Vec<Term> {
         if text == "a" && upper_letter {
             text = "A".into();
         }
+        let between = &chars[shape.last().map_or(start, |p| p.end)..start];
+        let bridged = !shape.is_empty()
+            && between.iter().any(|c| matches!(c, '(' | ')' | '[' | ']'))
+            && between
+                .iter()
+                .all(|c| c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']'));
         shape.push(Shape {
             end: i,
             capital,
@@ -429,6 +438,7 @@ pub(super) fn runs(text: &str) -> Vec<Term> {
             at,
             around: None,
             parts: Vec::new(),
+            bridged,
         });
     }
     // A slot noun and its letter, with nothing but spaces between, are one word.
@@ -615,11 +625,29 @@ impl Source {
                 latin.extend(t.parts.iter().cloned());
             }
         }
-        let thai_runs = runs(&run_fields.join(" | "))
-            .into_iter()
-            .filter(|t| t.text.starts_with(is_thai))
-            .map(|t| match_key(&t.text).text)
-            .collect();
+        // Each Thai run as its match key, and the runs a bracket bridges read as one run too.
+        let mut thai_runs: Vec<String> = Vec::new();
+        let mut chain: Vec<String> = Vec::new();
+        for t in runs(&run_fields.join(" | ")) {
+            if !t.text.starts_with(is_thai) {
+                chain.clear();
+                continue;
+            }
+            let key = match_key(&t.text).text;
+            if !t.bridged {
+                chain.clear();
+            }
+            // Every stretch of whole runs up to this one, from each run of the chain.
+            for from in 0..chain.len() {
+                thai_runs.push(format!("{}{key}", chain[from..].concat()));
+            }
+            thai_runs.push(key.clone());
+            chain.push(key);
+            // Bracketed runs in a row are a handful at most; the cap keeps a long list linear.
+            if chain.len() > 4 {
+                chain.remove(0);
+            }
+        }
         Ok(Source {
             latin,
             a_between,
