@@ -1029,4 +1029,23 @@ mod tests {
             "Plan B Entity A revenue 1,250"
         ));
     }
+
+    #[test]
+    fn function_word_list_has_no_coordinators() {
+        for word in [
+            "และ",
+            "หรือ",
+            "ที่",
+            "ใน",
+            "ได้",
+            "กับ",
+            "เป็น",
+            "คือ",
+            "ว่า",
+            "ด้วย",
+        ] {
+            assert!(!THAI_PREFIXES.contains(&word), "{word}");
+        }
+        assert!(THAI_PREFIXES.iter().all(|p| p.chars().count() >= 2));
+    }
 }
