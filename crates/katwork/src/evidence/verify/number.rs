@@ -34,6 +34,8 @@ pub(super) struct Qty {
     pub per: Per,
     /// Read as a loss on a "profit (loss)" line: its sign was turned.
     pub flipped: bool,
+    /// Written with an explicit minus and with brackets (`−(1,254)`): no label reads its sign.
+    pub doubly_negative: bool,
 }
 
 impl Qty {
@@ -63,6 +65,7 @@ impl Qty {
             index,
             per: per_after(text, n.end as usize),
             flipped: false,
+            doubly_negative: false,
         })
     }
 }
@@ -224,6 +227,7 @@ pub(super) fn quantities(scan: &Scan, method: CheckMethod) -> Result<Vec<Qty>, S
                 index: None,
                 per: Per::Unit,
                 flipped: false,
+                doubly_negative: false,
             };
             let qty = if thousands > 0 {
                 // The format shows the value in thousands, millions...: that is its stated scale.
