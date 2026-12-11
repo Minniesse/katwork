@@ -86,7 +86,18 @@ pub(super) fn read<'a>(
             return Err(cut());
         }
         let numbers = find_numbers(exact, ctx).map_err(&too_long)?;
-        let dates = find_dates(exact, ctx).map_err(&too_long)?;
+        // A date keeps the block's reading and confidence: a quote that leaves out the other
+        // date beside it does not make it the more certain (R1, R6d).
+        let (from, to) = (*quote_start, *quote_end);
+        let dates = block_dates
+            .iter()
+            .filter(|d| d.start >= from && d.end <= to)
+            .map(|d| Found {
+                start: d.start - from,
+                end: d.end - from,
+                ..d.clone()
+            })
+            .collect();
         (numbers, dates, block_numbers, block_dates)
     };
     bind::steps(block.len());
