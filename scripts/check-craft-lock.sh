@@ -32,9 +32,11 @@ REQUIRE_THAI_GATE=""
 PROFILE_APPS="wordcraft pdfcraft deckcraft filmcraft vectorcraft figcraft photocraft lightcraft effectcraft soundcraft"
 
 check() {
-  LC_ALL=C awk -v apps="$APPS" -v gates="$GATES" -v thai="$REQUIRE_THAI_GATE" \
-    -v allow_missing="${2:-}" -v lock="$1" -v profiles="${3:-}" -v profile_apps="$PROFILE_APPS" '
+  # The paths go through the environment: awk -v would decode a backslash escape in them.
+  CRAFT_LOCK="$1" CRAFT_PROFILES="${3:-}" LC_ALL=C awk -v apps="$APPS" -v gates="$GATES" -v thai="$REQUIRE_THAI_GATE" \
+    -v allow_missing="${2:-}" -v profile_apps="$PROFILE_APPS" '
     BEGIN {
+      lock = ENVIRON["CRAFT_LOCK"]; profiles = ENVIRON["CRAFT_PROFILES"]
       n = split(apps, a, " "); for (i = 1; i <= n; i++) known[a[i]] = 1
       n = split(gates, g, " "); for (i = 1; i <= n; i++) gate[g[i]] = 1
       n = split(thai, t, " "); for (i = 1; i <= n; i++) needthai[t[i]] = 1
