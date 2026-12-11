@@ -7,6 +7,8 @@ mod arithmetic;
 mod cases;
 #[path = "verify_binding/cell_points.rs"]
 mod cell_points;
+#[path = "verify_binding/false_passes.rs"]
+mod false_passes;
 #[path = "verify_binding/harness.rs"]
 mod harness;
 #[path = "verify_binding/ownership.rs"]
