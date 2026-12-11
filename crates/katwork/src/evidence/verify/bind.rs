@@ -567,10 +567,12 @@ pub(super) fn bind(
     let figure_anchor = figs
         .iter()
         .map(|f| {
-            anchors
+            let at = anchors
                 .iter()
                 .position(|a| a.kind == Kind::Figure { found: f.found })
-                .expect("every figure has an anchor")
+                .expect("every figure has an anchor");
+            steps(at + 1);
+            at
         })
         .collect();
     let separators = gaps::separator_sets(block, &covered, &lower, strong, &figs, &links);

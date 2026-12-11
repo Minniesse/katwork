@@ -456,7 +456,7 @@ type Shape = (
 
 #[test]
 fn work_is_linear() {
-    let shapes: [Shape; 6] = [
+    let shapes: [Shape; 7] = [
         (
             "P01",
             "margin 2.5 pp.",
@@ -504,6 +504,15 @@ fn work_is_linear() {
             "rate at least 2.5%",
             Some("rate at least 2.5%"),
             "Unverified qualifier_mismatch",
+        ),
+        // One long joined series: every figure shares one group.
+        (
+            "P06",
+            "1 or",
+            ClaimKind::Number,
+            "cost 1",
+            None,
+            "Unverified number_ambiguous",
         ),
     ];
     let mut failures = Vec::new();
