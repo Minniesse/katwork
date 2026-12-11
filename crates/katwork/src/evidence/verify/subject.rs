@@ -940,6 +940,11 @@ mod tests {
 
     #[test]
     fn thai_run_start_is_anchored() {
+        // F28a, F28b: a short run inside a longer word is another word.
+        assert!(!number_passes("ทุน 1,250", "ขาดทุน 1,250"));
+        assert!(!number_passes("ทุน 1,250", "ต้นทุน 1,250"));
+        // T09b is not asserted here: its run anchors at the bracket, but the row also needs the
+        // sign read of S6 (it is in `PENDING` until then) and is pinned by the corpus.
         // F28c, F28d: a claim run inside a source run, not at its start, is another word.
         assert!(!number_passes("บริหาร 1,250", "ค่าใช้จ่ายการบริหาร 1,250"));
         assert!(!number_passes("ดิน 1,250", "ที่ดิน 1,250"));
