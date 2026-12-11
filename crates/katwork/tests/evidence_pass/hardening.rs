@@ -262,8 +262,9 @@ async fn a_cut_off_output_gets_its_reserve_to_record_unavailable(
     let ended = tokio::time::Instant::now();
     // The pass and its record each dropped their request while it was queued, and a backend
     // queued on a row lock does not notice a closed socket (unless the server probes for dead
-    // clients, checked below), so both are still in the lock queue while the blocker holds. `verify_run` returning is the signal; nothing here samples. A
-    // transaction is told apart by its pid and start.
+    // clients, checked below), so both are still in the lock queue while the blocker holds.
+    // `verify_run` returning is the signal; nothing here samples. A transaction is told apart by
+    // its pid and start.
     let waits: Vec<String> = sqlx::query_scalar(
         "SELECT pid::text || ' ' || xact_start::text FROM pg_stat_activity
           WHERE datname = current_database() AND wait_event_type = 'Lock'
