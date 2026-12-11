@@ -19,12 +19,16 @@
 #     deadline that "only bounds a hang" is a wait too: it fails when startup or a worker is slow under
 #     load (#315, #328, #329). A Tokio wait or Tokio Instant deadline is excused in a fn with
 #     `start_paused = true` in its own attributes, or with tokio's pause() before it in its own body
-#     (outside an async block or closure, not undone by resume()). std waits and std Instant deadlines
+#     (an unconditional statement of a block that holds the wait; not in an async block, closure, or
+#     other match arm or branch), and no resume() between: start_paused sets the clock's starting
+#     state, pause() and resume() change it. A `use` inside a fn applies only in that fn. std waits and std Instant deadlines
 #     are never excused: a paused Tokio clock does not move them. Nested fns are judged on their own.
-#     A call that holds a short Duration as an argument is reported under that Duration's entry.
+#     A call whose whole argument is a short Duration is reported under that Duration's entry; a composite
+#     such as `Duration::from_millis(50) + Duration::from_secs(120)` is reported as its own wait.
 #   Known limits: a helper fn that only paused tests call (tests/common) is flagged: list it with a
 #   reason saying so. Not seen: a runtime built inside a start_paused test, a pause()/Instant behind
-#   a macro or a returned value, arithmetic on an Instant through more than one binding or two
+#   a macro or a returned value, `use time`/`use thread` module aliases (read file-wide), arithmetic
+#   on an Instant through more than one binding (one binding, in its block, is tracked) or two
 #   parentheses, waits in macro_rules bodies are reported only where the macro is defined.
 # Operands of advance( are skipped: they move a paused virtual clock and wait for nothing.
 #
@@ -213,35 +217,76 @@ def call_name(code, pos):
     return ''
 
 
-def imports(code):
-    """name in scope -> (canonical name, clock) for the timer names a `use` brings in, with
-    `as` renames. The clock is tokio, std, or other (not a timer: never a hit)."""
+MODULE = re.compile(r'\b(time|thread)\b(?:\s+as\s+(\w+))?')
+
+
+def imports(code, owner):
+    """lookup(name, pos) -> (canonical name, clock), or None, for a timer name a `use` brought into
+    scope at pos, with `as` renames; ('mod', name) looks up a `time` or `thread` module the same way.
+    A `use` inside a fn counts only in that fn. The clock is tokio, std, or other (never a hit)."""
     out = {}
     for m in USE.finditer(code):
         stmt = m.group(0)
         clock = 'tokio' if re.search(r'\btokio\b', stmt) else 'std' if re.search(r'\bstd\b', stmt) else 'other'
+        scope = owner(m.start())
         for t in IMPORTED.finditer(stmt):
-            out[t.group(2) or t.group(1)] = (t.group(1), clock)
-    return out
+            out.setdefault(t.group(2) or t.group(1), []).append((t.group(1), clock, scope))
+        for t in MODULE.finditer(stmt):
+            out.setdefault(('mod', t.group(2) or t.group(1)), []).append((t.group(1), clock, scope))
+
+    def lookup(name, pos):
+        found = None
+        for canon, clock, scope in out.get(name, ()):
+            if scope is None or scope[0] <= pos <= scope[1]:
+                found = (canon, clock)
+        return found
+    return lookup
 
 
-def resolve(path, name, bare, local):
-    """(canonical name, clock) for a call to a timer, or None. A path other than tokio::time::,
-    time::, thread:: and std::thread:: is not a timer; a bare name is one when a `use` brought it
-    in from tokio or std, or it is a Tokio wait that no fn of the file shadows."""
+def module_of(path, pos, lookup):
+    """(module, clock) for a path such as tokio::time:: or an imported alias; the clock is None
+    for a bare `time::` that no `use` explains."""
+    segs = [x for x in path.split('::') if x]
+    if segs[-2:] == ['tokio', 'time']:
+        return 'time', 'tokio'
+    if segs[-2:] == ['std', 'time']:
+        return 'time', 'std'
+    if segs[-2:] == ['std', 'thread']:
+        return 'thread', 'std'
+    if len(segs) == 1:
+        found = lookup(('mod', segs[0]), pos)
+        if found:
+            return found
+        if segs[0] == 'time':
+            return 'time', None
+        if segs[0] == 'thread':
+            return 'thread', 'std'
+    return None
+
+
+def resolve(path, name, pos, lookup, local):
+    """(canonical name, clock) for a call to a timer, or None. A path must lead to tokio's time
+    module or std's thread module (also through a `use` alias); a bare name is a timer when a `use`
+    brought it in from tokio or std, or it is a Tokio wait that no fn of the file shadows."""
     if path == '':
-        if name in bare:
-            canon, clock = bare[name]
+        found = lookup(name, pos)
+        if found:
+            canon, clock = found
         elif name in RT_TOKIO and name not in local:
             canon, clock = name, 'tokio'
         else:
             return None
-    elif path in ('tokio::time::', 'time::'):
-        canon, clock = name, 'tokio'
-    elif path in ('thread::', 'std::thread::'):
-        canon, clock = name, 'std'
     else:
-        return None
+        mod = module_of(path, pos, lookup)
+        if not mod:
+            return None
+        module, clock = mod
+        if module == 'time' and clock in (None, 'tokio'):
+            canon, clock = name, 'tokio'
+        elif module == 'thread' and clock == 'std':
+            canon = name
+        else:
+            return None
     return (canon, clock) if canon in VALID.get(clock, ()) else None
 
 
@@ -264,12 +309,13 @@ def attributes(code, start, ends):
             return ' '.join(text)
 
 
-def real_time_hits(code, found, owner):
+def real_time_hits(code, found, owner, scope_of):
     """Real-time waits: (position, 'realtime', text, span). A Tokio wait or a Tokio Instant deadline
     is excused in a fn that has `start_paused = true` or calls tokio's pause() (not undone by a
     resume()) before it, outside any async block or closure; std waits never are. Nested fns are
     judged on their own attributes and body."""
-    bare = imports(code)
+    lookup = imports(code, owner)
+    braces = [(o, c) for o, c in delimiter_spans(code) if code[o] == '{']
     local = {m.group(1) for m in FN.finditer(code)}
     ends = {}
     for m in re.finditer(r'#\s*!?\s*\[', code):
@@ -278,7 +324,7 @@ def real_time_hits(code, found, owner):
     for m in CALL.finditer(code):
         if re.search(r'\bfn\s+\Z', code[max(0, m.start() - 8):m.start()]):
             continue
-        r = resolve(m.group(1), m.group(2), bare, local)
+        r = resolve(m.group(1), m.group(2), m.start(), lookup, local)
         if not r:
             continue
         if r[0] in ('pause', 'resume'):
@@ -288,11 +334,17 @@ def real_time_hits(code, found, owner):
     for m in METHOD.finditer(code):
         waits.append((m.start(), 'std', match_close(code, m.end() - 1, '(', ')'), m.end()))
     for m in INSTANT.finditer(code):
-        name = m.group(2)
-        if name != 'Instant' and bare.get(name, ('',))[0] != 'Instant':
-            continue
-        path = m.group(1)
-        clock = 'tokio' if 'tokio' in path else 'std' if 'std' in path else bare.get(name, ('', 'std'))[1]
+        name, path = m.group(2), m.group(1)
+        if path:
+            mod = module_of(path, m.start(), lookup)
+            if name != 'Instant' or not mod or mod[0] != 'time':
+                continue
+            clock = mod[1] or 'std'
+        else:
+            imp = lookup(name, m.start())
+            if name != 'Instant' and not (imp and imp[0] == 'Instant'):
+                continue
+            clock = imp[1] if imp else 'std'
         if clock == 'other':
             continue
         before = code[:m.start()].rstrip()
@@ -304,34 +356,44 @@ def real_time_hits(code, found, owner):
         bind = re.match(r'\s*let\s+(?:mut\s+)?(\w+)\s*(?::[^=]+)?=', code[a:end])
         if bind:
             fn = owner(m.start())
-            stop = fn[1] if fn else len(code)
+            stop = min(fn[1] if fn else len(code), scope_of(m.start())[1])
+            shadow = re.compile(r'\blet\s+(?:mut\s+)?' + bind.group(1) + r'\b').search(code, end, stop)
+            if shadow:  # the shadowing statement may still read the old binding
+                stop = statement(code, shadow.start())[1]
             use = re.compile(r'(?<![\w.])' + bind.group(1) + r'\s*\)?\s*(?:\+(?!=)|\.\s*checked_add\s*\()')
             for u in use.finditer(code, end, stop):
                 waits.append((u.start(), clock, statement(code, u.start())[1], None))
     deferred = [(m.start(), match_close(code, m.end() - 1, '{', '}')) for m in ASYNC_BLOCK.finditer(code)]
     deferred += [(m.start(), closure_end(code, m.end())) for m in CLOSURE.finditer(code)]
 
+    def unconditional(p, pos):
+        """A pause that runs before `pos` on every path: a statement of a block that holds `pos`."""
+        before = code[:p].rstrip()
+        if before and before[-1] not in ';{}':
+            return False
+        block = min((b for b in braces if b[0] < p < b[1]), key=lambda b: b[1] - b[0], default=None)
+        return block is None or block[0] < pos < block[1]
+
     def paused(fn, pos):
-        if PAUSED_ATTR.search(attributes(code, fn[0], ends)):
-            return True
-        state = False
+        state = bool(PAUSED_ATTR.search(attributes(code, fn[0], ends)))
         for p, kind in sorted(events):
             if p < pos and owner(p) == fn and not any(a <= p <= b and not (a <= pos <= b) for a, b in deferred):
-                state = kind == 'pause'
+                if kind == 'resume':
+                    state = False
+                elif unconditional(p, pos):
+                    state = True
         return state
 
-    def direct(args, pos):  # `pos` is an argument of the call, not nested in another bracket
-        depth = 0
-        for ch in code[args:pos]:
-            depth += (ch in '([{') - (ch in ')]}')
-        return depth == 0
+    def whole_argument(args, end, h):  # the Duration hit is a complete argument of the call
+        text = re.escape(code[h[3][0]:h[3][1] + 1])
+        return any(re.fullmatch(r'(?:\w+::)*' + text, a.strip()) for a in split_args(code[args:end]))
     out = []
     for pos, clock, end, args in waits:
         fn = owner(pos)
         if clock == 'tokio' and fn and paused(fn, pos):
             continue
         # a short Duration that is an argument of this very call has its own entry and covers it
-        if args is not None and any(h[1] == 'duration' and args <= h[0] <= end and direct(args, h[0]) for h in found):
+        if args is not None and any(h[1] == 'duration' and args <= h[0] <= end and whole_argument(args, end, h) for h in found):
             continue
         out.append((pos, 'realtime', collapse(code[pos:end + 1])[:160], (pos, end)))
     return out
@@ -440,7 +502,7 @@ def hits_in(rel, raw):
     for a, b in stmts.values():
         found.append((a, 'elapsed', collapse(code[a:b + 1] if code[b] == ';' else code[a:b])[:160], (a, b)))
     if os.environ.get('TIMING_REALTIME', '1') != '0':
-        found += real_time_hits(code, found, owner)
+        found += real_time_hits(code, found, owner, scope_of)
     # An elapsed statement already holds the Durations inside it.
     keep = [h for h in found if h[1] == 'elapsed' or not any(
         e[1] == 'elapsed' and e[3][0] <= h[0] <= e[3][1] for e in found)]
