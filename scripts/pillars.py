@@ -211,17 +211,16 @@ def plan(ctx, paths, labels=(), event=''):
     if event and event in full.get('events', []):
         is_full = True
         reasons.append(f'event {event}')
-    for raw in paths:
-        path = raw.strip()
+    for path in paths:
         if not path:
             continue
         if ctx.full_path(path):
             is_full = True
             reasons.append(f'{path}: full path')
             continue
-        if ctx.smoke_path(path):
-            continue
         pillars, binaries = hits_of(ctx, path)
+        if not pillars and not binaries and ctx.smoke_path(path):
+            continue
         if not pillars and not binaries:
             is_full = True
             reasons.append(f'{path}: matches no pillar (fail safe)')
@@ -264,12 +263,12 @@ def plan(ctx, paths, labels=(), event=''):
 def which(ctx, path):
     if ctx.full_path(path):
         return SHARED if path.endswith('.rs') and '/src/' in path else 'full'
-    if ctx.smoke_path(path):
-        return 'smoke'
     pillars, binaries = hits_of(ctx, path)
     if pillars:
         return ','.join(sorted(pillars))
-    return 'none' if not binaries else SHARED
+    if binaries:
+        return SHARED
+    return 'smoke' if ctx.smoke_path(path) else 'none'
 
 
 def lib_top_module(path):
@@ -380,6 +379,14 @@ def check(ctx):
         if len(owner_of[f]) == 1 and listed_mods.get(mod) != list(owner_of[f]):
             errors.append(f"lib test module {mod}:: (file {f}) is owned by {', '.join(sorted(owner_of[f]))} "
                           f"but listed in lib_modules of {', '.join(listed_mods.get(mod, [])) or 'no pillar'}")
+    # a #[path] module into src: its tests get the declared name, which the lib_modules filter cannot infer
+    for f in sorted(src_files):
+        text = ctx.read(os.path.join(ctx.root, f)) or ''
+        for m in re.finditer(r'#\[path\s*=\s*"([^"]+)"\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+', text):
+            target = os.path.normpath(os.path.join(os.path.dirname(f), m.group(1)))
+            if target in src_files and ctx.test_attr.search(ctx.read(os.path.join(ctx.root, target)) or ''):
+                errors.append(f'{f} declares #[path = "{m.group(1)}"] into src, so tests of {target} run under another '
+                              'module name than lib_modules filters on; declare it as a plain `mod`')
     # import edges: a pillar's tests or sources use a module another pillar owns
     crates = set(crate_of)
     users = []
@@ -437,7 +444,7 @@ def load(root):
 
 
 def main(argv):
-    root = os.environ.get('ROOT', os.path.dirname(HERE))
+    root = os.path.realpath(os.environ.get('ROOT', os.path.dirname(HERE)))
     if argv == ['--self-test']:
         return self_test()
     if not argv or argv[0] not in ('plan', 'which', 'local', 'check'):
@@ -472,7 +479,7 @@ def main(argv):
         if files is not None:
             paths = (sys.stdin if files == '-' else open(files)).read().split('\n')
         elif len(pos) == 2:
-            paths = git('diff', '--no-renames', '--name-only', pos[0], pos[1], root=root).split('\n')
+            paths = git('diff', '--no-renames', '--name-only', '-z', pos[0], pos[1], root=root).split('\0')
         else:
             sys.exit(__doc__)
         print(json.dumps(plan(ctx, paths, labels, event), indent=2))
@@ -480,8 +487,8 @@ def main(argv):
         if len(pos) != 1:
             sys.exit(__doc__)
         base = git('merge-base', pos[0], 'HEAD', root=root).strip()
-        paths = git('diff', '--no-renames', '--name-only', base, root=root).split('\n') + \
-            git('ls-files', '--others', '--exclude-standard', root=root).split('\n')
+        paths = git('diff', '--no-renames', '--name-only', '-z', base, root=root).split('\0') + \
+            git('ls-files', '--others', '--exclude-standard', '-z', root=root).split('\0')
         result = plan(ctx, paths, labels, event)
         print('# needs DATABASE_URL (scripts/test-db.sh start); reasons: ' + '; '.join(result['reasons']), file=sys.stderr)
         print('\n'.join(local_commands(result)))

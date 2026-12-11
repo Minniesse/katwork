@@ -1,7 +1,7 @@
 # The one definition of which tests a change runs. Only scripts/pillars.py reads it:
 #   pillars.py plan | which | local | check | --self-test
 # A path that matches nothing below means a full run (fail safe). Order of rules for a path:
-# full, then smoke_only, then pillars (owns, test binary closure and folder), else full.
+# full, then pillars (owns, test binary closure and folder), then smoke_only, else full.
 # `pulls`: a change in this pillar also runs those pillars (followed transitively). Jobs come only
 # from pillars a changed path owns directly, not from pulled ones. `check` builds the import graph
 # and fails when a test or source file of pillar B uses a module of pillar A that does not pull B.
@@ -58,7 +58,7 @@ lib_modules = ["agent", "evidence", "models", "chat", "jobs", "artifacts", "even
 pulls = ["docs", "server"]   # docs::content uses evidence; the server binary uses jobs
 
 [pillar.server]
-owns = ["crates/katwork-server/**", "crates/katwork/src/{auth,team,tenancy}/**"]
+owns = ["crates/katwork-server/**", "crates/katwork/src/{auth,team,tenancy}/**", "scripts/smoke.sh"]   # smoke.sh is the e2e job's entry point
 packages = ["katwork-server"]
 lib_modules = ["auth", "team", "tenancy"]
 pulls = ["docs", "evidence"]   # test support of the docs binaries uses tenancy; pipeline.rs uses team
