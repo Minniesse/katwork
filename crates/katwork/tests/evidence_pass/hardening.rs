@@ -380,11 +380,14 @@ async fn a_cut_off_output_gets_its_reserve_to_record_unavailable(
     close(&env).await;
 }
 
-/// The record's wait is cut at the slot's end, to the millisecond. The record reports its start
-/// and then waits forever without touching the database, so the only thing that can end it is the
-/// deadline it is bounded by. Time is paused at that point and moved to just before the slot's
-/// end, where the run is still going, and past it, where it has ended with no outcome. A bound
-/// moved either way, at the call or in the enforcement, fails one of the two steps.
+/// The record's wait is cut at the slot's end, to the millisecond. The record reports its start,
+/// freezes the clock in that same poll and waits forever without touching the database, so the
+/// only thing that can end it is the deadline it is bounded by, and nothing the host does after
+/// the report changes what the test sees. The clock is then moved by hand to just before the
+/// slot's end, where the run is still going, and past it, where it has ended with no outcome.
+/// Both observations are always made: a host stall before the record started, which leaves no
+/// time before the slot's end, fails the test by name. A bound moved either way, at the call or
+/// in the enforcement, fails one of the two steps.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_cut_off_outputs_record_is_cut_at_its_slots_end(
     opts: PgPoolOptions,
@@ -400,8 +403,11 @@ async fn a_cut_off_outputs_record_is_cut_at_its_slots_end(
     };
     let body = async {
         let (tx, mut attempts) = tokio::sync::mpsc::unbounded_channel();
-        let run =
-            pass::test_hooks::stall_record_attempts(tx, pass::verify_run(&timed, RunId(env.f.run)));
+        let run = pass::test_hooks::freeze_at_record_attempts(
+            tx,
+            tokio::time::pause,
+            pass::verify_run(&timed, RunId(env.f.run)),
+        );
         tokio::pin!(run);
         let attempt = tokio::select! {
             biased;
@@ -410,35 +416,161 @@ async fn a_cut_off_outputs_record_is_cut_at_its_slots_end(
                 panic!("the run ended ({ended:?}) without the record starting")
             }
         };
+        let _resume = ResumeClock;
         let slot_end = timed.deadline.unwrap();
         assert_eq!(
             attempt.deadline,
             Some(slot_end),
             "the record of the cut-off output was not given the slot's end"
         );
-        // From here the run does no I/O, so time can stand still and be moved by hand.
-        tokio::time::pause();
-        let _resume = ResumeClock;
         let ms = std::time::Duration::from_millis(1);
         let left = slot_end.saturating_duration_since(tokio::time::Instant::now());
-        // A host stall since the report can have carried real time past the slot's end already;
-        // there is then no step before it to check, only the one after.
-        if left > ms {
-            tokio::time::advance(left - ms).await;
-            assert!(
-                futures::poll!(run.as_mut()).is_pending(),
-                "the record of the cut-off output was cut before its slot's end"
-            );
-        }
+        assert!(
+            left > ms,
+            "a host stall before the record started left no time before the slot's end"
+        );
+        tokio::time::advance(left - ms).await;
+        assert!(
+            futures::poll!(run.as_mut()).is_pending(),
+            "the record of the cut-off output was cut before its slot's end"
+        );
         tokio::time::advance(ms * 2).await;
-        let ended = futures::poll!(run.as_mut());
-        let std::task::Poll::Ready(outcomes) = ended else {
+        let std::task::Poll::Ready(outcomes) = futures::poll!(run.as_mut()) else {
             panic!("the record of the cut-off output outlived its slot's end");
         };
         assert!(outcomes.unwrap().is_empty());
     };
     with_cleanup(&env, &mut holder, body).await;
     holder.close().await.unwrap();
+    close(&env).await;
+}
+
+/// With two outputs the first is cut at its own slot's end, half the window, not at the run's
+/// deadline, and the second still gets its turn and a report. The first is the one whose
+/// artifact another connection holds; discovery lists outputs by artifact id, so the blocked one
+/// is the one with the smaller id. Its record reports the deadline it was given: it must lie
+/// where half the remaining window puts it, between the start of the run and the report, and
+/// well before the run's deadline. The clock is then moved past that deadline by hand and
+/// started again, and the run goes on to the second output on a live clock.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_blocked_first_output_is_cut_at_its_slot_and_the_next_gets_its_turn(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let env = patient(opts, conn).await;
+    let (src, cite) = env.cited(THAI).await;
+    let (_, a1) = env
+        .write_docx_as(&env.ctx(), "a", json!([claim(THAI, "number", &[cite])]))
+        .await;
+    let (_, a2) = env
+        .write_docx_as(&env.ctx(), "b", json!([claim(THAI, "number", &[cite])]))
+        .await;
+    let (blocked, free) = if a1.0 < a2.0 { (a1, a2) } else { (a2, a1) };
+    let mut holder = sqlx::PgConnection::connect_with(&env.pool.connect_options())
+        .await
+        .unwrap();
+    sqlx::query("BEGIN").execute(&mut holder).await.unwrap();
+    sqlx::query("SELECT 1 FROM artifacts WHERE id = $1 FOR UPDATE")
+        .bind(blocked.0)
+        .execute(&mut holder)
+        .await
+        .unwrap();
+    let ex = fake(&[&src]);
+    let window = std::time::Duration::from_secs(20);
+    let began = tokio::time::Instant::now();
+    let run_deadline = began + window;
+    let timed = pass::PassEnv {
+        deadline: Some(run_deadline),
+        lock_timeout: std::time::Duration::from_secs(600),
+        ..env.env(&ex)
+    };
+    let body = async {
+        let (tx, mut attempts) = tokio::sync::mpsc::unbounded_channel();
+        let run = pass::test_hooks::freeze_at_record_attempts(
+            tx,
+            tokio::time::pause,
+            pass::verify_run(&timed, RunId(env.f.run)),
+        );
+        tokio::pin!(run);
+        let attempt = tokio::select! {
+            biased;
+            attempt = attempts.recv() => attempt.expect("the record reported its start"),
+            ended = &mut run => {
+                panic!("the run ended ({ended:?}) without the record starting")
+            }
+        };
+        let resume = ResumeClock;
+        let reported = tokio::time::Instant::now();
+        let slot_end = attempt.deadline.expect("the record was given a deadline");
+        // Half of what is left when the slot is cut: (now + deadline) / 2, now somewhere
+        // between the start of the run and this report.
+        assert!(
+            slot_end >= began + window / 2 && slot_end <= reported + (run_deadline - reported) / 2,
+            "the first output's record was not given its own slot's end"
+        );
+        assert!(
+            slot_end + std::time::Duration::from_secs(1) < run_deadline,
+            "the first output's record was given the run's deadline"
+        );
+        tokio::time::advance(
+            slot_end.saturating_duration_since(reported) + std::time::Duration::from_millis(1),
+        )
+        .await;
+        drop(resume);
+        let outcomes = tokio::time::timeout(std::time::Duration::from_secs(60), run)
+            .await
+            .expect("the second output never got its turn")
+            .unwrap();
+        assert_eq!(outcomes.len(), 1, "{outcomes:?}");
+        match &outcomes[0] {
+            EvidenceOutcome::Report(summary) => assert_eq!(summary.artifact_id, free),
+            other => panic!("the second output has no report: {other:?}"),
+        }
+    };
+    with_cleanup(&env, &mut holder, body).await;
+    holder.close().await.unwrap();
+    close(&env).await;
+}
+
+/// The unobserved record runs main's lock-timeout statement and no other: the statement a pooled
+/// backend already has cached, so the record's first round trips are the ones it always made.
+/// The pool has one connection, so the statements prepared on it can be read afterwards.
+#[sqlx::test(migrations = "./migrations")]
+async fn the_unobserved_record_runs_the_original_lock_timeout_statement(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let env = patient(opts, conn).await;
+    let (src, cite) = env.cited(THAI).await;
+    let version = env
+        .write_docx_claims("a", json!([claim(THAI, "number", &[cite])]))
+        .await;
+    let ex = fake(&[&src]);
+    let single = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(env.pool.connect_options().as_ref().clone())
+        .await
+        .unwrap();
+    let alone = pass::PassEnv {
+        pool: &single,
+        ..env.env(&ex)
+    };
+    pass::record_unavailable(&alone, version).await.unwrap();
+    let prepared: Vec<String> = sqlx::query_scalar("SELECT statement FROM pg_prepared_statements")
+        .fetch_all(&single)
+        .await
+        .unwrap();
+    assert!(
+        prepared
+            .iter()
+            .any(|s| s == "SELECT set_config('lock_timeout', $1, true)"),
+        "main's lock-timeout statement was not run: {prepared:?}"
+    );
+    assert!(
+        prepared.iter().all(|s| !s.contains("pg_backend_pid")),
+        "an unobserved record asked for its backend pid: {prepared:?}"
+    );
+    single.close().await;
     close(&env).await;
 }
 
