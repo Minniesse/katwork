@@ -247,6 +247,19 @@ fn sign_pair(left: &str, right: &str) -> bool {
     })
 }
 
+/// Whether the words at `a` and `b` (offsets from `from`) both start with a capital, or both do
+/// not: the items of one comma list are written alike (`Laos, Peru and Chad`), a leading phrase
+/// is not (`In Thailand, revenue and cost`).
+fn same_case(block: &[char], from: usize, a: usize, b: usize) -> bool {
+    let capital = |at: usize| {
+        block[from + at..]
+            .iter()
+            .find(|c| c.is_alphabetic())
+            .is_some_and(|c| c.is_uppercase())
+    };
+    capital(a) == capital(b)
+}
+
 /// The joint run in the gap `(from, to)` of `block`: a coordinator with words on both sides that is
 /// no sign pair (`profit or loss` names the two signs of one line and is classified first; only
 /// the two words beside the coordinator count), as the start of the word before it and the end of
@@ -287,7 +300,7 @@ pub(super) fn joint(
                 .iter()
                 .rposition(|c| *c == ',')
                 .map_or(0, |p| p + 1);
-            if slice[comma] != ',' || !words(item, comma) {
+            if slice[comma] != ',' || !words(item, comma) || !same_case(block, from, item, left) {
                 break;
             }
             left = item

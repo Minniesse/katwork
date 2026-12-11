@@ -407,7 +407,10 @@ fn value_first_label_must_start_at_the_value() {
 #[test]
 fn comma_walk_does_not_extend_a_joint_list_over_a_leading_phrase() {
     // `revenue and cost` is the joint label; `In Thailand,` is a phrase before it, not a list item.
-    for text in ["In Thailand, revenue and cost 1,250", "Thailand, revenue and cost 1,250"] {
+    for text in [
+        "In Thailand, revenue and cost 1,250",
+        "Thailand, revenue and cost 1,250",
+    ] {
         let (block, anchor) = last(text);
         let from = anchor.joint_from.expect("joint label");
         let joint: String = block[from..text.find("1,250").expect("figure")]
