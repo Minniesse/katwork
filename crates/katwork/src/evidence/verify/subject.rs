@@ -1094,6 +1094,23 @@ mod tests {
     }
 
     #[test]
+    fn a_capitalised_word_that_is_no_slot_noun_does_not_take_the_article() {
+        // The token boundary itself: `Sales` and the article `a` stay two words, so no word
+        // `sales a` exists (a self-quote cannot show this: both sides would form the same one).
+        assert_eq!(
+            words("Sales a year earlier were 1,250 million baht"),
+            ["sales", "a", "year", "earlier"]
+        );
+        // A slot noun does take its letter.
+        assert_eq!(words("Entity a revenue 1,250 baht")[0], "entity a");
+        // The article on the source's side only: the claim's words are all in the source.
+        assert!(number_passes(
+            "Sales year earlier were 1,250 million baht",
+            "Sales a year earlier were 1,250 million baht"
+        ));
+    }
+
+    #[test]
     fn slot_letter_pairs_within_one_span() {
         // F21b: `Entity` and `A` stand apart in the source; the claim's token is the pair.
         assert!(!number_passes(
