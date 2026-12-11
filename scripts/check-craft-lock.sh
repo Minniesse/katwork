@@ -155,6 +155,8 @@ self_test() {
     if [ "${MODE:-}" = --check-profiles ]; then
       PATH="$dir/bin:$PATH" FIXTURE_PROFILES="$dir/downloads" \
         sh "$0" --check-profiles "$dir/lock" > "$dir/out" 2>&1; got=$?
+    elif [ "${MODE:-}" = --check-profiles-dir ]; then
+      sh "$0" --check-profiles-dir "${PROFILE_FLAT:?}" "$dir/lock" > "$dir/out" 2>&1; got=$?
     else
       REQUIRE_THAI_GATE=${THAI:-} check "$dir/lock" "${MODE:-}" "${PROFILE_DIR:-}" > "$dir/out" 2>&1; got=$?
     fi
@@ -296,7 +298,7 @@ EOF
   chmod +x "$dir/bin/curl" || return 1
   # Each expected profile needs a nonempty feature list on one target to catch a skipped fork.
   profiled_lock=$complete
-  for a in wordcraft pdfcraft vectorcraft figcraft photocraft lightcraft effectcraft soundcraft; do
+  for a in wordcraft pdfcraft deckcraft filmcraft vectorcraft figcraft photocraft lightcraft effectcraft soundcraft; do
     case "$a" in
       pdfcraft) features=mcp ;;
       lightcraft) features=denoise ;;
@@ -309,7 +311,7 @@ EOF
   done
   echo 'lightcraft-engine native - lightcraft-fetch present' >> "$dir/downloads/lightcraft/$c/scripts/katwork-profile.tsv"
   echo 'photocraft-web-boot wasm32 - photocraft-plugins absent' >> "$dir/downloads/photocraft/$c/scripts/katwork-profile.tsv"
-  FILL=0 MODE=--check-profiles case_ 0 "profile mode accepts the eight pinned profiles" "$profiled_lock"
+  FILL=0 MODE=--check-profiles case_ 0 "profile mode accepts the ten pinned profiles" "$profiled_lock"
   FILL=0 MODE=--check-profiles case_ 1 "profile mode rejects missing PdfCraft mcp" "$(echo "$profiled_lock" | sed 's/ mcp / - /')"
   FILL=0 MODE=--check-profiles case_ 1 "profile mode rejects LightCraft engine in place of CLI" \
     "$(echo "$profiled_lock" | sed 's/ lightcraft-cli lightcraft-cli denoise / lightcraft-engine lightcraft-cli - /')"
@@ -317,6 +319,17 @@ EOF
     "$(echo "$profiled_lock" | sed 's/ lightcraft-cli lightcraft-cli / lightcraft-cli lightcraft-engine /')"
   FILL=0 MODE=--check-profiles case_ 1 "profile mode rejects PhotoCraft auxiliary web directory" \
     "$(echo "$profiled_lock" | sed 's| apps/photocraft-web | apps/photocraft-web-boot |')"
+
+  # The local-directory mode reads <dir>/<app>.tsv, which the image build fills from each fetched checkout.
+  mkdir "$dir/flat" || return 1
+  for a in $PROFILE_APPS; do cp "$dir/downloads/$a/$c/scripts/katwork-profile.tsv" "$dir/flat/$a.tsv" || return 1; done
+  PROFILE_FLAT="$dir/flat" FILL=0 MODE=--check-profiles-dir case_ 0 "dir mode accepts a directory holding every profile" "$profiled_lock"
+  PROFILE_FLAT="$dir/flat" FILL=0 MODE=--check-profiles-dir case_ 1 "dir mode rejects a drifted feature row" \
+    "$(echo "$profiled_lock" | sed 's/ mcp / - /')"
+  mkdir "$dir/flat-missing" || return 1
+  for a in $PROFILE_APPS; do [ "$a" = filmcraft ] || cp "$dir/flat/$a.tsv" "$dir/flat-missing/$a.tsv"; done
+  PROFILE_FLAT="$dir/flat-missing" FILL=0 MODE=--check-profiles-dir case_ 1 "dir mode rejects a missing app file" "$profiled_lock"
+  PROFILE_FLAT="$dir/absent" FILL=0 MODE=--check-profiles-dir case_ 1 "dir mode rejects an absent directory" "$profiled_lock"
 
   printf '%s\n' 'pdfcraft-cli native 01 pdfcraft-js present' 'pdfcraft-web wasm32 01 pdfcraft-js present' > "$dir/downloads/pdfcraft/$c/scripts/katwork-profile.tsv"
   numeric_lock=$(echo "$profiled_lock" | sed 's| mcp apps/pdfcraft-web - | 01 apps/pdfcraft-web 01 |')
