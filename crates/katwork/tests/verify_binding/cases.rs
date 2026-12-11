@@ -11,13 +11,12 @@ use katwork::evidence::verify::{Basis, CheckMethod, ClaimInput};
 
 /// Corpus rows that do not meet their want yet. Each code commit removes the ids it fixes.
 pub const PENDING: &[&str] = &[
-    "F01", "TH-F01", "F02", "TH-F02", "F03", "TH-F03", "F04a", "F04b", "F05a", "F05b", "F05c",
-    "F06a", "F06b", "TH-F06", "F07", "F08", "F09", "F10a", "F10b", "F10c", "F10d", "F10e", "F10f",
-    "F10g", "F11", "F12a", "F12b", "F13a", "F13b", "TH-F13", "F14c", "F15", "F16", "F17", "F18",
-    "F19", "F20", "TH-F20", "F21", "F24", "F26", "F11b", "F21b", "F30", "F31", "F32", "F33",
-    "F28c", "U02", "T01", "T02", "T03a", "T03b", "T04b", "T06a", "T09a", "T09b", "T14", "T15a",
-    "T15b", "T15c", "T15d", "T26", "T30a", "T30b", "V1-F05", "V1-F08", "V1-F13b", "V1-F19",
-    "V1-F20", "V1-T15a",
+    "F01", "TH-F01", "F02", "TH-F02", "F03", "TH-F03", "F04a", "F04b", "F06a", "F06b", "TH-F06",
+    "F07", "F08", "F09", "F10a", "F10b", "F10c", "F10d", "F10e", "F10f", "F10g", "F11", "F12a",
+    "F12b", "F13a", "F13b", "TH-F13", "F14c", "F15", "F16", "F17", "F18", "F19", "F20", "TH-F20",
+    "F21", "F24", "F26", "F11b", "F21b", "F30", "F31", "F32", "F33", "F28c", "U02", "T01", "T02",
+    "T03a", "T03b", "T06a", "T09a", "T09b", "T14", "T15a", "T15b", "T15c", "T15d", "T26", "T30a",
+    "T30b", "V1-F08", "V1-F13b", "V1-F19", "V1-F20", "V1-T15a",
 ];
 
 pub(super) const NUM: Want = Want::Pass(CheckMethod::Number, Basis::Exact);

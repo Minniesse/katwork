@@ -559,13 +559,26 @@ const BASELINE: &str = include_str!("data/verify_probes_2ae830c.txt");
 
 /// Probes whose roll-up changed on purpose, as (id, reason). Each code commit that changes a
 /// probe adds it here in the same commit. At merge this is the table of every changed probe.
-const CHANGED_PROBES: &[(&str, &str)] = &[];
+const CHANGED_PROBES: &[(&str, &str)] = &[
+    (
+        "CX5a",
+        "a `!` ends a clause, so the label of another segment is not the figure's",
+    ),
+    (
+        "CX5b",
+        "a `?` ends a clause, so the label of another segment is not the figure's",
+    ),
+    (
+        "CX5c",
+        "a standalone `ฯ` ends a clause, so the label of another segment is not the figure's",
+    ),
+];
 
 /// False probes that pass at the baseline and are not yet fixed. Each fix commit removes the ids
 /// it fixes, so the list shrinks to empty at merge.
 const PENDING_PROBES: &[&str] = &[
-    "CX1a", "CX1b", "CX2c", "CX3a", "CX3b", "CX5a", "CX5b", "CX5c", "CX6a", "CX6b", "CX7a", "X-T3",
-    "Z-S12", "Z-S24", "Z-J1", "Z-J2", "Z-J3", "Z-J5", "R6-5", "R6-6",
+    "CX1a", "CX1b", "CX2c", "CX3a", "CX3b", "CX6a", "CX6b", "CX7a", "X-T3", "Z-S12", "Z-S24",
+    "Z-J1", "Z-J2", "Z-J3", "Z-J5", "R6-5", "R6-6",
 ];
 
 /// False probes that still pass on purpose: the first is the issue's keep case for a label

@@ -9,8 +9,9 @@ use katwork_thai::{DateValue, Found, Number};
 /// Words that end a clause wherever they stand.
 pub(super) const STRONG_WORDS: &[&str] = &["แต่", "while", "whereas", "but"];
 
-/// A block's hard clause segments: the text between two strong separators (`;`, a newline, a full
-/// stop before a space, a colon before a word, a strong word), outside every figure and date.
+/// A block's hard clause segments: the text between two strong separators (`;`, `!`, `?`, a
+/// standalone `ฯ`, a newline, a full stop before a space that is no abbreviation, a colon before
+/// a word, a strong word), outside every figure and date.
 /// There is one more segment than separators; a segment may be empty.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(super) struct Bindings {
@@ -77,6 +78,24 @@ pub(super) fn find_words(lower: &[char], covered: &[bool], words: &[&str]) -> Ve
     out
 }
 
+/// A `.` before a space that does not end a clause: the word before it is a single letter or a
+/// dotted run (`J.`, `e.g.`), or a short word with no digit before a figure (`No. 5`). A full
+/// stop before a lowercase word still ends a clause (`revenue 900 note. cost 1,250`).
+fn abbreviation_dot(block: &[char], i: usize) -> bool {
+    let start = block[..i]
+        .iter()
+        .rposition(|c| c.is_whitespace())
+        .map_or(0, |p| p + 1);
+    let word = &block[start..i];
+    let digit_next = block[i + 1..]
+        .iter()
+        .find(|c| !c.is_whitespace())
+        .is_some_and(|c| c.is_numeric());
+    (word.len() == 1 && word[0].is_alphabetic())
+        || (word.len() > 1 && word.contains(&'.'))
+        || (digit_next && word.len() <= 3 && word.iter().all(|c| c.is_alphabetic()))
+}
+
 /// The strong separators of `block`, sorted by start.
 fn strong_separators(block: &[char], covered: &[bool], lower: &[char]) -> Vec<(usize, usize)> {
     let stop = |i: usize| block.get(i + 1).is_none_or(|c| c.is_whitespace());
@@ -88,13 +107,21 @@ fn strong_separators(block: &[char], covered: &[bool], lower: &[char]) -> Vec<(u
             .find(|c| !c.is_whitespace())
             .is_some_and(|c| c.is_alphabetic())
     };
+    // `ฯ` ends a clause only on its own (`รายได้เติบโต ฯ ค่าใช้จ่าย`); attached to a word it
+    // abbreviates (`กรุงเทพฯ`), and `ฯลฯ` is one mark.
+    let standalone_paiyannoi = |i: usize| {
+        block[i] == 'ฯ'
+            && i.checked_sub(1).is_none_or(|p| block[p].is_whitespace())
+            && !block[i + 1..].starts_with(&['ล', 'ฯ'])
+    };
     let mut strong: Vec<(usize, usize)> = block
         .iter()
         .enumerate()
         .filter(|(i, c)| {
             !covered[*i]
-                && (matches!(c, ';' | '\n')
-                    || (**c == '.' && stop(*i))
+                && (matches!(c, ';' | '\n' | '!' | '?')
+                    || standalone_paiyannoi(*i)
+                    || (**c == '.' && stop(*i) && !abbreviation_dot(block, *i))
                     || (**c == ':' && word_follows(*i)))
         })
         .map(|(i, _)| (i, i + 1))
