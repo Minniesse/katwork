@@ -3,6 +3,8 @@
 //! the ids it fixes, and the list is empty at merge.
 #[path = "verify_binding/cases.rs"]
 mod cases;
+#[path = "verify_binding/cell_points.rs"]
+mod cell_points;
 #[path = "verify_binding/harness.rs"]
 mod harness;
 #[path = "verify_binding/ownership.rs"]
