@@ -292,3 +292,22 @@ fn more_variants_of_the_sign_rule_hold() {
         never_passes(src, &number(claim, src));
     }
 }
+
+#[test]
+fn a_figure_with_no_trustworthy_sign_is_another_reading() {
+    for src in [
+        "cost 1,250; cost \u{2212} + 1,250",
+        "cost \u{2212} + 1,250; cost 1,250",
+        "cost 1,250; cost \u{2212}\u{3164}\u{2212} 1,250",
+        "cost 1,250; cost \u{2212}(1,250)",
+        "cost 1,250; cost + (1,250)",
+        "cost \u{ff11},\u{ff12}\u{ff15}\u{ff10}; cost \u{2212} + \u{ff11},\u{ff12}\u{ff15}\u{ff10}",
+    ] {
+        never_passes(src, &number("cost 1,250", src));
+        never_passes(src, &number("cost 1,250", &src.replace("; ", ". ")));
+    }
+    passes(
+        "control: one reading",
+        number("cost 1,250", "cost 1,250; price 7"),
+    );
+}
