@@ -1,8 +1,9 @@
 //! Who owns the words around a figure or a date (issue #171): the gap, weak-boundary, colon and
 //! quote rules, run through `check_claim` and `roll_up` like the corpus.
 use super::harness::{
-    Case, Want, cell_quoting, claim, date, meets, number, number_cell, number_in, row,
+    Case, Want, cell_quoting, claim, date, facts, meets, number, number_cell, number_in, row,
 };
+use katwork::docs::CellKind;
 use katwork::evidence::claim::ClaimKind;
 use katwork::evidence::scan_ctx;
 use katwork::evidence::verify::{Basis, CheckMethod, CheckVerdict, ClaimInput, check_claim};
@@ -596,6 +597,83 @@ fn deadline_in_another_clause_does_not_contradict() {
         (
             "F15 thai",
             date("สัมมนา 1 ต.ค. 2568", "สัมมนาเลื่อน; กำหนดส่ง 2 ต.ค. 2568"),
+            SUBJECT,
+        ),
+    ]);
+}
+
+#[test]
+fn a_differing_date_in_a_cell_fact_contradicts_through_that_fact_only() {
+    // The row header's date is not a fact about the quote's subject.
+    let on = |quote: &str, header: &str| {
+        cell_quoting(quote, row(facts(CellKind::Text, Some(quote)), header))
+    };
+    let dated = |text: &str, r| claim(ClaimKind::Date, text, vec![r]);
+    run(vec![
+        (
+            "C1",
+            dated(
+                "Meeting 1 October 2025",
+                on("Meeting", "Deadline 2 October 2025"),
+            ),
+            SUBJECT,
+        ),
+        (
+            "C1 thai",
+            dated("สัมมนา 1 ต.ค. 2568", on("สัมมนา", "กำหนดส่ง 2 ต.ค. 2568")),
+            SUBJECT,
+        ),
+        // The header's own words are the claim's subject: still a contradiction.
+        (
+            "C2",
+            dated(
+                "Meeting 1 October 2025",
+                on("Venue Hall", "Meeting 2 October 2025"),
+            ),
+            Want::Fails("date_mismatch"),
+        ),
+    ]);
+}
+
+#[test]
+fn a_date_claim_without_subject_words_never_contradicts() {
+    run(vec![
+        (
+            "N1",
+            date("1 October 2025", "Meeting 2 October 2025"),
+            SUBJECT,
+        ),
+        ("N1 thai", date("1 ต.ค. 2568", "ประชุม 2 ต.ค. 2568"), SUBJECT),
+        (
+            "X1",
+            date("on 1 October 2025", "Meeting 2 October 2025"),
+            SUBJECT,
+        ),
+        (
+            "X2",
+            date("the 1 October 2025", "Meeting 2 October 2025"),
+            SUBJECT,
+        ),
+        ("X3", date("1 October 2025", "2 October 2025"), SUBJECT),
+        ("X4", date("วันที่ 1 ต.ค. 2568", "ประชุม 2 ต.ค. 2568"), SUBJECT),
+        (
+            "X5",
+            date("1 October 2025", "meeting; 2 October 2025"),
+            SUBJECT,
+        ),
+        (
+            "X6",
+            date("by 1 October 2025", "Meeting 2 October 2025"),
+            SUBJECT,
+        ),
+        (
+            "X7",
+            date("Date: 1 October 2025", "Meeting 2 October 2025"),
+            SUBJECT,
+        ),
+        (
+            "X8",
+            date("on 1 October 2025", "date 2 October 2025"),
             SUBJECT,
         ),
     ]);
