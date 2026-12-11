@@ -146,6 +146,15 @@ const THAI_PREFIXES: &[&str] = &["บริษัทมี", "มี", "ขอ�
 /// shorter ones keep the whole-word rule.
 const ANCHORED_MIN: usize = 4;
 
+/// Where a claim's Thai run must end in a source run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RunEnd {
+    /// Where the source run ends: a figure's subject is the whole word (`รายได้` is not `รายได้สุทธิ`).
+    AtRunEnd,
+    /// Anywhere: a date's subject may be the start of a longer word.
+    Inside,
+}
+
 /// The confidence a figure or a date needs on each side (the crate's clean-paragraph rule).
 pub(super) const MIN_CONF: f32 = 0.8;
 
@@ -316,6 +325,18 @@ fn class(c: char) -> Class {
     }
 }
 
+/// How one run of `runs` was written, for pairing a slot noun with its letter.
+struct Shape {
+    /// The run's end in the normalized chars.
+    end: usize,
+    /// It starts with a capital.
+    capital: bool,
+    /// It is a single capital letter.
+    upper_letter: bool,
+    /// Every char as written is ASCII.
+    ascii: bool,
+}
+
 /// `chars` with each hyphen between two letters made a letter, so it joins one word on both
 /// sides (`cost-center`).
 fn join_hyphens(chars: &[char]) -> Vec<Class> {
@@ -331,7 +352,7 @@ fn join_hyphens(chars: &[char]) -> Vec<Class> {
                     .iter()
                     .collect::<String>()
                     .to_lowercase();
-                word == "or" || word == "and"
+                super::bind::COORDINATORS.contains(&word.as_str())
             };
             let before = chars[..i]
                 .iter()
@@ -373,8 +394,7 @@ pub(super) fn runs(text: &str) -> Vec<Term> {
             .to_vec()
     };
     let mut out: Vec<Term> = Vec::new();
-    // For each run: its end and whether it is a capitalised word and a single capital letter.
-    let mut shape: Vec<(usize, bool, bool, bool)> = Vec::new();
+    let mut shape: Vec<Shape> = Vec::new();
     let mut i = 0;
     while i < chars.len() {
         let kind = classes[i];
@@ -397,7 +417,12 @@ pub(super) fn runs(text: &str) -> Vec<Term> {
         if text == "a" && upper_letter {
             text = "A".into();
         }
-        shape.push((i, capital, upper_letter, ascii));
+        shape.push(Shape {
+            end: i,
+            capital,
+            upper_letter,
+            ascii,
+        });
         out.push(Term {
             text,
             alone,
@@ -411,7 +436,7 @@ pub(super) fn runs(text: &str) -> Vec<Term> {
     let mut at = 0;
     while at < out.len() {
         let letter = out.get(at + 1).filter(|next| {
-            let (end, ..) = shape[at];
+            let end = shape[at].end;
             let single = next.text.chars().count() == 1
                 && next.text.chars().all(|c| c.is_ascii_alphabetic());
             let next_start = chars[end..]
@@ -420,9 +445,9 @@ pub(super) fn runs(text: &str) -> Vec<Term> {
                 .map(|n| end + n);
             single
                 && next_start.is_some_and(|n| chars[end..n].iter().all(|c| c.is_whitespace()))
-                && shape[at].3
-                && shape[at + 1].3
-                && (shape[at + 1].2 || shape[at].1)
+                && shape[at].ascii
+                && shape[at + 1].ascii
+                && (shape[at + 1].upper_letter || shape[at].capital)
         });
         if SLOT_NOUNS.contains(&out[at].text.as_str())
             && let Some(letter) = letter
@@ -619,8 +644,8 @@ impl Source {
     /// A Latin or digit word equals a whole such word of the source; a Thai word of at most 3
     /// code points that stood alone equals a whole Thai run; a shorter one that did not occurs
     /// in the source's match key; a longer one is anchored in a source run (see
-    /// [`Source::anchored`]), at its end too when `ends` says the subject is a figure's.
-    pub(super) fn has(&self, term: &Term, ends: bool) -> bool {
+    /// [`Source::anchored`]), at its end too for [`RunEnd::AtRunEnd`].
+    pub(super) fn has(&self, term: &Term, end: RunEnd) -> bool {
         if term.text == "a" {
             // A small `a` kept as an entity letter matches only a capital `A` standing alone: a
             // source's article is not it.
@@ -637,19 +662,19 @@ impl Source {
         if term.alone && term.text.chars().count() <= 3 {
             self.thai.contains(&term.text)
         } else if key.chars().count() >= ANCHORED_MIN {
-            self.anchored(&key, ends)
+            self.anchored(&key, end)
         } else {
             self.key.contains(&key)
         }
     }
 
     /// The match key `claim` of a claim's Thai run lies in one source run, starting where the run
-    /// starts or right after a whole-run prefix of [`THAI_PREFIXES`], and, when `ends`, ending
+    /// starts or right after a whole-run prefix of [`THAI_PREFIXES`], and, for [`RunEnd::AtRunEnd`], ending
     /// where the run ends. Runs and keys are the keyed text, never the raw characters. Two things
     /// inside a run are boundaries too: the coordinator of a Thai sign pair
     /// (`กำไรหรือขาดทุน`: either word stands alone) and a qualifier (`งบประมาณไม่เกิน`,
     /// `ไม่ได้ประชุม`).
-    fn anchored(&self, claim: &str, ends: bool) -> bool {
+    fn anchored(&self, claim: &str, run_end: RunEnd) -> bool {
         self.thai_runs.iter().any(|run| {
             let (starts, stops) = sign_pair_bounds(run);
             run.match_indices(claim).any(|(at, _)| {
@@ -672,7 +697,7 @@ impl Source {
                 let stop = end == run.len()
                     || stops.contains(&end)
                     || qualifier::spans(&run[end..]).iter().any(|q| q.start == 0);
-                start && (!ends || stop)
+                start && (run_end == RunEnd::Inside || stop)
             })
         })
     }
@@ -687,7 +712,10 @@ fn sign_pair_bounds(run: &str) -> (Vec<usize>, Vec<usize>) {
         .filter(|(a, _)| a.starts_with(is_thai))
     {
         let (first, second) = (match_key(first).text, match_key(second).text);
-        for coordinator in ["และ", "หรือ"] {
+        for coordinator in super::bind::COORDINATORS
+            .iter()
+            .filter(|c| c.starts_with(is_thai))
+        {
             let coordinator = match_key(coordinator).text;
             let pair = format!("{first}{coordinator}{second}");
             for (at, _) in run.match_indices(&pair) {
@@ -794,7 +822,7 @@ pub(super) fn check(
     source: &Source,
     bare_fails: bool,
 ) -> Result<(), Miss> {
-    check_ends(words, periods, source, bare_fails, true)
+    check_ends(words, periods, source, bare_fails, RunEnd::AtRunEnd)
 }
 
 /// [`check`] for a date's subject: a Thai word may end inside a source run (`ประชุม` in
@@ -805,7 +833,7 @@ pub(super) fn check_date(
     source: &Source,
     bare_fails: bool,
 ) -> Result<(), Miss> {
-    check_ends(words, periods, source, bare_fails, false)
+    check_ends(words, periods, source, bare_fails, RunEnd::Inside)
 }
 
 fn check_ends(
@@ -813,7 +841,7 @@ fn check_ends(
     periods: &[Found<DateValue>],
     source: &Source,
     bare_fails: bool,
-    ends: bool,
+    end: RunEnd,
 ) -> Result<(), Miss> {
     use CheckVerdict::{Contradicted, Inconclusive};
     if bare_fails && words.is_empty() && periods.is_empty() {
@@ -823,7 +851,7 @@ fn check_ends(
             json!({"reason": "claim_has_no_subject"}),
         ));
     }
-    if let Some(word) = words.iter().find(|w| !source.has(w, ends)) {
+    if let Some(word) = words.iter().find(|w| !source.has(w, end)) {
         return Err(miss(
             Inconclusive,
             "subject_not_in_source",

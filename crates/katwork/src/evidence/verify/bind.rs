@@ -312,6 +312,10 @@ fn strong_separators(
     strong
 }
 
+/// Words that join two label (or post) runs of one gap into a joint label (`revenue and cost`);
+/// the subject reader keeps them apart as words and as the coordinator of a Thai sign pair.
+pub(super) const COORDINATORS: &[&str] = &["and", "or", "&", "/", "และ", "หรือ"];
+
 /// Pairs of words that name the two signs of one line (`profit or loss`, `กำไร/ขาดทุน`).
 pub(super) const SIGN_PAIRS: &[(&str, &str)] = &[
     ("profit", "loss"),

@@ -16,47 +16,11 @@ use katwork_thai::MAX_SCAN_CODE_POINTS;
 
 use CheckVerdict::{Contradicted, Inconclusive, Supported, Unsupported};
 
+#[path = "support/verify_fixture.rs"]
+mod fixture;
+use fixture::{facts, in_block, q};
+
 // ---------------------------------------------------------------- helpers
-
-/// A full-quality ref whose quote is the first occurrence of `exact` in `block`.
-fn in_block(exact: &str, block: &str) -> ResolvedRef {
-    let chars: Vec<char> = block.chars().collect();
-    let needle: Vec<char> = exact.chars().collect();
-    let start = (0..=chars.len().saturating_sub(needle.len()))
-        .find(|&i| chars[i..].starts_with(&needle))
-        .unwrap_or_else(|| panic!("{exact:?} not in {block:?}"));
-    ResolvedRef::Ok {
-        exact: exact.into(),
-        block_text: block.into(),
-        quote_start: start as u32,
-        quote_end: (start + needle.len()) as u32,
-        unit_context: None,
-        cell: None,
-        sheet: None,
-        quality: RefQuality::Full,
-    }
-}
-
-/// A full-quality ref that quotes its whole block.
-fn q(text: &str) -> ResolvedRef {
-    in_block(text, text)
-}
-
-fn facts(kind: CellKind, cached: Option<&str>) -> CellFacts {
-    CellFacts {
-        kind,
-        cached: cached.map(Into::into),
-        displayed: cached.map(Into::into),
-        formula: None,
-        number_format: None,
-        date1904: false,
-        hidden: false,
-        row_header: None,
-        col_header: None,
-        header_unit: None,
-        cache_untrusted: false,
-    }
-}
 
 /// A full-quality cell ref quoting `quote`, its whole block.
 fn cell_quoting(quote: &str, c: CellFacts) -> ResolvedRef {
@@ -609,7 +573,7 @@ fn latin_word_is_whole_word() {
 /// A figure's Thai subject word ends where the source's Thai run ends: `รายได้` is not
 /// `รายได้สุทธิ` (issue #171, F12).
 #[test]
-fn known_gaps_thai_substring_subject() {
+fn thai_subject_that_is_a_prefix_of_a_longer_word_is_held() {
     assert_figure(
         &number("รายได้ 1,250", q("รายได้สุทธิ 1,250")),
         (Inconclusive, "subject_not_in_source"),
@@ -2194,7 +2158,7 @@ fn fix_round_3_edges() {
 
 /// A hyphen between two letters joins one word: `cost` is not `cost-center` (issue #171, F13a).
 #[test]
-fn known_gaps_compound_subject() {
+fn subject_that_is_part_of_a_hyphen_compound_is_held() {
     assert_figure(
         &number("cost 1,250", q("cost-center 1,250")),
         (Inconclusive, "subject_not_in_source"),
@@ -2357,7 +2321,7 @@ fn more_joiners_and_date_breaks() {
 /// A space between Thai words bounds a date's near label, so a word earlier in the same spaced
 /// run of Thai (`สัมมนาเลื่อน`) is not in the date's label reading.
 #[test]
-fn known_gaps_thai_date_label() {
+fn thai_date_label_of_a_longer_source_run_is_held() {
     assert_figure(
         &date("สัมมนา 1 ต.ค. 2568", q("สัมมนาเลื่อน ประชุม 1 ต.ค. 2568")),
         (Inconclusive, "subject_not_in_source"),

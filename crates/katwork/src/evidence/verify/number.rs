@@ -10,7 +10,7 @@ use super::bind;
 use super::cell::{self, CellValue};
 use super::qualifier::{self, Meaning, Qualifier};
 use super::scan::{Scan, Sides, Through};
-use super::subject::{self, MIN_CONF, Source, Subject};
+use super::subject::{self, MIN_CONF, RunEnd, Source, Subject};
 use super::{Basis, CheckMethod, CheckOutcome, CheckVerdict, ResolvedRef};
 use crate::evidence::instruction::instruction_like;
 
@@ -625,7 +625,7 @@ fn only_bracketed(words: &[subject::Term], texts: &[String], ctx: &Ctx) -> bool 
     };
     words
         .iter()
-        .any(|w| inside.has(w, true) && !outside.has(w, true))
+        .any(|w| inside.has(w, RunEnd::AtRunEnd) && !outside.has(w, RunEnd::AtRunEnd))
 }
 
 /// The words that make a sign-only difference a matter of wording ("a loss of 1,250" against

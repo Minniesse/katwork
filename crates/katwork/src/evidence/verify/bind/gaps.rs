@@ -1,6 +1,6 @@
 //! Gaps and weak separators: where a clause ends between two figures, and which words each
 //! figure's label side and figure side hold.
-use super::{Bindings, Figure, Group, SIGN_PAIRS, find_words};
+use super::{Bindings, COORDINATORS, Figure, Group, SIGN_PAIRS, find_words};
 use crate::evidence::verify::subject;
 
 /// Which weak separators (a comma, `and`, `และ`, a space between Thai words) the claim's own words
@@ -225,9 +225,6 @@ pub(super) fn separator_sets(
     }
     sets
 }
-
-/// Words that join two label (or post) runs of one gap into a joint label: `revenue and cost`.
-const COORDINATORS: &[&str] = &["and", "or", "&", "/", "และ", "หรือ"];
 
 /// The last run of letters and digits in `text`, and the first one.
 fn edge_words(text: &str) -> (&str, &str) {
