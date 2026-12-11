@@ -5,6 +5,8 @@
 mod cases;
 #[path = "verify_binding/harness.rs"]
 mod harness;
+#[path = "verify_binding/ownership.rs"]
+mod ownership;
 
 use std::collections::BTreeSet;
 

@@ -1,0 +1,296 @@
+//! Who owns the words around a figure or a date (issue #171): the gap, weak-boundary, colon and
+//! quote rules, run through `check_claim` and `roll_up` like the corpus.
+use super::harness::{Case, Want, date, meets, number, number_in};
+use katwork::evidence::verify::{Basis, CheckMethod, ClaimInput};
+
+const NUM: Want = Want::Pass(CheckMethod::Number, Basis::Exact);
+const DATE: Want = Want::Pass(CheckMethod::Date, Basis::Exact);
+const SUBJECT: Want = Want::Held("subject_not_in_source");
+
+fn run(rows: Vec<(&str, ClaimInput, Want)>) {
+    let failures: Vec<String> = rows
+        .into_iter()
+        .filter_map(|(id, claim, want)| {
+            meets(&Case {
+                id: id.into(),
+                claim,
+                want,
+                owner_value: None,
+            })
+            .err()
+        })
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn thai_space_bounds_the_near_label() {
+    run(vec![
+        (
+            "F08",
+            number("รายได้ 1,250", "รายได้คงที่ ค่าใช้จ่าย 1,250"),
+            SUBJECT,
+        ),
+        (
+            "F09",
+            date("สัมมนา 1 ต.ค. 2568", "สัมมนาเลื่อน ประชุม 1 ต.ค. 2568"),
+            SUBJECT,
+        ),
+        (
+            "F26",
+            date("ยอดขาย 1 ต.ค. 2568", "ยอดขาย 350 ล้านบาท ประชุม 1 ต.ค. 2568"),
+            SUBJECT,
+        ),
+        (
+            "T05b",
+            date("ประชุม 1 ต.ค. 2568", "สัมมนาเลื่อน ประชุม 1 ต.ค. 2568"),
+            DATE,
+        ),
+    ]);
+}
+
+#[test]
+fn spaced_entity_label_reaches_by_contiguity() {
+    let text = "ฝ่าย ข งบประมาณ 1,250 ล้านบาท";
+    run(vec![
+        ("T05a", number(text, text), NUM),
+        ("T05c", number("ข งบประมาณ 1,250 ล้านบาท", text), NUM),
+        ("T05d", number("ฝ่าย งบประมาณ 1,250 ล้านบาท", text), SUBJECT),
+    ]);
+}
+
+#[test]
+fn coordinator_inside_one_gap_is_a_joint_label() {
+    run(vec![
+        (
+            "F13b",
+            number("cost 1,250", "revenue and cost 1,250"),
+            SUBJECT,
+        ),
+        (
+            "TH-F13",
+            number("ต้นทุน 1,250", "รายได้และต้นทุน 1,250"),
+            SUBJECT,
+        ),
+        ("F14c", number("staff 5", "5 managers or staff"), SUBJECT),
+        (
+            "F13c",
+            number("cost 1,250", "revenue or cost 1,250"),
+            SUBJECT,
+        ),
+        (
+            "U01",
+            number("Entity B revenue 1,250", "Entity B, Entity A revenue 1,250"),
+            SUBJECT,
+        ),
+        (
+            "same",
+            number("revenue and cost 1,250", "revenue and cost 1,250"),
+            NUM,
+        ),
+    ]);
+}
+
+#[test]
+fn coordinator_after_a_figure_is_not_joint() {
+    run(vec![
+        ("A", number("revenue 1,250", "cost 900, revenue 1,250"), NUM),
+        ("B", number("managers 3", "5 staff and 3 managers"), NUM),
+        ("C", number("staff 5", "5 staff and 3 managers"), NUM),
+    ]);
+}
+
+#[test]
+fn unseparated_gap_is_disputed_on_the_far_side() {
+    run(vec![
+        (
+            "F19",
+            number(
+                "Revenue was 1,250 baht in Europe",
+                "Global revenue 1,250 baht Europe revenue 900 baht in FY2026",
+            ),
+            SUBJECT,
+        ),
+        (
+            "TH-F19",
+            number(
+                "รายได้ 1,250 บาท ยุโรป",
+                "รายได้ทั่วโลก 1,250 บาท ยุโรป รายได้ 900 บาท",
+            ),
+            SUBJECT,
+        ),
+        (
+            "lead",
+            number(
+                "Global revenue 1,250 baht",
+                "Global revenue 1,250 baht Europe revenue 900 baht in FY2026",
+            ),
+            NUM,
+        ),
+    ]);
+}
+
+#[test]
+fn label_value_colon() {
+    run(vec![
+        (
+            "T03a",
+            date(
+                "Annual general meeting: October 1, 2025.",
+                "Annual general meeting: October 1, 2025.",
+            ),
+            DATE,
+        ),
+        (
+            "T03b",
+            date("วันประชุม: วันที่ 1 ตุลาคม 2568", "วันประชุม: วันที่ 1 ตุลาคม 2568"),
+            DATE,
+        ),
+        (
+            "T06a",
+            number(
+                "Total revenue: THB 1,250 million.",
+                "Total revenue: THB 1,250 million.",
+            ),
+            NUM,
+        ),
+        (
+            "T06b",
+            number(
+                "revenue 1,250 baht",
+                "(1) Revenue 1,250 baht: costs unchanged",
+            ),
+            NUM,
+        ),
+    ]);
+}
+
+#[test]
+fn colon_needs_a_scanner_value() {
+    run(vec![
+        (
+            "F29",
+            number(
+                "revenue 1,250 baht",
+                "Revenue unchanged: May expenses reached 1,250 baht",
+            ),
+            SUBJECT,
+        ),
+        (
+            "T03c",
+            date("meeting: October 1, 2025", "meeting: October 1, 2025"),
+            DATE,
+        ),
+    ]);
+}
+
+#[test]
+fn ownership_is_claim_independent() {
+    // The same figure of the same block, asked for by two claims, is judged on the same
+    // owned spans: a claim that holds a Thai space reaches the label only by reproducing it.
+    let block = "ยอดขายคงที่ เงินเดือน 1,250";
+    run(vec![
+        ("near", number("เงินเดือน 1,250", block), NUM),
+        ("far", number("ยอดขาย 1,250", block), SUBJECT),
+        ("both", number("ยอดขายคงที่ เงินเดือน 1,250", block), NUM),
+    ]);
+}
+
+#[test]
+fn sign_pairs_classify_before_joint_labels() {
+    run(vec![
+        ("T24", number("profit 1,250", "profit or loss 1,250"), NUM),
+        ("slash", number("profit 1,250", "profit/loss 1,250"), NUM),
+        ("thai", number("กำไร 1,250", "กำไร/ขาดทุน 1,250"), NUM),
+        (
+            "second",
+            number("loss 1,250", "profit or loss 1,250"),
+            Want::Held("sign_differs"),
+        ),
+        (
+            "comma",
+            number("loss 1,250", "profit, loss 1,250"),
+            Want::Held("sign_differs"),
+        ),
+        ("U04", number("loss 1,250", "profit; loss 1,250"), NUM),
+    ]);
+}
+
+#[test]
+fn other_claim_segment_must_be_contiguous() {
+    run(vec![
+        (
+            "F05d",
+            number(
+                "Revenue grew! Operating costs 1,250 baht",
+                "Revenue fell! Operating costs 1,250 baht; payroll grew.",
+            ),
+            SUBJECT,
+        ),
+        (
+            "T04a",
+            number(
+                "Operating costs 1,250 baht",
+                "Revenue grew! Operating costs 1,250 baht",
+            ),
+            NUM,
+        ),
+    ]);
+}
+
+#[test]
+fn mixed_gap_is_disputed() {
+    run(vec![(
+        "F19b",
+        number(
+            "costs 900 baht in Europe",
+            "Global revenue 1,250 baht in Europe 900 baht costs",
+        ),
+        SUBJECT,
+    )]);
+}
+
+#[test]
+fn quote_must_hold_the_whole_value() {
+    run(vec![
+        (
+            "F31",
+            number_in("margin 2.5", "margin 2.5", "margin 2.5 pp"),
+            Want::Held("quote_cuts_number"),
+        ),
+        (
+            "whole",
+            number_in("margin 2.5 pp", "margin 2.5 pp", "margin 2.5 pp"),
+            NUM,
+        ),
+    ]);
+}
+
+#[test]
+fn a_post_after_a_space_needs_contiguity() {
+    run(vec![
+        (
+            "F17",
+            number(
+                "รายได้ 1,250 ล้านบาท เพิ่มขึ้น",
+                "รายได้ 1,250 ล้านบาท ค่าใช้จ่ายเพิ่มขึ้น",
+            ),
+            SUBJECT,
+        ),
+        (
+            "F18",
+            number(
+                "รายได้ปี 2567 1,250 ล้านบาท",
+                "รายได้ 1,250 ล้านบาท ค่าใช้จ่ายปี 2567",
+            ),
+            SUBJECT,
+        ),
+        ("F24", number("staff 5", "5 managers staff"), SUBJECT),
+        (
+            "same",
+            number("รายได้ 1,250 ล้านบาท เพิ่มขึ้น", "รายได้ 1,250 ล้านบาท เพิ่มขึ้น"),
+            NUM,
+        ),
+        ("value first", number("revenue 1,300", "1,300 revenue"), NUM),
+    ]);
+}
