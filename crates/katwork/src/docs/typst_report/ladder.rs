@@ -83,6 +83,13 @@ pub(super) trait Drawer {
 
 /// The budget seam: where time running out is learnt and the best answer so far is left.
 pub(super) trait Budget {
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "only a scripted draw calls it: the real draw's checks run inside Typst"
+        )
+    )]
     fn check(&self) -> Result<(), DocError>;
     fn offer(&self, best: &Result<Rendered, DocError>);
 }
@@ -108,9 +115,277 @@ impl Budget for Scoped {
 /// its own; every render is up to four draws (`render_once`), so a report costs at most 24.
 pub(super) const MAX_KEEP_RETRIES: usize = 4;
 
-/// Climbs the ladder for one report.
-pub(super) fn climb(_drawer: &mut dyn Drawer, _budget: &dyn Budget) -> Result<Rendered, DocError> {
-    unimplemented!("ladder: A5")
+/// The parameters of the last draw whose document `scan` read (`fixed`, `need`, `whole`, the kept
+/// rows) and the widths of the columns it drew (`Scan::columns`): what the tied draw (#280)
+/// starts from, so that it cannot bring back a row split that the cited-row recovery repaired.
+/// `size` is that of the render that drew them, once it has one.
+struct TieBase {
+    fixed: Vec<usize>,
+    need: BTreeMap<usize, Vec<f64>>,
+    whole: bool,
+    keep: BTreeSet<(usize, usize)>,
+    columns: BTreeMap<usize, Vec<f64>>,
+    size: Option<(usize, usize)>,
+}
+
+/// The ladder's state for one report: what the last draw showed, and what the tied draw starts from.
+struct Ladder<'a> {
+    drawer: &'a mut dyn Drawer,
+    budget: &'a dyn Budget,
+    /// What the last draw showed, for the decision to draw again.
+    last: Sight,
+    base: Option<TieBase>,
+}
+
+/// Climbs the ladder for one report: main's layout, then the cited-row recovery (#295), then the
+/// tied draw (#280). Until the tied draw ends, the best answer so far is what the budget holds.
+pub(super) fn climb(drawer: &mut dyn Drawer, budget: &dyn Budget) -> Result<Rendered, DocError> {
+    let mut ladder = Ladder {
+        drawer,
+        budget,
+        last: Sight::default(),
+        base: None,
+    };
+    let main = ladder.baseline();
+    ladder.tie_dates(main)
+}
+
+impl Ladder<'_> {
+    /// One draw. This is the only path of a draw that is not the tied one.
+    fn draw(&mut self, request: Request) -> Result<Drawn, DocError> {
+        // Before the draw, so that a draw that panics leaves no stale sight.
+        self.last = Sight::default();
+        let Outcome { result, sight } = self.drawer.draw(&request, self.budget);
+        // What the tied draw (#280) starts from: the last draw that has a document to read.
+        if !sight.columns.is_empty() {
+            self.base = Some(TieBase {
+                fixed: request.fixed,
+                need: request.need,
+                whole: request.whole,
+                keep: request.keep,
+                columns: sight.columns.clone(),
+                size: None,
+            });
+        }
+        self.last = sight;
+        result
+    }
+
+    /// A table gets the width of its whole figures when it has room. If that layout is refused, the
+    /// first draw says which tables to draw once more with the old widths (`Scan::fallback`), and
+    /// the rest of the report keeps its widths: at most two draws.
+    fn attempt(&mut self, whole: bool, keep: &BTreeSet<(usize, usize)>) -> Result<Drawn, DocError> {
+        let first = self.draw(Request {
+            whole,
+            keep: keep.clone(),
+            ..Request::default()
+        });
+        match first {
+            Err(error @ DocError::TooComplex("overflow" | "pages")) => {
+                let (fixed, need) = self.last.refit.clone();
+                if fixed.is_empty() && need.is_empty() {
+                    return Err(error);
+                }
+                self.draw(Request {
+                    fixed,
+                    need,
+                    whole,
+                    keep: keep.clone(),
+                    tie: BTreeMap::new(),
+                })
+            }
+            drawn => drawn,
+        }
+    }
+
+    /// One render of the report in main's layout, or with the table rows of `keep`
+    /// (`(group, row)`) whole on their pages.
+    fn render(&mut self, keep: &BTreeSet<(usize, usize)>) -> Result<Rendered, DocError> {
+        // The word-aware footnote breaks add success where main refused, but they can change where
+        // Typst finds its own boundaries and take a footnote line more. When a draw with them is
+        // refused for a limit main's breaks can pass (a line over a table rule or the page, the page
+        // cap, the output size) and a name would be cut otherwise, main's breaks are the last
+        // fallback, so the change only adds successes. At most four draws: two per attempt. The
+        // retries of `render_pdf_report` (a split cited row, `MAX_KEEP_RETRIES` of them and a last
+        // resort) each make a render of their own, so a report that needs them costs at most six
+        // renders: 24 draws.
+        let drawn = match self.attempt(false, keep) {
+            Err(DocError::TooComplex(_) | DocError::TooLarge(_)) if self.drawer.names_differ() => {
+                self.attempt(true, keep)?
+            }
+            drawn => drawn?,
+        };
+        if let Some(base) = self.base.as_mut() {
+            base.size = Some(drawn.size);
+        }
+        let claims = drawn.claims?;
+        Ok(Rendered {
+            bytes: drawn.bytes,
+            claims,
+            own_pdf: drawn.own_pdf,
+        })
+    }
+
+    /// One retry (or the last resort): `render` with `keep` whole. A panic in it ends as
+    /// `Internal`, which the caller treats as a failure of the retry (the first error stands unless a
+    /// row is implicated), not as the report's own.
+    fn retry(&mut self, keep: &BTreeSet<(usize, usize)>) -> Result<Rendered, DocError> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.render(keep)))
+            .unwrap_or(Err(DocError::Internal))
+    }
+
+    /// The cited rows the last scan saw with no tag, and (unless `untagged`) those it saw on two
+    /// pages, that are not kept yet. A draw that failed before its scan ran saw nothing: that is
+    /// no row without tags.
+    fn split(
+        &self,
+        cited: &BTreeSet<(usize, usize)>,
+        keep: &BTreeSet<(usize, usize)>,
+        untagged: bool,
+    ) -> BTreeSet<(usize, usize)> {
+        let Some(seen) = &self.last.rows else {
+            return BTreeSet::new();
+        };
+        cited
+            .iter()
+            .filter(|row| !seen.tagged.contains(row) || (!untagged && seen.split.contains(row)))
+            .filter(|row| !keep.contains(row))
+            .copied()
+            .collect()
+    }
+
+    /// What the last draw's failure implicates, beyond the rows in `keep`: for a claim that did not
+    /// read back, its own row if a page splits it (a row `keep` already holds whole is no cause any
+    /// more); for a failed export, the rows without tags (the writer cannot tag a cited row broken
+    /// across a page, and a split row it did tag is not the cause); nothing for any other failure,
+    /// which no row explains.
+    fn implicated(
+        &self,
+        cited: &BTreeSet<(usize, usize)>,
+        keep: &BTreeSet<(usize, usize)>,
+    ) -> BTreeSet<(usize, usize)> {
+        match self.last.cause {
+            None => BTreeSet::new(),
+            Some(Cause::Export) => self.split(cited, keep, true),
+            Some(Cause::Claim(row)) => self
+                .split(cited, keep, false)
+                .into_iter()
+                .filter(|r| *r == row)
+                .collect(),
+        }
+    }
+
+    /// The render before the tied draw: main's layout, then the cited-row recovery (#295).
+    fn baseline(&mut self) -> Result<Rendered, DocError> {
+        // A row Typst breaks across a page, with a cited cell in each column, ends as `Internal` (the
+        // writer cannot tag it) or as a claim that does not read back. Main's layout is tried first.
+        // The report is drawn again only when that failure can be put down to such a row: a tagging
+        // failure of the PDF writer, or a claim of a table row that the scan found split across pages
+        // or without tags (the row of the failing claim itself, not any other row). The retry keeps
+        // whole those rows, and the rows later failures implicate, a few times at most. Only a render
+        // (or the deadline) ends it: whatever else the retries end in, a named limit included, the
+        // first failure is the answer.
+        let none = BTreeSet::new();
+        let first = self.render(&none);
+        if !matches!(
+            first,
+            Err(DocError::Internal | DocError::Malformed("claim_unreadable"))
+        ) {
+            return first;
+        }
+        // From here on the first error is what a deadline answers with (the retries come later).
+        self.budget.offer(&first);
+        let cited = self.drawer.cited_rows();
+        // The first retry keeps just that: other rows are added only when a later failure of a retry
+        // implicates them (keeping a row whole moves what follows it), up to `MAX_KEEP_RETRIES`
+        // retries, then the last resort. A failure no row explains ends it with the first error.
+        let mut keep = self.implicated(&cited, &none);
+        let mut tried = BTreeSet::new();
+        for _ in 0..MAX_KEEP_RETRIES {
+            if keep.is_empty() {
+                return first;
+            }
+            tried.clone_from(&keep);
+            // The retry is optional: before it, the first error is what a deadline answers with.
+            self.budget.offer(&first);
+            match self.retry(&keep) {
+                Err(DocError::Internal | DocError::Malformed(_)) => {
+                    let more = self.implicated(&cited, &keep);
+                    if more.is_empty() {
+                        return first;
+                    }
+                    keep.extend(more);
+                }
+                second => return settle(first, second),
+            }
+        }
+        // The last resort, reached when the retries ran out with the failure still implicating rows:
+        // every cited row of the tables that needed a kept row, so that no table the failure did not
+        // touch changes. It is skipped when it would repeat the last retry. As for every retry, only a
+        // render or a deadline ends it: any other error is the first render's. (`climb` never
+        // reaches the `None`: the loop leaves only after a retry that added rows, so `last` is a
+        // strict superset of `tried`. It stays as a guard, pinned through the helper.)
+        let Some(last) = last_resort(&cited, &keep, &tried) else {
+            return first;
+        };
+        self.budget.offer(&first);
+        let second = self.retry(&last);
+        settle(first, second)
+    }
+
+    /// Dates tied (#280): one more draw with the widths and kept rows of the last draw of the
+    /// baseline, kept only where it is no worse than the baseline's (its text lines and its pages),
+    /// or where the baseline is a refused layout. The baseline stays the last fallback: a tied error,
+    /// timeout or panic gives it back, and a cancel stays a cancel. Until the tied draw ends, the
+    /// baseline (its render, or its error) is what a deadline answers with.
+    fn tie_dates(&mut self, main: Result<Rendered, DocError>) -> Result<Rendered, DocError> {
+        // An error the tied widths can cure is a layout the baseline refused. The others (a deadline,
+        // a cancel, a failure the cited-row recovery found no row for) are the baseline's answer, and
+        // no extra draw is made for them.
+        let tieable = matches!(
+            main,
+            Ok(_) | Err(DocError::TooComplex(_) | DocError::TooLarge(_))
+        );
+        let Some(base) = self
+            .base
+            .take()
+            .filter(|_| tieable && self.drawer.offers_tie())
+        else {
+            return main;
+        };
+        self.budget.offer(&main);
+        let request = Request {
+            fixed: base.fixed.clone(),
+            need: base.need.clone(),
+            whole: base.whole,
+            keep: base.keep.clone(),
+            tie: base.columns.clone(),
+        };
+        let tied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let drawn = self.drawer.draw(&request, self.budget).result?;
+            let claims = drawn.claims?;
+            Ok::<_, DocError>((drawn.bytes, drawn.size, claims, drawn.own_pdf))
+        }))
+        .ok();
+        let (bytes, size, claims, own_pdf) = match tied {
+            Some(Err(DocError::Cancelled)) => return Err(DocError::Cancelled),
+            Some(Ok(tied)) => tied,
+            _ => return main,
+        };
+        let better = match (&main, base.size) {
+            (Ok(_), Some((lines, pages))) => size.0 <= lines && size.1 <= pages,
+            (Ok(_), None) => false,
+            (Err(_), _) => true,
+        };
+        if !better {
+            return main;
+        }
+        Ok(Rendered {
+            bytes,
+            claims,
+            own_pdf,
+        })
+    }
 }
 
 /// The result of `render_pdf_report` once a retry (or the last resort) has ended without growing
@@ -118,8 +393,7 @@ pub(super) fn climb(_drawer: &mut dyn Drawer, _budget: &dyn Budget) -> Result<Re
 /// other error of the retry, a named limit or the deadline included, is the retry's own doing, so
 /// the first render's error is the answer. The pool's deadline and cancel token still act at
 /// their next check.
-// TEMP: pub(super) until `climb` takes the only call (the ladder commit).
-pub(super) fn settle(
+fn settle(
     first: Result<Rendered, DocError>,
     second: Result<Rendered, DocError>,
 ) -> Result<Rendered, DocError> {

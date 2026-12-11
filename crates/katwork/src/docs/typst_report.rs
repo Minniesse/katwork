@@ -15,26 +15,21 @@ use typst::model::TableCell;
 use typst::utils::PicoStr;
 use typst::visualize::Geometry;
 use typst_layout::PagedDocument;
-use typst_pdf::{PdfOptions, PdfStandard, PdfStandards, Timestamp};
+use typst_pdf::Timestamp;
 
 mod ladder;
 mod typst_draw;
 
 pub use typst_draw::OwnPdf;
 
-use ladder::{MAX_KEEP_RETRIES, last_resort, settle};
-
 use super::pdf_layer::StrayMarks;
 use super::{
-    Block, DocError, DocLimits, Locator, MediaKind, PageInfo, Rendered,
+    Block, DocError, DocLimits, Rendered,
     content::{
-        ClaimSpec, ContentBlock, DocContent, Inline, PlacedClaim, UNIT_WINDOW, WrittenContent,
-        block_runs, cited_ordinals, claim_specs, clean_text, first_stray_in_run, is_bidi_control,
-        uncited_claims, unit_len,
+        ContentBlock, DocContent, Inline, UNIT_WINDOW, WrittenContent, block_runs, cited_ordinals,
+        claim_specs, clean_text, first_stray_in_run, is_bidi_control, uncited_claims, unit_len,
     },
-    deadline,
-    tools::PdfPages,
-    typst_world::{self, DeadlineStop, ReportWorld},
+    deadline, typst_world,
 };
 use crate::{evidence::citation::CitationRow, ids::CitationId};
 
@@ -362,76 +357,6 @@ fn drop_joined_zero_widths(text: &str) -> String {
         i = end;
     }
     out
-}
-
-/// What the last draw of this thread learned, for `render_pdf_report`'s decision to draw again:
-/// why it failed, if a split cited row can cause that, and what its scan found. Thread-local
-/// state of one synchronous render: set by `draw` and `render_once`, read by `render_pdf_report`
-/// on the same thread, never held across an `await` or a thread hop (the renderer runs on one
-/// pool thread from start to end).
-#[derive(Default)]
-struct Retry {
-    cause: Option<Cause>,
-    /// The scan of the draw: `None` when the draw failed before it ran, which is not a row
-    /// without tags.
-    seen: Option<Seen>,
-}
-
-/// A failure a table row broken across a page can cause.
-#[derive(Clone, Copy)]
-enum Cause {
-    /// The PDF export failed (an error of the writer, or a panic in it). A split cited row is
-    /// the cause only if the scan found one the writer cannot tag, so a report with none (a
-    /// glyph PDF/A cannot hold) is not drawn again.
-    Export,
-    /// The claim that did not read back is in this `(group, row)` of a table.
-    Claim((usize, usize)),
-}
-
-struct Seen {
-    /// The `(group, row)` of each table row the scan found split across pages.
-    split: BTreeSet<(usize, usize)>,
-    /// The `(group, row)` of each table row with a tagged cell.
-    tagged: BTreeSet<(usize, usize)>,
-}
-
-thread_local! {
-    static RETRY: std::cell::RefCell<Retry> = const {
-        std::cell::RefCell::new(Retry { cause: None, seen: None })
-    };
-}
-
-#[cfg(test)]
-thread_local! {
-    // Hooks that act only on the tied draw (the draw given widths to tie to): each makes it fail
-    // inside as a compile error would, time out, or panic; `NARROW_TIE` sends every measured
-    // width over 150 pt halved (halving a figure column too makes Typst's own overflow check
-    // refuse the tied draw before the line guard is reached), so that the tied layout is worse
-    // than main's.
-    static FAIL_TIED_DRAW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static TIMEOUT_TIED_DRAW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static PANIC_TIED_DRAW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static NARROW_TIE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    // The rows kept whole that each tied draw on this thread was given.
-    static TIED_KEEP: std::cell::RefCell<Vec<BTreeSet<(usize, usize)>>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-// Compiles `draw` has made on this thread: a test counts the layouts a report cost.
-#[cfg(test)]
-thread_local! {
-    static DRAWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// The table rows each retry of `render_pdf_report` on this thread kept whole, in order.
-    static KEPT: std::cell::RefCell<Vec<BTreeSet<(usize, usize)>>> = const { std::cell::RefCell::new(Vec::new()) };
-    /// Runs when a retry (or the last resort) is about to render: a test ends the deadline or
-    /// cancels the job at that point.
-    static AT_RETRY: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
-    /// Runs once the first render has failed with an error a retry may follow, before the rows are
-    /// scanned for it: a test holds the job there.
-    static AT_FIRST_ERROR: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
-    /// The documents `draw` compiled on this thread, in order (a test reads what was exported).
-    static DRAWN: std::cell::RefCell<Vec<PagedDocument>> = const { std::cell::RefCell::new(Vec::new()) };
-    /// The documents `draw` handed to the PDF export on this thread, in order.
-    static EXPORTED: std::cell::RefCell<Vec<PagedDocument>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// `text` with the space between a figure and a listed unit after it (`FIGURE_UNITS`: `12 kg`)
@@ -979,26 +904,6 @@ fn data_with(
         kept.entry(group.to_string()).or_default().push(*row);
     }
     let title = content.title.as_deref().map(|t| soften(t, HEADING_FIT));
-    #[cfg(test)]
-    let halved: BTreeMap<usize, Vec<f64>>;
-    #[cfg(test)]
-    let tie = if NARROW_TIE.with(|narrow| narrow.get()) {
-        halved = tie
-            .iter()
-            .map(|(group, widths)| {
-                (
-                    *group,
-                    widths
-                        .iter()
-                        .map(|w| if *w > 150.0 { w / 2.0 } else { *w })
-                        .collect(),
-                )
-            })
-            .collect();
-        &halved
-    } else {
-        tie
-    };
     let bytes = serde_json::to_vec(
         &json!({"title": title, "blocks": blocks, "sources": listed, "fixed": fixed, "need": need, "keep": kept, "tie": tie}),
     )
@@ -1601,162 +1506,6 @@ fn scan(document: &PagedDocument) -> Scan {
     seen
 }
 
-/// Test hook of the tied draw, keyed by the `max_input_bytes` a test gives its pool (a hook of a
-/// thread would not reach a pool thread): a registered key signals its channel when the tied draw
-/// is entered, then holds the draw until the pool's deadline or a cancel stops it.
-#[cfg(test)]
-static TIED_ENTERED: std::sync::Mutex<Vec<(u64, tokio::sync::mpsc::UnboundedSender<()>)>> =
-    std::sync::Mutex::new(Vec::new());
-
-#[cfg(test)]
-fn hold_tied_draw(limits: &DocLimits) -> Result<(), DocError> {
-    let entered = TIED_ENTERED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .iter()
-        .find(|(key, _)| *key == limits.max_input_bytes)
-        .map(|(_, tx)| tx.clone());
-    if let Some(tx) = entered {
-        let _ = tx.send(());
-        loop {
-            deadline::check()?;
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-    }
-    Ok(())
-}
-
-/// The kind of a typst-pdf export error for the log: its internal-error text up to the source
-/// location, which names no content, else `other`.
-fn export_kind(message: Option<&str>) -> &str {
-    match message {
-        Some(m) if m.starts_with("internal error") => {
-            m.split(" (occurred at").next().unwrap_or("internal error")
-        }
-        _ => "other",
-    }
-}
-
-/// One compile and export of `content`. The compiled document is checked first: a line of text whose ink
-/// crosses a vertical table rule is `overflow` (`seen` keeps what `scan` found). The PDF is then
-/// read back and checked for text off the page or lines on top of each other, which stay as
-/// backstops. `fixed` lists the groups whose tables the template gives every figure column only
-/// its widest piece; `need` the widths it gives the columns of the groups listed (`Scan::need`). Returns the PDF, what the reader found in it and the order the claims are drawn in.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "`tie` is the eighth: the draw parameters stay separate so that #295 merges cleanly"
-)]
-fn draw(
-    content: &DocContent,
-    sources: &[CitationRow],
-    limits: &DocLimits,
-    fixed: &[usize],
-    need: &BTreeMap<usize, Vec<f64>>,
-    seen: &mut Scan,
-    (whole, keep): (bool, &BTreeSet<(usize, usize)>),
-    tie: &BTreeMap<usize, Vec<f64>>,
-) -> Result<(Vec<u8>, super::Extracted, Vec<usize>), DocError> {
-    #[cfg(test)]
-    DRAWS.with(|draws| draws.set(draws.get() + 1));
-    #[cfg(test)]
-    if !tie.is_empty() {
-        TIED_KEEP.with(|kept| kept.borrow_mut().push(keep.clone()));
-        hold_tied_draw(limits)?;
-        if FAIL_TIED_DRAW.with(|hook| hook.get()) {
-            return Err(DocError::Internal);
-        }
-        if TIMEOUT_TIED_DRAW.with(|hook| hook.get()) {
-            return Err(DocError::Timeout);
-        }
-        if PANIC_TIED_DRAW.with(|hook| hook.get()) {
-            panic!("a tied draw that panics");
-        }
-    }
-    RETRY.with(|retry| *retry.borrow_mut() = Retry::default());
-    let (data, order) = data_with(content, sources, fixed, need, whole, keep, tie)?;
-    let world = ReportWorld::new(data);
-    let _evict = EvictOnDrop;
-    let compiled = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        typst::compile::<PagedDocument>(&world)
-    })) {
-        Ok(compiled) => compiled,
-        Err(payload) => match world.failed() {
-            Some(error) if payload.is::<DeadlineStop>() => return Err(error),
-            _ => std::panic::resume_unwind(payload),
-        },
-    };
-    // Warnings are dropped: they can quote content.
-    let document = compiled.output.map_err(|_| DocError::Internal)?;
-    #[cfg(test)]
-    DRAWN.with(|drawn| drawn.borrow_mut().push(document.clone()));
-    *seen = scan(&document);
-    RETRY.with(|retry| {
-        retry.borrow_mut().seen = Some(Seen {
-            split: seen.split_rows.clone(),
-            tagged: seen.tagged_rows.clone(),
-        });
-    });
-    after_compile(document.pages().len(), limits)?;
-    if seen.crossings {
-        return Err(DocError::TooComplex("overflow"));
-    }
-    let options = PdfOptions {
-        timestamp: now_utc(),
-        standards: PdfStandards::new(&[PdfStandard::A_2b]).map_err(|_| DocError::Internal)?,
-        ..PdfOptions::default()
-    };
-    #[cfg(test)]
-    EXPORTED.with(|exported| exported.borrow_mut().push(document.clone()));
-    let exported = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        typst_pdf::pdf(&document, &options)
-    }));
-    let bytes = match exported {
-        Ok(Ok(bytes)) => bytes,
-        // typst-pdf cannot tag a footnoted row that a page breaks, and panics for some layouts:
-        // both are the writer's failure, kept apart from the others that end as `Internal`.
-        Ok(Err(errors)) => {
-            let message = errors.first().map(|e| e.message.as_str());
-            let kind = export_kind(message);
-            tracing::warn!(kind, "pdf_export_failed");
-            RETRY.with(|retry| retry.borrow_mut().cause = Some(Cause::Export));
-            return Err(DocError::Internal);
-        }
-        Err(payload) => {
-            if payload.is::<DeadlineStop>() {
-                std::panic::resume_unwind(payload);
-            }
-            tracing::warn!("pdf_export_panicked");
-            RETRY.with(|retry| retry.borrow_mut().cause = Some(Cause::Export));
-            return Err(DocError::Internal);
-        }
-    };
-    if bytes.len() as u64 > limits.max_input_bytes {
-        return Err(DocError::TooLarge("output"));
-    }
-    let extracted = super::extract(MediaKind::Pdf, &bytes, limits)?;
-    // Text that still runs off the page (a Thai run the line breaker cannot break) is refused:
-    // the reader hides it, and a report never leaves text out.
-    let overflows = |page: &PageInfo, block: &Block| {
-        block.hidden.is_some()
-            || block.lines.iter().any(|line| {
-                line.page == page.page && line.rect[2] > page.media_box[2] - PAGE_MARGIN_PT + 2.0
-            })
-    };
-    if extracted.blocks.iter().any(|block| {
-        extracted
-            .pages
-            .iter()
-            .find(|page| matches!(block.locator, Locator::PdfPage { page: n } if n == page.page))
-            .is_none_or(|page| overflows(page, block))
-    }) {
-        return Err(DocError::TooComplex("overflow"));
-    }
-    if lines_overlap(&extracted.blocks) {
-        return Err(DocError::TooComplex("overflow"));
-    }
-    Ok((bytes, extracted, order))
-}
-
 /// Renders `content` as an A4 PDF/A-2b report, with each citation a footnote after its claim.
 /// In order: refuses more than `MAX_FOOTNOTES` citation references and an estimate far past
 /// `limits.max_output_pages`; compiles (the World's font hook is the deadline's backstop);
@@ -1769,6 +1518,19 @@ pub fn render_pdf_report(
     sources: &[CitationRow],
     limits: &DocLimits,
 ) -> Result<Rendered, DocError> {
+    render_through(content, sources, limits, |typst| {
+        ladder::climb(typst, &ladder::Scoped)
+    })?
+}
+
+/// The refusals of `render_pdf_report`, then `climb` with the Typst adapter for `content`. Tests
+/// pass their own `climb` to wrap the adapter.
+fn render_through<R>(
+    content: &DocContent,
+    sources: &[CitationRow],
+    limits: &DocLimits,
+    climb: impl FnOnce(&mut typst_draw::TypstDrawer<'_>) -> R,
+) -> Result<R, DocError> {
     let written = WrittenContent::Doc(content.clone());
     let specs = claim_specs(&written);
     let uncited = uncited_claims(&written).map_err(|_| DocError::TooComplex("text"))?;
@@ -1781,207 +1543,17 @@ pub fn render_pdf_report(
         return Err(DocError::TooComplex("pages"));
     }
     check_cell_figures(content)?;
-    TIED_BASE.with(|base| *base.borrow_mut() = None);
-    let main = render_baseline(content, sources, limits, &specs, &ordinals);
-    tie_dates(content, sources, limits, (&specs, &ordinals), main)
-}
-
-/// Dates tied (#280): one more draw with the widths and kept rows of the last draw of the
-/// baseline, kept only where it is no worse than the baseline's (its text lines and its pages),
-/// or where the baseline is a refused layout. The baseline stays the last fallback: a tied error, timeout
-/// or panic gives it back, and a cancel stays a cancel. Until the tied draw ends, the baseline
-/// (its render, or its error) is what a deadline answers with.
-fn tie_dates(
-    content: &DocContent,
-    sources: &[CitationRow],
-    limits: &DocLimits,
-    (specs, ordinals): (&[&ClaimSpec], &[u32]),
-    main: Result<Rendered, DocError>,
-) -> Result<Rendered, DocError> {
-    // An error the tied widths can cure is a layout the baseline refused. The others (a deadline,
-    // a cancel, a failure the cited-row recovery found no row for) are the baseline's answer, and
-    // no extra draw is made for them.
-    let tieable = matches!(
-        main,
-        Ok(_) | Err(DocError::TooComplex(_) | DocError::TooLarge(_))
-    );
-    let base = TIED_BASE.with(|base| base.borrow_mut().take());
-    let Some(base) = base.filter(|_| tieable && offers_tie(content)) else {
-        return main;
-    };
-    match &main {
-        Ok(rendered) => deadline::offer(rendered.clone()),
-        Err(error) => deadline::offer_error(*error),
-    }
-    let (_, _, places) = lay_out(content);
-    let tied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let (bytes, extracted, order) = draw(
-            content,
-            sources,
-            limits,
-            &base.fixed,
-            &base.need,
-            &mut Scan::default(),
-            (base.whole, &base.keep),
-            &base.columns,
-        )?;
-        let claims = place_claims(&extracted, &order, specs, ordinals, &places)?;
-        Ok::<_, DocError>((
-            bytes,
-            (text_lines(&extracted), extracted.pages.len()),
-            claims,
-        ))
-    }))
-    .ok();
-    let (bytes, size, claims) = match tied {
-        Some(Err(DocError::Cancelled)) => return Err(DocError::Cancelled),
-        Some(Ok(tied)) => tied,
-        _ => return main,
-    };
-    let better = match (&main, base.size) {
-        (Ok(_), Some((lines, pages))) => size.0 <= lines && size.1 <= pages,
-        (Ok(_), None) => false,
-        (Err(_), _) => true,
-    };
-    if !better {
-        return main;
-    }
-    let own_pdf = Some(OwnPdf::of(&bytes));
-    Ok(Rendered {
-        bytes,
-        claims,
-        own_pdf,
-    })
-}
-
-/// The render of `render_pdf_report` before the tied draw: main's layout, then the cited-row
-/// recovery (#295).
-fn render_baseline(
-    content: &DocContent,
-    sources: &[CitationRow],
-    limits: &DocLimits,
-    specs: &[&ClaimSpec],
-    ordinals: &[u32],
-) -> Result<Rendered, DocError> {
-    // A row Typst breaks across a page, with a cited cell in each column, ends as `Internal` (the
-    // writer cannot tag it) or as a claim that does not read back. Main's layout is tried first.
-    // The report is drawn again only when that failure can be put down to such a row: a tagging
-    // failure of the PDF writer, or a claim of a table row that the scan found split across pages
-    // or without tags (the row of the failing claim itself, not any other row). The retry keeps
-    // whole those rows, and the rows later failures implicate, a few times at most. Only a render
-    // (or the deadline) ends it: whatever else the retries end in, a named limit included, the
-    // first failure is the answer.
     let (blocks, _, places) = lay_out(content);
-    RETRY.with(|retry| *retry.borrow_mut() = Retry::default());
-    let none = BTreeSet::new();
-    let first = render_once(content, sources, limits, (specs, ordinals, &places), &none);
-    if !matches!(
-        first,
-        Err(DocError::Internal | DocError::Malformed("claim_unreadable"))
-    ) {
-        return first;
-    }
-    // From here on the first error is what a deadline answers with (the retries come later).
-    offer_first(&first);
-    #[cfg(test)]
-    AT_FIRST_ERROR.with(|hook| hook.borrow().iter().for_each(|hook| hook()));
-    let cited = cited_rows(&blocks);
-    // The cited rows the last scan saw with no tag, and (unless `untagged`) those it saw on two
-    // pages, that are not kept yet. A draw that failed before its scan ran saw nothing: that is
-    // no row without tags.
-    let split = |keep: &BTreeSet<(usize, usize)>, untagged: bool| -> BTreeSet<(usize, usize)> {
-        RETRY.with(|retry| {
-            let retry = retry.borrow();
-            let Some(seen) = &retry.seen else {
-                return BTreeSet::new();
-            };
-            cited
-                .iter()
-                .filter(|row| !seen.tagged.contains(row) || (!untagged && seen.split.contains(row)))
-                .filter(|row| !keep.contains(row))
-                .copied()
-                .collect()
-        })
+    let mut typst = typst_draw::TypstDrawer {
+        content,
+        sources,
+        limits,
+        specs: &specs,
+        ordinals: &ordinals,
+        blocks,
+        places,
     };
-    // What the last draw's failure implicates, beyond the rows in `keep`: for a claim that did not
-    // read back, its own row if a page splits it (a row `keep` already holds whole is no cause
-    // any more); for a failed export, the rows without tags (the writer cannot tag a cited row
-    // broken across a page, and a split row it did tag is not the cause); nothing for any other
-    // failure, which no row explains.
-    let implicated = |keep: &BTreeSet<(usize, usize)>| -> BTreeSet<(usize, usize)> {
-        match RETRY.with(|retry| retry.borrow().cause) {
-            None => BTreeSet::new(),
-            Some(Cause::Export) => split(keep, true),
-            Some(Cause::Claim(row)) => split(keep, false)
-                .into_iter()
-                .filter(|r| *r == row)
-                .collect(),
-        }
-    };
-    // The first retry keeps just that: other rows are added only when a later failure of a retry
-    // implicates them (keeping a row whole moves what follows it), up to `MAX_KEEP_RETRIES`
-    // retries, then the last resort. A failure no row explains ends it with the first error.
-    let mut keep = implicated(&none);
-    let mut tried = BTreeSet::new();
-    for _ in 0..MAX_KEEP_RETRIES {
-        if keep.is_empty() {
-            return first;
-        }
-        tried.clone_from(&keep);
-        // The retry is optional: before it, the first error is what a deadline answers with.
-        offer_first(&first);
-        match retry_once(content, sources, limits, (specs, ordinals, &places), &keep) {
-            Err(DocError::Internal | DocError::Malformed(_)) => {
-                let more = implicated(&keep);
-                if more.is_empty() {
-                    return first;
-                }
-                keep.extend(more);
-            }
-            second => return settle(first, second),
-        }
-    }
-    // The last resort, reached when the retries ran out with the failure still implicating rows:
-    // every cited row of the tables that needed a kept row, so that no table the failure did not
-    // touch changes. It is skipped when it would repeat the last retry. As for every retry, only a
-    // render or a deadline ends it: any other error is the first render's. (`render_pdf_report`
-    // never reaches the `None`: the loop leaves only after a retry that added rows, so `last`
-    // is a strict superset of `tried`. It stays as a guard, pinned through the helper.)
-    let Some(last) = last_resort(&cited, &keep, &tried) else {
-        return first;
-    };
-    offer_first(&first);
-    let second = retry_once(content, sources, limits, (specs, ordinals, &places), &last);
-    settle(first, second)
-}
-
-/// Offers the first render's error to the pool: if its deadline fires while a retry runs (the
-/// pool does not wait for the job), the caller gets this error, as it would from main's code.
-fn offer_first(first: &Result<Rendered, DocError>) {
-    if let Err(error) = first {
-        deadline::offer_error(*error);
-    }
-}
-
-/// One retry (or the last resort): `render_once` with `keep` whole. A panic in it ends as
-/// `Internal`, which the caller treats as a failure of the retry (the first error stands unless a
-/// row is implicated), not as the report's own.
-fn retry_once(
-    content: &DocContent,
-    sources: &[CitationRow],
-    limits: &DocLimits,
-    (specs, ordinals, places): (&[&ClaimSpec], &[u32], &Places),
-    keep: &BTreeSet<(usize, usize)>,
-) -> Result<Rendered, DocError> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        #[cfg(test)]
-        {
-            KEPT.with(|kept| kept.borrow_mut().push(keep.clone()));
-            AT_RETRY.with(|hook| hook.borrow().iter().for_each(|hook| hook()));
-        }
-        render_once(content, sources, limits, (specs, ordinals, places), keep)
-    }))
-    .unwrap_or(Err(DocError::Internal))
+    Ok(climb(&mut typst))
 }
 
 /// The `(group, row)` of every table row of `blocks` (the laid-out report) with a cited cell.
@@ -2007,183 +1579,13 @@ fn cited_rows(blocks: &[Value]) -> BTreeSet<(usize, usize)> {
     out
 }
 
-/// One render of `content` in main's layout, or with the table rows of `keep` (`(group, row)`)
-/// whole on their pages.
-fn render_once(
-    content: &DocContent,
-    sources: &[CitationRow],
-    limits: &DocLimits,
-    (specs, ordinals, places): (&[&ClaimSpec], &[u32], &Places),
-    keep: &BTreeSet<(usize, usize)>,
-) -> Result<Rendered, DocError> {
-    // A table gets the width of its whole figures when it has room. If that layout is refused, the
-    // first draw says which tables to draw once more with the old widths (`Scan::fallback`), and
-    // the rest of the report keeps its widths: at most two draws.
-    let attempt = |whole: bool| {
-        let mut seen = Scan::default();
-        let first = draw(
-            content,
-            sources,
-            limits,
-            &[],
-            &BTreeMap::new(),
-            &mut seen,
-            (whole, keep),
-            &BTreeMap::new(),
-        );
-        // What the tied draw (#280) starts from: the last draw that has a document to read.
-        let based = |fixed: Vec<usize>, need: BTreeMap<usize, Vec<f64>>, seen: &Scan| {
-            if !seen.columns.is_empty() {
-                TIED_BASE.with(|base| {
-                    *base.borrow_mut() = Some(TiedBase {
-                        fixed,
-                        need,
-                        whole,
-                        keep: keep.clone(),
-                        columns: seen.columns.clone(),
-                        size: None,
-                    });
-                });
-            }
-        };
-        based(vec![], BTreeMap::new(), &seen);
-        match first {
-            Err(error @ DocError::TooComplex("overflow" | "pages")) => {
-                let (fixed, need) = seen.fallback(&error);
-                if fixed.is_empty() && need.is_empty() {
-                    return Err(error);
-                }
-                let mut again = Scan::default();
-                let drawn = draw(
-                    content,
-                    sources,
-                    limits,
-                    &fixed,
-                    &need,
-                    &mut again,
-                    (whole, keep),
-                    &BTreeMap::new(),
-                );
-                based(fixed, need, &again);
-                drawn
-            }
-            drawn => drawn,
-        }
-    };
-    // The word-aware footnote breaks add success where main refused, but they can change where
-    // Typst finds its own boundaries and take a footnote line more. When a draw with them is
-    // refused for a limit main's breaks can pass (a line over a table rule or the page, the page
-    // cap, the output size) and a name would be cut otherwise, main's breaks are the last
-    // fallback, so the change only adds successes. At most four draws: two per attempt. The
-    // retries of `render_pdf_report` (a split cited row, `MAX_KEEP_RETRIES` of them and a last
-    // resort) each make a render of their own, so a report that needs them costs at most six
-    // renders: 24 draws.
-    let (bytes, extracted, order) = match attempt(false) {
-        Err(DocError::TooComplex(_) | DocError::TooLarge(_))
-            if sources
-                .iter()
-                .any(|row| footnote_name(row, false) != footnote_name(row, true)) =>
-        {
-            attempt(true)?
-        }
-        drawn => drawn?,
-    };
-    TIED_BASE.with(|base| {
-        if let Some(base) = base.borrow_mut().as_mut() {
-            base.size = Some((text_lines(&extracted), extracted.pages.len()));
-        }
-    });
-    let claims = place_claims(&extracted, &order, specs, ordinals, places)?;
-    let own_pdf = Some(OwnPdf::of(&bytes));
-    Ok(Rendered {
-        bytes,
-        claims,
-        own_pdf,
-    })
-}
-
-/// The parameters of the last draw whose document `scan` read (`fixed`, `need`, `whole`, the kept
-/// rows) and the widths of the columns it drew (`Scan::columns`): what the tied draw (#280)
-/// starts from, so that it cannot bring back a row split that the cited-row recovery repaired.
-/// `lines` and `pages` are those of the render that drew them, once it has one.
-struct TiedBase {
-    fixed: Vec<usize>,
-    need: BTreeMap<usize, Vec<f64>>,
-    whole: bool,
-    keep: BTreeSet<(usize, usize)>,
-    columns: BTreeMap<usize, Vec<f64>>,
-    size: Option<(usize, usize)>,
-}
-
-thread_local! {
-    static TIED_BASE: std::cell::RefCell<Option<TiedBase>> = const { std::cell::RefCell::new(None) };
-}
-
-/// The text lines of a read-back PDF, as the parity grids count them.
-fn text_lines(extracted: &super::Extracted) -> usize {
-    extracted
-        .blocks
-        .iter()
-        .map(|block| block.text.split('\n').count())
-        .sum()
-}
-
-/// Each cited claim on the first page, from the previous claim's, that holds its text and
-/// footnote markers, in the order the template draws them. A claim that does not read back names
-/// its row for the retries (`RETRY`).
-fn place_claims(
-    extracted: &super::Extracted,
-    order: &[usize],
-    specs: &[&ClaimSpec],
-    ordinals: &[u32],
-    places: &Places,
-) -> Result<Vec<PlacedClaim>, DocError> {
-    let pages = PdfPages::new(extracted, true)?;
-    let last = extracted.pages.len() as u32;
-    let mut claims: Vec<Option<PlacedClaim>> = vec![None; specs.len()];
-    let mut page = 1u32;
-    let mut footnote = 0usize;
-    // In the order the template draws the claims: its footnotes are numbered, and its pages
-    // run, in that order.
-    for &index in order {
-        deadline::check()?;
-        let (spec, ordinal) = (specs[index], ordinals[index]);
-        let marks: String = (1..=spec.cite.len())
-            .map(|k| format!("[{}]", footnote + k))
-            .collect();
-        footnote += spec.cite.len();
-        let found = (page..=last)
-            .find(|&p| pages.holds(p, &format!("{}{marks}", spec.text)))
-            .or_else(|| (page..=last).find(|&p| pages.holds(p, &spec.text)))
-            // The drawn text differs from the claim (Thai marks the font stacks into others): the
-            // Kat's own text, so a named refusal.
-            .ok_or_else(|| {
-                if let Some(&place) = places.get(&index) {
-                    RETRY.with(|retry| retry.borrow_mut().cause = Some(Cause::Claim(place)));
-                }
-                DocError::Malformed("claim_unreadable")
-            })?;
-        page = found;
-        claims[index] = Some(PlacedClaim {
-            ordinal,
-            kind: spec.kind,
-            text: spec.text.clone(),
-            location: format!("page:{found}"),
-            cite: spec.cite.clone(),
-            derive: spec.derive.clone(),
-            cited: true,
-        });
-    }
-    let claims: Vec<PlacedClaim> = claims
-        .into_iter()
-        .collect::<Option<_>>()
-        .ok_or(DocError::Internal)?;
-    Ok(claims)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        ladder::{MAX_KEEP_RETRIES, Outcome, Request, Sight},
+        *,
+    };
+    use crate::docs::{Locator, MediaKind, typst_world::ReportWorld};
 
     #[test]
     fn a_long_run_of_letters_costs_the_unit_join_a_bounded_number_of_steps() {
@@ -2466,10 +1868,9 @@ mod tests {
             {"type": "table", "header": [], "rows": [[["\u{0e01}".repeat(200)]]]}
         ]}))
         .unwrap();
-        DRAWS.with(|draws| draws.set(0));
-        let refused = render_pdf_report(&one, &[], &DocLimits::default());
+        let (refused, drew) = render_spied(&one, &[], &DocLimits::default(), |_| Act::Draw);
         assert_eq!(refused.map(|_| ()), Err(DocError::TooComplex("overflow")));
-        assert_eq!(DRAWS.with(|draws| draws.get()), 1);
+        assert_eq!(drew.len(), 1);
     }
 
     #[test]
@@ -2485,9 +1886,9 @@ mod tests {
         ]}));
         let many: DocContent =
             serde_json::from_value(serde_json::json!({ "blocks": blocks })).unwrap();
-        DRAWS.with(|draws| draws.set(0));
-        render_pdf_report(&many, &[], &DocLimits::default()).expect("the report is drawn");
-        assert_eq!(DRAWS.with(|draws| draws.get()), 2);
+        let (result, drew) = render_spied(&many, &[], &DocLimits::default(), |_| Act::Draw);
+        result.expect("the report is drawn");
+        assert_eq!(drew.len(), 2);
     }
 
     fn cited_row(id: CitationId) -> CitationRow {
@@ -2577,12 +1978,12 @@ mod tests {
     #[test]
     fn the_retry_of_a_split_cited_row_costs_one_more_render_and_no_more() {
         let (content, sources) = cited_table(24);
-        DRAWS.with(|draws| draws.set(0));
-        render_pdf_report(&content, &sources, &DocLimits::default()).expect("the report renders");
+        let (result, drew) = render_spied(&content, &sources, &DocLimits::default(), |_| Act::Draw);
+        result.expect("the report renders");
         // Measured: each render of the table is two draws (its widths, then the old ones), and
         // the retry is one render: never a third. The dates of this table are ranges, so the
         // report also gets the one tied draw (#280), after the recovery: five draws.
-        assert_eq!(DRAWS.with(|draws| draws.get()), 5);
+        assert_eq!(drew.len(), 5);
     }
 
     #[test]
@@ -2598,11 +1999,10 @@ mod tests {
         let dates = serde_json::json!({"type": "table", "header": [], "rows": [[
             ["1 \u{0E21}.\u{0E04}. 2569\u{2013}31 \u{0E18}.\u{0E04}. 2569"], ["x"]
         ]]});
-        TIED_KEEP.with(|kept| kept.borrow_mut().clear());
-        let (result, draws, _) = render_counted(&report(vec![paragraph, dates]), &sources);
+        let (result, draws, _, drew) = render_counted(&report(vec![paragraph, dates]), &sources);
         assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
         assert_eq!(draws, 1);
-        assert!(TIED_KEEP.with(|kept| kept.borrow().is_empty()));
+        assert!(tied_keeps(&drew).is_empty());
     }
 
     #[test]
@@ -2610,11 +2010,10 @@ mod tests {
         // The table needs #295's retry (a cited row a page splits) and holds date ranges, so the
         // tied draw runs after it: with the rows the retry kept whole, never with none.
         let (content, sources) = cited_table(24);
-        KEPT.with(|kept| kept.borrow_mut().clear());
-        TIED_KEEP.with(|kept| kept.borrow_mut().clear());
-        render_pdf_report(&content, &sources, &DocLimits::default()).expect("the report renders");
-        let retried = KEPT.with(|kept| kept.borrow().clone());
-        let tied = TIED_KEEP.with(|kept| kept.borrow().clone());
+        let (result, drew) = render_spied(&content, &sources, &DocLimits::default(), |_| Act::Draw);
+        result.expect("the report renders");
+        let retried = retry_keeps(&drew);
+        let tied = tied_keeps(&drew);
         assert!(!retried.is_empty() && !retried[0].is_empty(), "{retried:?}");
         assert_eq!(tied, vec![retried.last().unwrap().clone()]);
     }
@@ -2627,9 +2026,9 @@ mod tests {
         let (second, more) = cited_table(3);
         content.blocks.extend(second.blocks);
         sources.extend(more);
-        KEPT.with(|kept| kept.borrow_mut().clear());
-        render_pdf_report(&content, &sources, &DocLimits::default()).expect("the report renders");
-        let kept = KEPT.with(|kept| kept.borrow().clone());
+        let (result, drew) = render_spied(&content, &sources, &DocLimits::default(), |_| Act::Draw);
+        result.expect("the report renders");
+        let kept = retry_keeps(&drew);
         assert_eq!(kept.len(), 1, "one retry");
         assert!(!kept[0].is_empty());
         assert!(
@@ -2651,12 +2050,15 @@ mod tests {
             {"type": "table", "header": [], "rows": [[[{"claim": {"text": thai, "kind": "number", "cite": [id]}}]]]}
         ]}))
         .unwrap();
-        DRAWS.with(|draws| draws.set(0));
+        let (result, drew) =
+            render_spied(&content, &[cited_row(id)], &DocLimits::default(), |_| {
+                Act::Draw
+            });
         assert_eq!(
-            render_pdf_report(&content, &[cited_row(id)], &DocLimits::default()).map(|_| ()),
+            result.map(|_| ()),
             Err(DocError::Malformed("claim_unreadable"))
         );
-        assert_eq!(DRAWS.with(|draws| draws.get()), 1);
+        assert_eq!(drew.len(), 1);
     }
 
     #[test]
@@ -2670,12 +2072,15 @@ mod tests {
             {"type": "paragraph", "text": [{"claim": {"text": thai, "kind": "number", "cite": [id]}}]}
         ]}))
         .unwrap();
-        DRAWS.with(|draws| draws.set(0));
+        let (result, drew) =
+            render_spied(&content, &[cited_row(id)], &DocLimits::default(), |_| {
+                Act::Draw
+            });
         assert_eq!(
-            render_pdf_report(&content, &[cited_row(id)], &DocLimits::default()).map(|_| ()),
+            result.map(|_| ()),
             Err(DocError::Malformed("claim_unreadable"))
         );
-        assert_eq!(DRAWS.with(|draws| draws.get()), 1);
+        assert_eq!(drew.len(), 1);
     }
 
     /// A claim whose text the PDF does not read back as written (U+0E35 twice around a tone mark).
@@ -2697,25 +2102,134 @@ mod tests {
         serde_json::from_value(serde_json::json!({ "blocks": blocks })).unwrap()
     }
 
+    /// What the spy saw of one draw: the request as the ladder made it, the result's kind, the sight.
+    struct Drew {
+        request: Request,
+        #[expect(
+            dead_code,
+            reason = "the result's kind documents what each draw ended in"
+        )]
+        result: Result<(), DocError>,
+        sight: Sight,
+    }
+
+    /// What the spy does with a request: draw it, draw another one, or answer it itself.
+    enum Act {
+        Draw,
+        DrawAs(Request),
+        Answer(Outcome),
+    }
+
+    /// A draw adapter that records every draw of the Typst adapter it wraps, and lets a test change
+    /// what a draw does.
+    struct Spy<'d> {
+        inner: &'d mut dyn ladder::Drawer,
+        hook: Box<dyn FnMut(&Request) -> Act + 'd>,
+        drew: Vec<Drew>,
+    }
+
+    impl ladder::Drawer for Spy<'_> {
+        fn draw(&mut self, request: &Request, budget: &dyn ladder::Budget) -> Outcome {
+            let outcome = match (self.hook)(request) {
+                Act::Draw => self.inner.draw(request, budget),
+                Act::DrawAs(other) => self.inner.draw(&other, budget),
+                Act::Answer(outcome) => outcome,
+            };
+            self.drew.push(Drew {
+                request: request.clone(),
+                result: outcome.result.as_ref().map(|_| ()).map_err(|e| *e),
+                sight: outcome.sight.clone(),
+            });
+            outcome
+        }
+
+        fn cited_rows(&self) -> BTreeSet<(usize, usize)> {
+            self.inner.cited_rows()
+        }
+
+        fn names_differ(&self) -> bool {
+            self.inner.names_differ()
+        }
+
+        fn offers_tie(&self) -> bool {
+            self.inner.offers_tie()
+        }
+    }
+
+    /// `render_pdf_report` through a spy: its result and every draw.
+    fn render_spied(
+        c: &DocContent,
+        s: &[CitationRow],
+        l: &DocLimits,
+        hook: impl FnMut(&Request) -> Act,
+    ) -> (Result<Rendered, DocError>, Vec<Drew>) {
+        render_through(c, s, l, |typst| {
+            let mut spy = Spy {
+                inner: typst,
+                hook: Box::new(hook),
+                drew: Vec::new(),
+            };
+            let result = ladder::climb(&mut spy, &ladder::Scoped);
+            (result, spy.drew)
+        })
+        .unwrap_or_else(|e| (Err(e), Vec::new()))
+    }
+
+    /// The keep set of each retry render: the first draw of a render with rows kept (no tie, not
+    /// `whole`, no `fixed`, no `need`, `keep` not empty), in order.
+    fn retry_keeps(drew: &[Drew]) -> KeptSets {
+        drew.iter()
+            .map(|d| &d.request)
+            .filter(|r| {
+                r.tie.is_empty()
+                    && !r.whole
+                    && r.fixed.is_empty()
+                    && r.need.is_empty()
+                    && !r.keep.is_empty()
+            })
+            .map(|r| r.keep.clone())
+            .collect()
+    }
+
+    /// The keep set of each tied draw (`tie` not empty).
+    fn tied_keeps(drew: &[Drew]) -> KeptSets {
+        drew.iter()
+            .map(|d| &d.request)
+            .filter(|r| !r.tie.is_empty())
+            .map(|r| r.keep.clone())
+            .collect()
+    }
+
+    /// The document a draw compiled, compiled again from its request (Typst is deterministic for
+    /// one input; the PDF timestamp is set only at export).
+    fn redraw(c: &DocContent, s: &[CitationRow], r: &Request) -> PagedDocument {
+        let (data, _) = data_with(c, s, &r.fixed, &r.need, r.whole, &r.keep, &r.tie).unwrap();
+        let _evict = EvictOnDrop;
+        typst::compile::<PagedDocument>(&ReportWorld::new(data))
+            .output
+            .unwrap()
+    }
+
     /// The row sets (`(group, row)`) the retries of a render kept whole, in order.
     type KeptSets = Vec<BTreeSet<(usize, usize)>>;
 
-    /// What `render_pdf_report` did with `content`: its result, the draws it cost and the row sets
-    /// its retries kept whole.
+    /// What `render_pdf_report` did with `content`: its result, the draws it cost, the row sets its
+    /// retries kept whole and every draw.
     fn render_counted(
         content: &DocContent,
         sources: &[CitationRow],
-    ) -> (Result<(), DocError>, usize, KeptSets) {
-        DRAWS.with(|draws| draws.set(0));
-        KEPT.with(|kept| kept.borrow_mut().clear());
-        let result = render_pdf_report(content, sources, &DocLimits::default()).map(|_| ());
-        let kept = KEPT.with(|kept| kept.borrow().clone());
-        (result, DRAWS.with(|draws| draws.get()), kept)
+    ) -> (Result<(), DocError>, usize, KeptSets, Vec<Drew>) {
+        let (result, drew) = render_spied(content, sources, &DocLimits::default(), |_| Act::Draw);
+        (result.map(|_| ()), drew.len(), retry_keeps(&drew), drew)
     }
 
-    /// The `(group, row)` of the table rows a page splits in the last document drawn.
-    fn rows_split_in_the_last_draw() -> BTreeSet<(usize, usize)> {
-        DRAWN.with(|drawn| scan(drawn.borrow().last().expect("a draw")).split_rows)
+    /// The `(group, row)` of the table rows a page splits in the last draw that scanned a document.
+    fn rows_split_in_the_last_draw(drew: &[Drew]) -> BTreeSet<(usize, usize)> {
+        drew.iter()
+            .rev()
+            .find_map(|d| d.sight.rows.clone())
+            .expect("a scanned draw")
+            .split
     }
 
     #[test]
@@ -2731,8 +2245,8 @@ mod tests {
         let long = long_cited_row(1500, &mut sources);
         let (alone, ..) = render_counted(&report(vec![long.clone()]), &sources);
         assert_eq!(alone, Ok(()), "the later row reads back on its own");
-        let (result, draws, kept) = render_counted(&report(vec![thai, long]), &sources);
-        assert!(rows_split_in_the_last_draw().contains(&(1, 0)));
+        let (result, draws, kept, drew) = render_counted(&report(vec![thai, long]), &sources);
+        assert!(rows_split_in_the_last_draw(&drew).contains(&(1, 0)));
         assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
         assert_eq!((draws, kept.len()), (1, 0));
     }
@@ -2746,8 +2260,8 @@ mod tests {
             {"claim": {"text": UNREADABLE, "kind": "number", "cite": [id]}}
         ]});
         let long = long_cited_row(1500, &mut sources);
-        let (result, draws, kept) = render_counted(&report(vec![paragraph, long]), &sources);
-        assert!(rows_split_in_the_last_draw().contains(&(1, 0)));
+        let (result, draws, kept, drew) = render_counted(&report(vec![paragraph, long]), &sources);
+        assert!(rows_split_in_the_last_draw(&drew).contains(&(1, 0)));
         assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
         assert_eq!((draws, kept.len()), (1, 0));
     }
@@ -2759,8 +2273,8 @@ mod tests {
         let mut sources = Vec::new();
         let long = long_cited_row(1500, &mut sources);
         let paragraph = serde_json::json!({"type": "paragraph", "text": ["alpha \u{20000} beta"]});
-        let (result, draws, kept) = render_counted(&report(vec![paragraph, long]), &sources);
-        assert!(rows_split_in_the_last_draw().contains(&(1, 0)));
+        let (result, draws, kept, drew) = render_counted(&report(vec![paragraph, long]), &sources);
+        assert!(rows_split_in_the_last_draw(&drew).contains(&(1, 0)));
         assert_eq!(result, Err(DocError::Internal));
         assert_eq!((draws, kept.len()), (1, 0));
     }
@@ -2806,7 +2320,7 @@ mod tests {
         let content = report(vec![
             serde_json::json!({"type": "table", "header": [], "rows": rows}),
         ]);
-        let (result, draws, kept) = render_counted(&content, &sources);
+        let (result, draws, kept, _) = render_counted(&content, &sources);
         assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
         assert_eq!(kept, [BTreeSet::from([(0, 0)])]);
         assert_eq!(draws, 4, "main's layout and the retry, two draws each");
@@ -2817,7 +2331,7 @@ mod tests {
         // 60 rows of 5 spaced cells: each retry keeps the rows it found split and splits others
         // in turn, so the retries run out and the last resort keeps all 60 rows of the table.
         let (content, sources) = cited_grid(60, 5, true);
-        let (result, draws, kept) = render_counted(&content, &sources);
+        let (result, draws, kept, _) = render_counted(&content, &sources);
         assert_eq!(result, Ok(()));
         // The bound: the retries and the last resort, each render at most four draws.
         assert_eq!(kept.len(), MAX_KEEP_RETRIES + 1, "{kept:?}");
@@ -2847,15 +2361,23 @@ mod tests {
     ) -> Result<(), DocError> {
         let token = tokio_util::sync::CancellationToken::new();
         let hook_token = token.clone();
-        AT_RETRY.with(|hook| *hook.borrow_mut() = Some(Box::new(move || at_retry(&hook_token))));
-        let result = crate::docs::deadline::scope(
+        let mut fired = false;
+        crate::docs::deadline::scope(
             std::time::Instant::now() + std::time::Duration::from_secs(600),
             Some(token),
             u64::MAX,
-            || render_pdf_report(content, sources, &DocLimits::default()).map(|_| ()),
-        );
-        AT_RETRY.with(|hook| *hook.borrow_mut() = None);
-        result
+            || {
+                render_spied(content, sources, &DocLimits::default(), |request| {
+                    if !fired && !request.keep.is_empty() && request.tie.is_empty() {
+                        fired = true;
+                        at_retry(&hook_token);
+                    }
+                    Act::Draw
+                })
+                .0
+                .map(|_| ())
+            },
+        )
     }
 
     #[test]
@@ -2883,125 +2405,64 @@ mod tests {
         assert_eq!(result, Err(DocError::Cancelled));
     }
 
-    type TestHook = std::cell::RefCell<Option<Box<dyn Fn()>>>;
-
-    /// `first_error_fixture` through a one-thread `DocPool` whose call timeout is four times the
-    /// first render's (at least 5 s), as the product runs it. The job holds its first retry until
-    /// `release` is dropped: the pool's own deadline, or a cancel, then ends the call while Typst
-    /// is still held. `during_hold` runs once the retry is held, with the cancel token. The pool
-    /// is returned for a second job.
-    async fn pooled_retry_held(
-        hold_at: &'static std::thread::LocalKey<TestHook>,
-        during_hold: impl FnOnce(&tokio_util::sync::CancellationToken),
-    ) -> (
-        Result<(), DocError>,
-        super::super::pool::DocPool,
-        std::sync::mpsc::Sender<()>,
-    ) {
-        let (content, sources) = first_error_fixture();
-        let timer = std::time::Instant::now();
-        let _ = render_pdf_report(&content, &sources, &DocLimits::default());
-        let limits = DocLimits {
-            call_timeout: (timer.elapsed() * 4).max(std::time::Duration::from_secs(5)),
-            ..DocLimits::default()
-        };
-        // Fails the test if the call has not returned by then, whatever the worker is doing: the
-        // pool's own call timeout ends a call well inside it. It covers the startup and the wait
-        // for the hold; the hold arriving restarts it for the wait for the call's return.
-        let call_timeout = limits.call_timeout;
-        let watchdog = tokio::time::sleep(call_timeout * 3);
-        let pool = super::super::pool::DocPool::new(1, limits).unwrap();
-        let cancel = tokio_util::sync::CancellationToken::new();
-        let (release, job_release) = std::sync::mpsc::channel::<()>();
-        let (held_tx, mut held_rx) = tokio::sync::oneshot::channel::<()>();
-        let result = {
-            let call = pool.run(
-                crate::ids::WorkspaceId::new(),
-                &cancel,
-                None,
-                move |limits| {
-                    hold_at.with(|hook| {
-                        let held_tx = std::cell::Cell::new(Some(held_tx));
-                        *hook.borrow_mut() = Some(Box::new(move || {
-                            if let Some(held_tx) = held_tx.take() {
-                                let _ = held_tx.send(());
-                            }
-                            // Held until the test drops `release` (on return or on unwind): only
-                            // the pool's deadline or a cancel can end the call before that.
-                            let _ = job_release.recv();
-                        }));
-                    });
-                    let result = render_pdf_report(&content, &sources, limits).map(|_| ());
-                    hold_at.with(|hook| *hook.borrow_mut() = None);
-                    result
-                },
-            );
-            tokio::pin!(call);
-            tokio::pin!(watchdog);
-            // The watchdog bounds every wait, so none is fixed here: a call that ends
-            // before the retry is held is the failure, with its result. A hold signal that
-            // arrived counts first; a closed channel (the job ended early) is not a hold, and the
-            // call then reports its own result.
-            tokio::select! {
-                biased;
-                Ok(()) = &mut held_rx => {}
-                result = &mut call => panic!("the call ended before its retry was held: {result:?}"),
-                () = &mut watchdog => panic!("the retry was never held"),
-            }
-            watchdog
-                .as_mut()
-                .reset(tokio::time::Instant::now() + call_timeout * 3);
-            during_hold(&cancel);
-            // A result that is ready beats the watchdog.
-            tokio::select! {
-                biased;
-                result = &mut call => result,
-                () = &mut watchdog => panic!("the call did not return: nothing ended the held retry"),
-            }
-        };
-        (result, pool, release)
-    }
-
     #[tokio::test]
     async fn the_pool_returns_the_first_error_when_its_deadline_fires_during_a_retry() {
-        // Nothing ends the held retry but the pool's own call timeout.
-        let (result, _pool, release) = pooled_retry_held(&AT_RETRY, |_| {}).await;
-        drop(release);
-        assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
-    }
+        // The real Typst render of `first_error_fixture` through a pool on a manual clock. The
+        // job's first retry moves the clock past the call timeout, then holds until the test lets
+        // it go: nothing waits on wall-clock time.
+        use std::{sync::Arc, time::Duration};
 
-    #[tokio::test]
-    async fn the_pool_returns_the_first_error_when_its_deadline_fires_before_the_retry_is_prepared()
-    {
-        // Held right after the first render failed, before the cited rows are scanned.
-        let (result, _pool, release) = pooled_retry_held(&AT_FIRST_ERROR, |_| {}).await;
-        drop(release);
-        assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
-    }
+        use crate::docs::{clock::ManualClock, pool::DocPool};
+        use tokio_util::sync::CancellationToken;
 
-    #[tokio::test]
-    async fn a_caller_cancel_during_a_pooled_retry_returns_cancelled() {
-        let (result, _pool, release) = pooled_retry_held(&AT_RETRY, |cancel| cancel.cancel()).await;
-        drop(release);
-        assert_eq!(result, Err(DocError::Cancelled));
-    }
-
-    #[tokio::test]
-    async fn the_worker_is_free_after_the_pool_returns_the_offered_first_error() {
-        let (result, pool, release) = pooled_retry_held(&AT_RETRY, |_| {}).await;
+        let (content, sources) = first_error_fixture();
+        let clock = Arc::new(ManualClock::new());
+        let limits = DocLimits {
+            call_timeout: Duration::from_secs(3600),
+            ..DocLimits::default()
+        };
+        let pool = DocPool::with_clock(1, limits, clock.clone()).unwrap();
+        let cancel = CancellationToken::new();
+        let (release, release_rx) = std::sync::mpsc::channel::<()>();
+        let job_clock = clock.clone();
+        // The bound fails the test on a hang; no assertion depends on it.
+        let bound = Duration::from_secs(600);
+        let call = pool.run(
+            crate::ids::WorkspaceId::new(),
+            &cancel,
+            None,
+            move |limits| {
+                let mut fired = false;
+                render_spied(&content, &sources, limits, |request| {
+                    if !fired && !request.keep.is_empty() && request.tie.is_empty() {
+                        fired = true;
+                        job_clock.advance(Duration::from_secs(3601));
+                        let _ = release_rx.recv();
+                    }
+                    Act::Draw
+                })
+                .0
+                .map(|_| ())
+            },
+        );
+        let result = tokio::time::timeout(bound, call)
+            .await
+            .expect("the call did not return");
         assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
-        // The deadline answered while the job was still held; letting it go, it stops at its
-        // next check, and the next job gets the only worker.
+        // Letting the held retry go: it stops at its first check (the call returned, so its token
+        // is cancelled, and its scope reads the moved clock), and the next job gets the worker.
         drop(release);
-        let next = pool
-            .run(
+        let next = tokio::time::timeout(
+            bound,
+            pool.run(
                 crate::ids::WorkspaceId::new(),
-                &tokio_util::sync::CancellationToken::new(),
-                // A slot that is never released fails the assertion below instead of hanging.
-                Some(tokio::time::Instant::now() + std::time::Duration::from_secs(30)),
+                &CancellationToken::new(),
+                None,
                 |_| Ok(7_u8),
-            )
-            .await;
+            ),
+        )
+        .await
+        .expect("the worker is still held");
         assert_eq!(next, Ok(7));
     }
 
@@ -3016,7 +2477,7 @@ mod tests {
             .unwrap()
             .push(serde_json::json!("alpha ".repeat(400)));
         let content: DocContent = serde_json::from_value(value).unwrap();
-        let (result, _, kept) = render_counted(&content, &sources);
+        let (result, _, kept, _) = render_counted(&content, &sources);
         assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
         assert_eq!(kept.len(), MAX_KEEP_RETRIES + 1, "{kept:?}");
     }
@@ -3028,7 +2489,7 @@ mod tests {
         let (mut content, mut sources) = cited_grid(12, 5, true);
         let long = long_cited_row(1500, &mut sources);
         content.blocks.extend(report(vec![long]).blocks);
-        let (result, _, kept) = render_counted(&content, &sources);
+        let (result, _, kept, _) = render_counted(&content, &sources);
         assert_eq!(result, Ok(()));
         assert_eq!(kept.len(), 1, "{kept:?}");
         assert_eq!(
@@ -3065,7 +2526,7 @@ mod tests {
         let (content, sources) = cited_table_then(serde_json::json!([
             {"claim": {"text": UNREADABLE, "kind": "number", "cite": []}}
         ]));
-        let (result, draws, kept) = render_counted(&content, &sources);
+        let (result, draws, kept, _) = render_counted(&content, &sources);
         assert_eq!(result, Err(DocError::Internal));
         assert_eq!(kept.len(), 1, "{kept:?}");
         assert!(draws <= 4, "{draws} draws");
@@ -3074,7 +2535,7 @@ mod tests {
     #[test]
     fn a_retry_that_exposes_a_missing_glyph_is_not_drawn_again() {
         let (content, sources) = cited_table_then(serde_json::json!(["alpha \u{20000} beta"]));
-        let (result, draws, kept) = render_counted(&content, &sources);
+        let (result, draws, kept, _) = render_counted(&content, &sources);
         assert_eq!(result, Err(DocError::Internal));
         assert_eq!(kept.len(), 1, "{kept:?}");
         assert!(draws <= 4, "{draws} draws");
@@ -3093,7 +2554,7 @@ mod tests {
             .unwrap()
             .push(serde_json::json!("alpha ".repeat(400)));
         let content: DocContent = serde_json::from_value(value).unwrap();
-        let (result, draws, kept) = render_counted(&content, &sources);
+        let (result, draws, kept, _) = render_counted(&content, &sources);
         assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
         assert_eq!(kept.len(), 1, "{kept:?}");
         assert_eq!(draws, 4, "main's layout and the retry, two draws each");
@@ -3103,7 +2564,7 @@ mod tests {
     fn a_claim_whose_citation_is_missing_is_drawn_once() {
         // The report fails before any scan ran: no row is without tags for that.
         let (content, _) = cited_table(24);
-        let (result, draws, kept) = render_counted(&content, &[]);
+        let (result, draws, kept, _) = render_counted(&content, &[]);
         assert_eq!(result, Err(DocError::Internal));
         assert_eq!((draws, kept.len()), (1, 0));
     }
@@ -3576,16 +3037,21 @@ mod tests {
         assert_eq!(retry_rules, before_rules, "a rule of the first table moved");
         // What the renderer itself drew and exported: two draws, the first one's first table is
         // the second one's, cell by cell, and the exported PDF holds both tables.
-        DRAWS.with(|draws| draws.set(0));
-        DRAWN.with(|drawn| drawn.borrow_mut().clear());
-        EXPORTED.with(|exported| exported.borrow_mut().clear());
-        let rendered =
-            render_pdf_report(&both, &[], &DocLimits::default()).expect("the report renders");
-        assert_eq!(DRAWS.with(|draws| draws.get()), 2, "no retry was made");
-        let drawn = DRAWN.with(|drawn| drawn.borrow().clone());
+        let (rendered, drew) = render_spied(&both, &[], &DocLimits::default(), |_| Act::Draw);
+        let rendered = rendered.expect("the report renders");
+        assert_eq!(drew.len(), 2, "no retry was made");
+        let drawn: Vec<PagedDocument> = drew
+            .iter()
+            .filter(|d| d.sight.rows.is_some())
+            .map(|d| redraw(&both, &[], &d.request))
+            .collect();
         assert_eq!(drawn.len(), 2);
         let (first_text, first_rules) = top_row_of(&drawn[0]);
-        let handed = EXPORTED.with(|exported| exported.borrow().clone());
+        let handed: Vec<PagedDocument> = drew
+            .iter()
+            .filter(|d| d.sight.exported)
+            .map(|d| redraw(&both, &[], &d.request))
+            .collect();
         assert_eq!(handed.len(), 1, "one draw reached the export");
         let (exported, exported_rules) = top_row_of(&handed[0]);
         // The second table is still a table of its own columns in what was exported.
@@ -3703,12 +3169,12 @@ mod tests {
         assert!(seen.crossings);
         assert_eq!(seen.crossed, [0]);
         // Whatever the retry does, the table is never accepted on its first draw.
-        DRAWS.with(|draws| draws.set(0));
-        match render_pdf_report(&c, &[], &DocLimits::default()) {
+        let (result, drew) = render_spied(&c, &[], &DocLimits::default(), |_| Act::Draw);
+        match result {
             Ok(_) | Err(DocError::TooComplex("overflow")) => {}
             Err(other) => panic!("{other:?}"),
         }
-        assert_eq!(DRAWS.with(|draws| draws.get()), 2);
+        assert_eq!(drew.len(), 2);
     }
 
     #[test]
@@ -3736,10 +3202,9 @@ mod tests {
             sum + W_NATURAL + empty_column + PROSE_NARROWEST > TEXT_WIDTH_PT,
             "a layout fits: {sum}"
         );
-        DRAWS.with(|draws| draws.set(0));
-        let refused = render_pdf_report(&c, &[], &DocLimits::default());
+        let (refused, drew) = render_spied(&c, &[], &DocLimits::default(), |_| Act::Draw);
         assert_eq!(refused.map(|_| ()), Err(DocError::TooComplex("overflow")));
-        assert_eq!(DRAWS.with(|draws| draws.get()), 2);
+        assert_eq!(drew.len(), 2);
     }
 
     /// The Codex repro: a date range beside an `auto` column that fills the line.
@@ -3783,20 +3248,6 @@ mod tests {
 
     fn text_lines(blocks: &[String]) -> usize {
         blocks.iter().map(|b| b.split('\n').count()).sum()
-    }
-
-    /// Sets a hook and clears it when the test ends, also when it fails.
-    struct Hook(&'static std::thread::LocalKey<std::cell::Cell<bool>>);
-    impl Hook {
-        fn set(key: &'static std::thread::LocalKey<std::cell::Cell<bool>>) -> Hook {
-            key.with(|k| k.set(true));
-            Hook(key)
-        }
-    }
-    impl Drop for Hook {
-        fn drop(&mut self) {
-            self.0.with(|k| k.set(false));
-        }
     }
 
     fn widths_between(xs: &[f64]) -> Vec<f64> {
@@ -3869,9 +3320,13 @@ mod tests {
         let mut row: Vec<serde_json::Value> = (0..6).map(|_| json!([range])).collect();
         row.push(json!(["ok"]));
         let c = table_of(json!([row]));
-        DRAWN.with(|drawn| drawn.borrow_mut().clear());
-        let rendered = render_pdf_report(&c, &[], &DocLimits::default()).expect("renders");
-        let drawn = DRAWN.with(|drawn| drawn.borrow().clone());
+        let (rendered, drew) = render_spied(&c, &[], &DocLimits::default(), |_| Act::Draw);
+        let rendered = rendered.expect("renders");
+        let drawn: Vec<PagedDocument> = drew
+            .iter()
+            .filter(|d| d.sight.rows.is_some())
+            .map(|d| redraw(&c, &[], &d.request))
+            .collect();
         assert!(drawn.len() >= 2, "{} draws: no tied draw", drawn.len());
         // The tied draw is the last one, main's returned document the one before it.
         let main = widths_between(&rule_rows(&drawn[drawn.len() - 2])[0]);
@@ -3887,13 +3342,41 @@ mod tests {
         }
     }
 
+    /// Every measured width over 150 pt halved (halving a figure column too makes Typst's own
+    /// overflow check refuse the tied draw before the line guard is reached).
+    fn halved(tie: &BTreeMap<usize, Vec<f64>>) -> BTreeMap<usize, Vec<f64>> {
+        tie.iter()
+            .map(|(group, widths)| {
+                let widths = widths
+                    .iter()
+                    .map(|w| if *w > 150.0 { w / 2.0 } else { *w })
+                    .collect();
+                (*group, widths)
+            })
+            .collect()
+    }
+
+    /// `repro()` with the tied draw answered by `tied` (the other draws are drawn as they are).
+    fn repro_with_tied_draw(tied: impl Fn(&Request) -> Act) -> Rendered {
+        let (rendered, _) = render_spied(&repro(), &[], &DocLimits::default(), |request| {
+            if request.tie.is_empty() {
+                Act::Draw
+            } else {
+                tied(request)
+            }
+        });
+        rendered.unwrap()
+    }
+
     #[test]
     fn a_tie_that_adds_text_lines_is_not_used() {
         // Every measured width halved: the tied layout is worse than main's, which is returned.
-        let rendered = {
-            let _hook = Hook::set(&NARROW_TIE);
-            render_pdf_report(&repro(), &[], &DocLimits::default()).unwrap()
-        };
+        let rendered = repro_with_tied_draw(|request| {
+            Act::DrawAs(Request {
+                tie: halved(&request.tie),
+                ..request.clone()
+            })
+        });
         let blocks = blocks_of(&rendered);
         assert_eq!(text_lines(&blocks), 15, "{blocks:?}");
         assert_eq!(blocks, MAIN_REPRO);
@@ -3901,37 +3384,38 @@ mod tests {
 
     #[test]
     fn a_refused_tied_draw_gives_main_render() {
-        let rendered = {
-            let _hook = Hook::set(&FAIL_TIED_DRAW);
-            render_pdf_report(&repro(), &[], &DocLimits::default()).unwrap()
-        };
+        let rendered = repro_with_tied_draw(|_| {
+            Act::Answer(Outcome {
+                result: Err(DocError::Internal),
+                sight: Sight::default(),
+            })
+        });
         assert_eq!(blocks_of(&rendered), MAIN_REPRO);
     }
 
     #[test]
     fn a_timed_out_tied_draw_gives_main_render() {
-        let rendered = {
-            let _hook = Hook::set(&TIMEOUT_TIED_DRAW);
-            render_pdf_report(&repro(), &[], &DocLimits::default()).unwrap()
-        };
+        let rendered = repro_with_tied_draw(|_| {
+            Act::Answer(Outcome {
+                result: Err(DocError::Timeout),
+                sight: Sight::default(),
+            })
+        });
         assert_eq!(blocks_of(&rendered), MAIN_REPRO);
     }
 
     #[test]
     fn a_panicking_tied_draw_gives_main_render() {
-        let rendered = {
-            let _hook = Hook::set(&PANIC_TIED_DRAW);
-            render_pdf_report(&repro(), &[], &DocLimits::default()).unwrap()
-        };
+        let rendered = repro_with_tied_draw(|_| panic!("a tied draw that panics"));
         assert_eq!(blocks_of(&rendered), MAIN_REPRO);
     }
 
     #[test]
     fn a_report_without_a_tied_cell_draws_as_before() {
         let draws = |c: &DocContent| {
-            DRAWS.with(|draws| draws.set(0));
-            let _ = render_pdf_report(c, &[], &DocLimits::default());
-            DRAWS.with(|draws| draws.get())
+            render_spied(c, &[], &DocLimits::default(), |_| Act::Draw)
+                .1
+                .len()
         };
         // The counts of main cde1220, read from runs on the structure commit, which draws as main.
         let ascii: Vec<serde_json::Value> = (0..6)
@@ -4070,84 +3554,18 @@ mod tests {
             ["https://example.com/12 มกราคม 2569\u{2013}23 กันยายน 69/x"],
             ["\"25 ธ.ค. 2569\u{2013}13 ก.ค. 69,"],
         ]]));
-        DRAWN.with(|drawn| drawn.borrow_mut().clear());
-        render_pdf_report(&c, &[], &DocLimits::default()).expect("renders");
-        let drawn = DRAWN.with(|drawn| drawn.borrow().clone());
+        let (result, drew) = render_spied(&c, &[], &DocLimits::default(), |_| Act::Draw);
+        result.expect("renders");
+        let drawn: Vec<PagedDocument> = drew
+            .iter()
+            .filter(|d| d.sight.rows.is_some())
+            .map(|d| redraw(&c, &[], &d.request))
+            .collect();
         assert!(drawn.len() >= 2, "{} draws", drawn.len());
         let main = widths_between(&rule_rows(&drawn[drawn.len() - 2])[0]);
         let tied = widths_between(&rule_rows(&drawn[drawn.len() - 1])[0]);
         for j in 0..5 {
             assert!((tied[j] - main[j]).abs() < 0.01, "{j}: {main:?} {tied:?}");
         }
-    }
-
-    /// A one-thread pool whose tied draw signals the returned receiver when it is entered, and
-    /// then holds (`hold_tied_draw`); `key` is unique to the test.
-    fn held_pool(
-        key: u64,
-        call_timeout: std::time::Duration,
-    ) -> (
-        crate::docs::pool::DocPool,
-        tokio::sync::mpsc::UnboundedReceiver<()>,
-    ) {
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        TIED_ENTERED.lock().unwrap().push((key, tx));
-        let limits = DocLimits {
-            call_timeout,
-            max_input_bytes: key,
-            ..DocLimits::default()
-        };
-        (crate::docs::pool::DocPool::new(1, limits).unwrap(), rx)
-    }
-
-    /// Waits for the signal that the tied draw was entered, bounded only to end a hung test.
-    async fn entered(rx: &mut tokio::sync::mpsc::UnboundedReceiver<()>) {
-        let wait = tokio::time::timeout(std::time::Duration::from_secs(300), rx.recv());
-        wait.await
-            .expect("the tied draw was never entered")
-            .unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_finished_baseline_is_returned_when_the_tied_draw_outlasts_the_pool_deadline() {
-        let call_timeout = std::time::Duration::from_secs(30);
-        let (pool, mut rx) = held_pool(123_456_789, call_timeout);
-        let c = repro();
-        let cancel = tokio_util::sync::CancellationToken::new();
-        let run = pool.run(
-            crate::ids::WorkspaceId::new(),
-            &cancel,
-            None,
-            move |limits| render_pdf_report(&c, &[], limits),
-        );
-        // Once the held tied draw is entered, the clock jumps past the call deadline.
-        let expire = async {
-            entered(&mut rx).await;
-            tokio::time::pause();
-            tokio::time::advance(call_timeout + std::time::Duration::from_secs(1)).await;
-        };
-        let (rendered, ()) = tokio::join!(run, expire);
-        let rendered = rendered.expect("the finished baseline stands");
-        assert_eq!(blocks_of(&rendered), MAIN_REPRO);
-    }
-
-    #[tokio::test]
-    async fn an_explicit_cancel_during_the_tied_draw_is_cancelled() {
-        let (pool, mut rx) = held_pool(123_456_790, std::time::Duration::from_secs(30));
-        let cancel = tokio_util::sync::CancellationToken::new();
-        let c = repro();
-        let run = pool.run(
-            crate::ids::WorkspaceId::new(),
-            &cancel,
-            None,
-            move |limits| render_pdf_report(&c, &[], limits),
-        );
-        // The cancel comes only after the tied draw is entered.
-        let stop = async {
-            entered(&mut rx).await;
-            cancel.cancel();
-        };
-        let (result, ()) = tokio::join!(run, stop);
-        assert_eq!(result, Err(DocError::Cancelled));
     }
 }
