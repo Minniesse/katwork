@@ -470,3 +470,32 @@ fn an_invisible_character_does_not_hide_a_sign() {
         }
     }
 }
+
+#[test]
+fn a_sentence_opening_word_is_no_entity() {
+    for source in [
+        "The revenue was 1,250. Our revenue was 1,300",
+        "Then revenue was 1,250. This revenue was 1,300",
+        "Its revenue was 1,250; Their revenue was 1,300",
+        "In revenue 1,250. However revenue 1,300",
+    ] {
+        never_passes(source, &number("revenue 1250", source));
+    }
+}
+
+#[test]
+fn every_plus_sign_and_bidi_mark_is_read() {
+    for sign in ["\u{2795}", "\u{fe62}", "\u{ff0b}"] {
+        for gap in ["", "\u{202e}", "\u{2064}", "\u{2066}"] {
+            let text = format!("sales decreased {sign}{gap}50%");
+            never_passes(
+                &text,
+                &derived(
+                    &text,
+                    DeriveOp::PercentChange,
+                    vec![q("sales 10"), q("sales 5")],
+                ),
+            );
+        }
+    }
+}
