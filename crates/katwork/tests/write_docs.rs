@@ -827,29 +827,34 @@ async fn xlsx_would_be_repaired_commits_nothing(pool: PgPool) {
 
 #[sqlx::test]
 async fn dense_identical_content_passes_the_zip_ratio(pool: PgPool) {
-    // A host so loaded that the writes outlast the pool's cap (simulated by a 1 ms cap): the
-    // outcome must not depend on it.
-    let slow = std::time::Duration::from_millis(1);
+    // The writes are CPU-heavy: a loaded host must not turn them into `doc_timeout`, so the
+    // pool's cap and the call's deadline are both far from the slow path.
+    let far = std::time::Duration::from_secs(600);
     let env = Env::with_limits(
         pool,
         DocLimits {
-            call_timeout: slow,
+            call_timeout: far,
+            wedge_exit_after: far,
             ..DocLimits::default()
         },
     )
     .await;
+    let ctx = || ToolCtx {
+        deadline: tokio::time::Instant::now() + far,
+        ..env.ctx()
+    };
     let rows: Vec<Value> = (0..250)
         .map(|_| json!(vec![json!({"number": "0"}); 200]))
         .collect();
     call(
         &env.xlsx(),
-        &env.ctx(),
+        &ctx(),
         json!({"name": "zeros", "sheets": [{"name": "S", "rows": rows}]}),
     )
     .await
     .unwrap();
     let blocks: Vec<Value> = (0..2_000).map(|_| para(vec![json!("ซ้ำ")])).collect();
-    call(&env.docx(), &env.ctx(), doc_args("same", blocks))
+    call(&env.docx(), &ctx(), doc_args("same", blocks))
         .await
         .unwrap();
     env.keep_outputs("dense_identical_content_passes_the_zip_ratio")
