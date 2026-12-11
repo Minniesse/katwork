@@ -3,15 +3,13 @@
 //! ref.
 use std::collections::BTreeMap;
 
-use katwork_thai::{
-    Ctx, DateValue, Flags, Found, Number, NumberRole, Unit, find_dates, find_numbers,
-};
+use katwork_thai::{Ctx, DateValue, Found, Number, find_dates, find_numbers};
 use serde_json::json;
 
 use super::bind;
 use super::number::{self, Context, Stop};
 use super::qualifier::{self, Meaning};
-use super::subject::{self, Source, UNIT_WORDS};
+use super::subject::{self, Source};
 use super::{CheckMethod, ResolvedRef, boundary, cell};
 use crate::docs::CellFacts;
 
@@ -46,7 +44,7 @@ struct Layout {
     block: Vec<char>,
     /// The block's quantities (amounts in words aside) and the runs it could not read that start
     /// with a digit, by start.
-    figures: Vec<Figure>,
+    figures: Vec<bind::Figure>,
     /// Whether a range or a product joins each figure to the next.
     joined_next: Vec<bool>,
     /// Clause separators, by start, outside every figure and date, for each set of weak
@@ -89,16 +87,6 @@ impl Through {
                 },
         )
     }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Figure {
-    start: usize,
-    /// The end of the figure as read.
-    end: usize,
-    /// The end with the unit word beside it.
-    reach: usize,
-    percent: bool,
 }
 
 /// A ref read for comparison, or why its figures cannot be compared, first match: a cell fact
@@ -237,33 +225,7 @@ impl Layout {
         dates: &[Found<DateValue>],
     ) -> Layout {
         let len = block.len();
-        let mut figures: Vec<Figure> = numbers
-            .iter()
-            .filter(|n| {
-                let quantity = n.value.role == NumberRole::Quantity
-                    && !n.flags.contains(Flags::AMOUNT_IN_WORDS);
-                let unread =
-                    n.value.role == NumberRole::Code && n.raw.starts_with(|c: char| c.is_numeric());
-                quantity || unread
-            })
-            .map(|n| {
-                let (start, end) = ((n.start as usize).min(len), (n.end as usize).min(len));
-                let reach = if n.value.unit.is_some() {
-                    subject::with_unit_words(&block, start, end).1
-                } else {
-                    end
-                };
-                let reach = past_points(&block, reach);
-                Figure {
-                    start,
-                    end,
-                    reach,
-                    percent: n.value.unit == Some(Unit::Percent),
-                }
-            })
-            .collect();
-        figures.sort_by_key(|f| f.start);
-        figures.dedup_by_key(|f| f.start);
+        let figures = bind::figures(&block, numbers);
         // A sign inside a figure or a date (`1,250`, `ต.ค.`, `พ.ศ.`) separates nothing; a full
         // stop ends a clause only before a space or the block's end.
         let covered = bind::covered(len, numbers, dates);
@@ -401,7 +363,7 @@ impl Layout {
         if next.start < here.reach {
             return false;
         }
-        let between = without_unit_words(&self.text(here.reach, next.start));
+        let between = bind::without_unit_words(&self.text(here.reach, next.start));
         // A sign word read into the next figure (`minus 1,300`, `plus or minus 10`) joins too.
         let next_text = self.text(next.start, next.end);
         if let Some(word) = next_text
@@ -603,57 +565,4 @@ impl Scan<'_> {
             wide_figure: None,
         })
     }
-}
-
-/// `text` (trimmed and lowercased) without a unit word at either end: `baht to` and
-/// `ถึงร้อยละ` are `to` and `ถึง`.
-fn without_unit_words(text: &str) -> String {
-    let mut out = text.to_owned();
-    for (word, _, _) in UNIT_WORDS {
-        let word = word.to_lowercase();
-        if let Some(rest) = out.strip_prefix(&word) {
-            out = rest.trim().to_owned();
-        }
-        if let Some(rest) = out.strip_suffix(&word) {
-            out = rest.trim().to_owned();
-        }
-    }
-    out
-}
-
-/// `reach` moved past a points word right after it (`2.5% points`, `25 bps`, `2.5 จุด`), which
-/// belongs to the figure as its unit does.
-fn past_points(block: &[char], reach: usize) -> usize {
-    const POINTS: &[&str] = &[
-        "percentage points",
-        "percentage point",
-        "basis points",
-        "basis point",
-        "points",
-        "point",
-        "pts",
-        "ppt",
-        "pt",
-        "pp",
-        "bps",
-        "bp",
-        "จุด",
-    ];
-    let mut at = reach;
-    while block.get(at).is_some_and(|c| *c == ' ' || *c == '-') {
-        at += 1;
-    }
-    let rest: Vec<char> = block[at.min(block.len())..]
-        .iter()
-        .take(20)
-        .map(|c| c.to_lowercase().next().unwrap_or(*c))
-        .collect();
-    for word in POINTS {
-        let w: Vec<char> = word.chars().collect();
-        let edge = rest.get(w.len()).is_none_or(|c| !c.is_alphanumeric());
-        if rest.starts_with(&w) && (edge || !w[0].is_ascii_alphabetic()) {
-            return at + w.len();
-        }
-    }
-    reach
 }

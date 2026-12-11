@@ -4,7 +4,9 @@
 //!
 //! Imports are limited to `std`, `katwork_thai` and the word-shape helpers of `subject` and
 //! `qualifier` that read no claim, so `number` can read these types without a cycle.
-use katwork_thai::{DateValue, Found, Number};
+use katwork_thai::{DateValue, Flags, Found, Number, NumberRole, Unit};
+
+use super::subject::{UNIT_WORDS, with_unit_words};
 
 /// Words that end a clause wherever they stand.
 pub(super) const STRONG_WORDS: &[&str] = &["แต่", "while", "whereas", "but"];
@@ -16,6 +18,102 @@ pub(super) const STRONG_WORDS: &[&str] = &["แต่", "while", "whereas", "but
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(super) struct Bindings {
     pub segments: Vec<(usize, usize)>,
+    /// Every figure and date of the block, by start.
+    pub anchors: Vec<Anchor>,
+}
+
+/// What an anchor is: the index of its scanner reading in `numbers` or `dates`.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Kind {
+    Figure { found: usize },
+    Date { found: usize },
+}
+
+/// Who owns a span next to an anchor. Gap ownership is filled in by a later step.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[expect(dead_code, reason = "filled by the gap-ownership step")]
+pub(super) enum Side {
+    Owned((usize, usize)),
+    Disputed((usize, usize)),
+    Empty,
+}
+
+/// How a figure joins its neighbours.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[expect(dead_code, reason = "set by the joiner step")]
+pub(super) enum Group {
+    Standalone,
+    Range,
+    Operator,
+    Alternative,
+}
+
+/// One figure or date and what the block says about it, from the block alone.
+// shortcut: the side, reach and flag fields are filled by the gap-ownership step; until it
+// lands only `kind`, `value`, `segment` and `group` carry data.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Anchor {
+    pub kind: Kind,
+    /// The token with its unit, in block code points.
+    pub value: (usize, usize),
+    /// Index into `Bindings::segments`.
+    pub segment: usize,
+    pub label: Side,
+    pub label_reach: Option<usize>,
+    pub joint_label: bool,
+    pub post: Side,
+    pub post_reach: Option<usize>,
+    pub joint_post: bool,
+    pub group: Group,
+    pub value_first: bool,
+}
+
+/// A quantity (or an unread run starting with a digit) of the block, as the layout sees it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Figure {
+    /// Index into the scanner's `numbers`.
+    pub found: usize,
+    pub start: usize,
+    /// The end of the figure as read.
+    pub end: usize,
+    /// The end with the unit word beside it.
+    pub reach: usize,
+    pub percent: bool,
+}
+
+/// The block's figures, by start.
+pub(super) fn figures(block: &[char], numbers: &[Found<Number>]) -> Vec<Figure> {
+    let len = block.len();
+    let mut figures: Vec<Figure> = numbers
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| {
+            let quantity =
+                n.value.role == NumberRole::Quantity && !n.flags.contains(Flags::AMOUNT_IN_WORDS);
+            let unread =
+                n.value.role == NumberRole::Code && n.raw.starts_with(|c: char| c.is_numeric());
+            quantity || unread
+        })
+        .map(|(found, n)| {
+            let (start, end) = ((n.start as usize).min(len), (n.end as usize).min(len));
+            let reach = if n.value.unit.is_some() {
+                with_unit_words(block, start, end).1
+            } else {
+                end
+            };
+            let reach = past_points(block, reach);
+            Figure {
+                found,
+                start,
+                end,
+                reach,
+                percent: n.value.unit == Some(Unit::Percent),
+            }
+        })
+        .collect();
+    figures.sort_by_key(|f| f.start);
+    figures.dedup_by_key(|f| f.start);
+    figures
 }
 
 impl Bindings {
@@ -147,7 +245,89 @@ pub(super) fn bind(
         from = e;
     }
     segments.push((from, block.len()));
-    Bindings { segments }
+    let segment_of = |at: usize| {
+        segments
+            .partition_point(|s| s.1 < at)
+            .min(segments.len() - 1)
+    };
+    let mut anchors: Vec<Anchor> = figures(block, numbers)
+        .iter()
+        .map(|f| (Kind::Figure { found: f.found }, (f.start, f.reach)))
+        .chain(
+            dates
+                .iter()
+                .enumerate()
+                .map(|(found, d)| (Kind::Date { found }, (d.start as usize, d.end as usize))),
+        )
+        .map(|(kind, value)| Anchor {
+            kind,
+            value,
+            segment: segment_of(value.0),
+            label: Side::Empty,
+            label_reach: None,
+            joint_label: false,
+            post: Side::Empty,
+            post_reach: None,
+            joint_post: false,
+            group: Group::Standalone,
+            value_first: false,
+        })
+        .collect();
+    anchors.sort_by_key(|a| a.value.0);
+    Bindings { segments, anchors }
+}
+
+/// `text` (trimmed and lowercased) without a unit word at either end: `baht to` and
+/// `ถึงร้อยละ` are `to` and `ถึง`.
+pub(super) fn without_unit_words(text: &str) -> String {
+    let mut out = text.to_owned();
+    for (word, _, _) in UNIT_WORDS {
+        let word = word.to_lowercase();
+        if let Some(rest) = out.strip_prefix(&word) {
+            out = rest.trim().to_owned();
+        }
+        if let Some(rest) = out.strip_suffix(&word) {
+            out = rest.trim().to_owned();
+        }
+    }
+    out
+}
+
+/// `reach` moved past a points word right after it (`2.5% points`, `25 bps`, `2.5 จุด`), which
+/// belongs to the figure as its unit does.
+pub(super) fn past_points(block: &[char], reach: usize) -> usize {
+    const POINTS: &[&str] = &[
+        "percentage points",
+        "percentage point",
+        "basis points",
+        "basis point",
+        "points",
+        "point",
+        "pts",
+        "ppt",
+        "pt",
+        "pp",
+        "bps",
+        "bp",
+        "จุด",
+    ];
+    let mut at = reach;
+    while block.get(at).is_some_and(|c| *c == ' ' || *c == '-') {
+        at += 1;
+    }
+    let rest: Vec<char> = block[at.min(block.len())..]
+        .iter()
+        .take(20)
+        .map(|c| c.to_lowercase().next().unwrap_or(*c))
+        .collect();
+    for word in POINTS {
+        let w: Vec<char> = word.chars().collect();
+        let edge = rest.get(w.len()).is_none_or(|c| !c.is_alphanumeric());
+        if rest.starts_with(&w) && (edge || !w[0].is_ascii_alphabetic()) {
+            return at + w.len();
+        }
+    }
+    reach
 }
 
 #[cfg(test)]
