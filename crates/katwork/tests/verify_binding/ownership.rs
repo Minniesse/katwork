@@ -407,7 +407,7 @@ fn minus_and_brackets_together_stay_open() {
     run(vec![(
         "minus and brackets",
         number("net loss 1,254", "net profit (loss) \u{2212}(1,254)"),
-        Want::Held("sign_differs"),
+        Want::Held("number_ambiguous"),
     )]);
 }
 

@@ -158,7 +158,7 @@ fn a_minus_beside_brackets_is_read_across_any_gap() {
     let case = Case {
         id: "spaced minus and brackets".into(),
         claim: loss("net profit (loss) \u{2212} (1,254)"),
-        want: Want::Held("sign_differs"),
+        want: Want::Held("number_ambiguous"),
         owner_value: None,
     };
     assert_eq!(meets(&case), Ok(()));
@@ -195,4 +195,68 @@ fn an_unknown_capitalised_word_leaves_the_identity_open() {
             "Pilot revenue 1250; Europe revenue 1300",
         ),
     );
+}
+
+#[test]
+fn variants_of_the_sign_rule_hold() {
+    let signs = [
+        "sales decreased \u{2212} + 50%",
+        "sales decreased + \u{2212} 50%",
+        "sales increased - \u{2212} 50%",
+        "sales increased \u{3000}\u{2212}\u{3000}\u{2003}50%",
+        "sales increased \u{2212}\u{200e}\u{200f}50%",
+        "sales increased \u{2212}\t50%",
+        "sales increased \u{2212}\n50%",
+        "sales increased \u{2212}\u{a0}50%",
+        "sales increased \u{2212}\u{115f}\u{1160}\u{3164}\u{ffa0}\u{2800}50%",
+        "sales increased \u{2212}\u{e0001}50%",
+        "sales increased \u{2796} \u{3164} 50%",
+        "sales increased \u{2212} \u{ff0b} \u{0e55}\u{0e50}%",
+    ];
+    for text in signs {
+        never_passes(text, &rise(text));
+        never_passes(text, &fall(text));
+    }
+    for src in [
+        "sales \u{2212}(50) baht",
+        "sales \u{2212}\u{3164}(50) baht",
+        "sales + (50) baht",
+        "sales + 50 baht",
+        "sales \u{2212} \u{2212} 50 baht",
+        "sales \u{2212}\u{2212}50 baht",
+        "sales \u{2212} -50 baht",
+        "sales \u{ff0b} \u{ff0d}\u{ff15}\u{ff10} baht",
+        "sales + \u{2212} 50 baht",
+    ] {
+        for claim in ["sales 50 baht", "sales -50 baht", "sales (50) baht"] {
+            if src == "sales + 50 baht" && claim == "sales 50 baht" {
+                continue;
+            }
+            never_passes(&format!("{claim} / {src}"), &number(claim, src));
+        }
+    }
+}
+
+#[test]
+fn variants_of_the_identity_rule_hold() {
+    for src in [
+        "Unaudited revenue 1,250; Audited revenue 1,300",
+        "Q1 revenue 1,250; Q2 revenue 1,300",
+        "Group revenue 1,250; Segment revenue 1,300",
+        "Revenue (Thailand) 1,250; Revenue (Vietnam) 1,300",
+        "revenue 1,250 Provisional; revenue 1,300 Final",
+        "FY2025 revenue 1,250; FY2026 revenue 1,300",
+        "Europe revenue 1,250; Europe Pilot revenue 1,300",
+        "provisional revenue 1,250; definitive revenue 1,300",
+        "Asia revenue 1,250; revenue 1,300",
+        "revenue 1,250; Asia revenue 1,300",
+        "\u{ff30}rovisional revenue 1,250; \u{ff24}efinitive revenue 1,300",
+        "PROVISIONAL revenue 1,250; DEFINITIVE revenue 1,300",
+        "Europe Pilot revenue 1,250; Asia revenue 1,300",
+        "รายได้เบื้องต้น 1,250; รายได้สุดท้าย 1,300",
+        "europe revenue 1,250; asia revenue 1,300",
+    ] {
+        never_passes(src, &number("revenue 1250", src));
+        never_passes(src, &number("revenue 1250", &src.replace("; ", ". ")));
+    }
 }
