@@ -390,3 +390,52 @@ fn regions_that_overlap_are_not_different_entities() {
         never_passes(src, &number("revenue 1250", src));
     }
 }
+
+#[test]
+fn a_sign_before_a_unit_word_or_after_a_unit_holds() {
+    for (claim, src) in [
+        ("sales USD 50", "sales \u{2212}USD 50"),
+        ("sales USD 50", "sales -USD 50"),
+        ("sales THB 50", "sales \u{2212} THB 50"),
+        ("sales Baht 50", "sales \u{2212}Baht 50"),
+        ("sales 50 baht", "sales 50 baht\u{2212}"),
+        ("sales 50 baht", "sales 50 baht \u{2212}"),
+        ("sales 50 baht", "sales 50 baht \u{ff0d}"),
+        ("sales 1,250.00", "sales 1,250.00-"),
+        ("sales 50%", "sales 50 % \u{2212}"),
+        ("รายได้ 50 บาท", "รายได้ 50 บาท \u{2212}"),
+        (
+            "sales \u{ff15}\u{ff10} baht",
+            "sales \u{ff15}\u{ff10} baht \u{2212}",
+        ),
+    ] {
+        never_passes(src, &number(claim, src));
+    }
+    never_passes(
+        "trailing minus after a percent sign",
+        &rise("sales increased 50 % \u{2212}"),
+    );
+    never_passes(
+        "minus before a unit word",
+        &rise("sales increased \u{2212} USD 50%"),
+    );
+}
+
+#[test]
+fn a_minus_between_two_figures_is_no_sign() {
+    for src in [
+        "cost 1,250 \u{2212} 300",
+        "cost 1,250\u{2212}300",
+        "cost 1,250 \u{ff0d} 300",
+    ] {
+        never_passes(src, &number("cost \u{2212}300", src));
+    }
+    passes(
+        "control: an em dash label",
+        number("revenue 1,250", "revenue \u{2014} 1,250"),
+    );
+    passes(
+        "control: a range keeps its end",
+        number("cost 1,250", "cost 1,250 - 1,300"),
+    );
+}
