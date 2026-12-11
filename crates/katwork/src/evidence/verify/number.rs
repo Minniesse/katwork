@@ -175,9 +175,9 @@ fn cell_per(cell: Option<&CellFacts>) -> Result<Per, Value> {
         (a, b) if a == b => Ok(a),
         (Per::Unit, b) => Ok(b),
         (a, Per::Unit) => Ok(a),
-        (a, b) => Err(
-            json!({"reason": "cell_per_conflict", "display": format!("{a:?}"), "format": format!("{b:?}")}),
-        ),
+        (a, b) => {
+            Err(json!({"reason": "cell_per_conflict", "display": a.name(), "format": b.name()}))
+        }
     }
 }
 
