@@ -323,6 +323,14 @@ EOF
   # The local-directory mode reads <dir>/<app>.tsv, which the image build fills from each fetched checkout.
   mkdir "$dir/flat" || return 1
   for a in $PROFILE_APPS; do cp "$dir/downloads/$a/$c/scripts/katwork-profile.tsv" "$dir/flat/$a.tsv" || return 1; done
+  # A sentinel curl and wget stand first on PATH for every dir-mode case and log each call: the mode is offline.
+  mkdir "$dir/nonet" || return 1
+  for tool in curl wget; do
+    printf '#!/bin/sh\necho "%s $*" >> "%s"\nexit 1\n' "$tool" "$dir/net-calls" > "$dir/nonet/$tool" || return 1
+    chmod +x "$dir/nonet/$tool" || return 1
+  done
+  : > "$dir/net-calls"
+  OLDPATH=$PATH; PATH="$dir/nonet:$PATH"
   PROFILE_FLAT="$dir/flat" FILL=0 MODE=--check-profiles-dir case_ 0 "dir mode accepts a directory holding every profile" "$profiled_lock"
   PROFILE_FLAT="$dir/flat" FILL=0 MODE=--check-profiles-dir case_ 1 "dir mode rejects a drifted feature row" \
     "$(echo "$profiled_lock" | sed 's/ mcp / - /')"
@@ -330,6 +338,14 @@ EOF
   for a in $PROFILE_APPS; do [ "$a" = filmcraft ] || cp "$dir/flat/$a.tsv" "$dir/flat-missing/$a.tsv"; done
   PROFILE_FLAT="$dir/flat-missing" FILL=0 MODE=--check-profiles-dir case_ 1 "dir mode rejects a missing app file" "$profiled_lock"
   PROFILE_FLAT="$dir/absent" FILL=0 MODE=--check-profiles-dir case_ 1 "dir mode rejects an absent directory" "$profiled_lock"
+  # A directory name holding a literal backslash-t is read as written, never as a tab.
+  mkdir "$dir/p\\tq" "$dir/p	q" || return 1
+  cp "$dir"/flat/*.tsv "$dir/p	q/" || return 1
+  PROFILE_FLAT="$dir/p\\tq" FILL=0 MODE=--check-profiles-dir case_ 1 "dir mode does not decode a literal backslash-t into a tab" "$profiled_lock"
+  cp "$dir"/flat/*.tsv "$dir/p\\tq/" || return 1
+  PROFILE_FLAT="$dir/p\\tq" FILL=0 MODE=--check-profiles-dir case_ 0 "dir mode reads a directory named with a literal backslash-t" "$profiled_lock"
+  PATH=$OLDPATH
+  if [ -s "$dir/net-calls" ]; then echo "self-test FAIL: dir mode ran a network command"; sed 's/^/  /' "$dir/net-calls"; failed=1; fi
 
   printf '%s\n' 'pdfcraft-cli native 01 pdfcraft-js present' 'pdfcraft-web wasm32 01 pdfcraft-js present' > "$dir/downloads/pdfcraft/$c/scripts/katwork-profile.tsv"
   numeric_lock=$(echo "$profiled_lock" | sed 's| mcp apps/pdfcraft-web - | 01 apps/pdfcraft-web 01 |')
