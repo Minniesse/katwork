@@ -1,7 +1,7 @@
 //! Claims that must never pass (review of PR #361, round 1): each is held or contradicted, and
 //! no figure check is `Supported`. Controls beside them still pass.
-use super::harness::{claim, in_block, number};
-use katwork::evidence::claim::ClaimKind;
+use super::harness::{claim, derived, in_block, number, q};
+use katwork::evidence::claim::{ClaimKind, DeriveOp};
 use katwork::evidence::scan_ctx;
 use katwork::evidence::verify::{
     CheckMethod, CheckVerdict, ClaimInput, ClaimStatus, check_claim, roll_up,
@@ -15,7 +15,10 @@ fn never_passes(id: &str, c: &ClaimInput) {
         o.verdict == CheckVerdict::Supported
             && matches!(
                 o.method,
-                CheckMethod::Number | CheckMethod::Date | CheckMethod::Cell | CheckMethod::Arithmetic
+                CheckMethod::Number
+                    | CheckMethod::Date
+                    | CheckMethod::Cell
+                    | CheckMethod::Arithmetic
             )
     });
     assert!(
@@ -29,7 +32,11 @@ fn never_passes(id: &str, c: &ClaimInput) {
 
 fn passes(id: &str, c: ClaimInput) {
     let all = check_claim(&c, &scan_ctx());
-    assert_eq!(roll_up(c.cited, &all), (ClaimStatus::Passed, "checked"), "{id}");
+    assert_eq!(
+        roll_up(c.cited, &all),
+        (ClaimStatus::Passed, "checked"),
+        "{id}"
+    );
 }
 
 #[test]
@@ -73,7 +80,24 @@ fn a_narrow_quote_keeps_the_blocks_date_reading() {
         claim(
             ClaimKind::Date,
             "Meeting 2024-05-08",
-            vec![in_block("Meeting 2024-05-08", "Meeting 2024-05-08 in Paris")],
+            vec![in_block(
+                "Meeting 2024-05-08",
+                "Meeting 2024-05-08 in Paris",
+            )],
         ),
+    );
+}
+
+#[test]
+fn a_points_suffix_is_a_whole_word() {
+    let total = |a: &str, b: &str, text: &str| derived(text, DeriveOp::Sum, vec![q(a), q(b)]);
+    for word in ["pointsman", "ppm", "ptsx", "bpm", "pointless"] {
+        let src = format!("margin 5 {word}");
+        never_passes(&src, &total(&src, &src, "margin total 10 points"));
+        never_passes(&src, &number("margin 5 points", &src));
+    }
+    passes(
+        "control: complete suffixes",
+        total("margin 5 points", "margin 5 pts", "margin total 10 points"),
     );
 }
