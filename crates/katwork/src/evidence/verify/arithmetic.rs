@@ -172,6 +172,18 @@ pub(super) fn check(
         DeriveOp::Ratio => None,
     };
     let claim_unit_differs = value.unit.as_ref().is_some_and(|u| Some(u) != expected);
+    // A sum or a difference keeps its operands' unit: one operand's unit is never lent to another.
+    if matches!(derive.op, DeriveOp::Sum | DeriveOp::Difference)
+        && !units.is_empty()
+        && operands.iter().any(|q| q.unit.is_none())
+    {
+        let code = if mixed_scales(derive.op, value, &operands) {
+            "scale_unstated"
+        } else {
+            "operand_units_differ"
+        };
+        return open(code, json!({"reason": "operand_unit_unstated"}));
+    }
     if units.len() > 1 || claim_unit_differs {
         return open(
             "operand_units_differ",
@@ -226,12 +238,14 @@ pub(super) fn check(
     // The claim's direction words must agree with each other and with its own sign
     // (`increased -50%`, `decreased +50%`): an inconsistent claim is held before comparing.
     if (increase && decrease)
-        || (increase && value.effective.is_sign_negative())
+        || (increase && (value.effective.is_sign_negative() || value.minus))
         || (decrease && value.plus)
     {
         return open("arithmetic_mismatch", json!({"reason": "direction"}));
     }
-    let mut wrong_way = false;
+    // A change of zero goes neither way: a direction word about it is wrong.
+    let mut wrong_way =
+        derive.op == DeriveOp::PercentChange && result.is_zero() && (increase || decrease);
     let (claimed, result) = match derive.op {
         // A decrease word gives the change its minus sign.
         DeriveOp::PercentChange if decrease && value.effective.is_sign_positive() => {

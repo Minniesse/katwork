@@ -123,7 +123,7 @@ fn cell_claim(text: &str, quote: &str, format: &str) -> Case {
 fn an_unquoted_unit_in_an_unreadable_format_is_no_scalar() {
     // The literal is typed without quotes: the active section still shows `pp` after the
     // number, so the cell is not a bare scalar.
-    for format in ["0.0E+00 pp", "0.0E+00 bps", "0.0E+00 \\p\\p"] {
+    for format in ["0.0E+00 pp", "0.0E+00 ppt", "0.0E+00 \\p\\p"] {
         for (text, quote) in [
             ("margin change 2.5", "2.5"),
             ("margin change 2.5 pp", "2.5"),

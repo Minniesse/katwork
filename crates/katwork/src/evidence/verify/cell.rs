@@ -174,7 +174,8 @@ pub(super) fn cell_per(cell: Option<&CellFacts>) -> Result<Per, Value> {
         });
     // A layout KatWork cannot read, with a literal that could state the unit, is no scalar: the
     // unit stays unresolved unless the display already names points or basis points.
-    let unreadable = format.is_none() && layout.is_some_and(|(_, f)| numfmt::has_literal(f));
+    let unreadable =
+        format.is_none() && layout.is_some_and(|(cached, f)| numfmt::may_state_unit(cached, f));
     if unreadable && display.unwrap_or(Per::Unit) == Per::Unit {
         return Err(json!({"reason": "cell_format_unreadable"}));
     }

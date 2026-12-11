@@ -741,10 +741,32 @@ pub(crate) fn suffix(cached: &str, number_format: &str) -> Option<String> {
     )
 }
 
-/// Whether the code holds a quoted, escaped or `[$symbol]` literal, text that could state a unit; a code
-/// without one states no unit even when KatWork cannot render its layout.
-pub(crate) fn has_literal(number_format: &str) -> bool {
-    number_format.contains(['"', '\\']) || number_format.contains("[$")
+/// Whether the active section of `number_format` for the number of `cached` could show text that
+/// states a unit: a literal (quoted, escaped or typed bare), a currency symbol, or a code KatWork
+/// does not render. A code that does not parse, or no section that fits, is judged by its text.
+/// An exponent or `General` alone states none.
+pub(crate) fn may_state_unit(cached: &str, number_format: &str) -> bool {
+    let text = |code: &str| {
+        code.chars()
+            .any(|c| c.is_alphabetic() || "\"\\[$".contains(c))
+    };
+    let section = number(cached)
+        .zip(parse(number_format))
+        .and_then(|(value, sections)| {
+            let at = number_section(&sections, value)?;
+            sections.into_iter().nth(at)
+        });
+    let Some(section) = section else {
+        return text(number_format);
+    };
+    section.tokens.iter().any(|token| match token {
+        Token::Literal(shown) => shown
+            .chars()
+            .any(|c| !c.is_whitespace() && !"()-+.,".contains(c)),
+        Token::Locale { symbol, .. } => !symbol.is_empty(),
+        Token::Date | Token::Unknown => true,
+        _ => false,
+    })
 }
 
 /// `magnitude` (not negative) under `section`, padding left out and the result trimmed of
