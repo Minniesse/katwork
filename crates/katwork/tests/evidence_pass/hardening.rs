@@ -216,16 +216,13 @@ async fn one_slow_output_does_not_starve_the_next(opts: PgPoolOptions, conn: PgC
     close(&env).await;
 }
 
-/// The advisory lock that ends the lock-wait watcher of the cut-off output test.
-const STOP_KEY: i64 = 328;
-
 /// A cut-off output's `unavailable` record starts inside the reserve its slot keeps back and
 /// runs under the slot's end, not the pass's expired deadline. No clock decides it: another
 /// connection holds the output's artifact row, so the pass waits for its lock until its deadline,
 /// and the record then waits for the same lock until the slot's end. Seeing a second lock wait,
 /// after the pass's own, shows the record started with time left; a slot with no reserve, or a
-/// record given the pass's deadline, never sends it (#244). The waits are sampled inside Postgres
-/// every 10 ms, so the test process's speed does not decide how many it sees (#328).
+/// record given the pass's deadline, never sends it (#244). The two waits are read from the lock
+/// queue once, when `verify_run` returns (#328).
 #[sqlx::test(migrations = "./migrations")]
 async fn a_cut_off_output_gets_its_reserve_to_record_unavailable(
     opts: PgPoolOptions,
@@ -251,52 +248,6 @@ async fn a_cut_off_output_gets_its_reserve_to_record_unavailable(
         .execute(&mut holder)
         .await
         .unwrap();
-    // The sampling runs inside Postgres, in one call on the observer's own connection, so a slow
-    // or starved test process cannot thin it out; the test process only starts it and reads its
-    // result. The stopper holds an advisory lock for the whole pass and releases it to end the
-    // loop: the stop is a signal, not a clock.
-    let mut stopper = sqlx::PgConnection::connect_with(&env.pool.connect_options())
-        .await
-        .unwrap();
-    sqlx::query("SELECT pg_advisory_lock($1)")
-        .bind(STOP_KEY)
-        .execute(&mut stopper)
-        .await
-        .unwrap();
-    let mut observer = sqlx::PgConnection::connect_with(&env.pool.connect_options())
-        .await
-        .unwrap();
-    let watcher = tokio::spawn(async move {
-        // Transactions that queue on a row lock in this test's own database; sibling tests of
-        // the cluster queue in theirs. A queued transaction is told apart by its pid and start.
-        sqlx::query(
-            "CREATE FUNCTION pg_temp.lock_waits(stop_key bigint) RETURNS text[] AS $$
-            DECLARE seen text[] := '{}'; began timestamptz := clock_timestamp();
-            BEGIN
-              PERFORM pg_sleep(65); -- PLANT: an observer paused until the server lock timeouts expired
-              LOOP
-                PERFORM pg_stat_clear_snapshot();
-                seen := seen || ARRAY(
-                  SELECT pid::text || ' ' || xact_start::text FROM pg_stat_activity
-                   WHERE datname = current_database() AND wait_event_type = 'Lock'
-                     AND query ILIKE '%FOR SHARE%');
-                EXIT WHEN pg_try_advisory_lock(stop_key) OR clock_timestamp() > began + interval '2 minutes';
-                PERFORM pg_sleep(0.01);
-              END LOOP;
-              RETURN seen;
-            END $$ LANGUAGE plpgsql",
-        )
-        .execute(&mut observer)
-        .await
-        .unwrap();
-        let seen: Vec<String> = sqlx::query_scalar("SELECT pg_temp.lock_waits($1)")
-            .bind(STOP_KEY)
-            .fetch_one(&mut observer)
-            .await
-            .unwrap();
-        observer.close().await.unwrap();
-        seen.into_iter().collect::<std::collections::BTreeSet<_>>()
-    });
     let ex = fake(&[&src]);
     // One output, so its slot is the whole window: the pass ends 2 s before it (the reserve).
     let began = std::time::Instant::now();
@@ -308,24 +259,52 @@ async fn a_cut_off_output_gets_its_reserve_to_record_unavailable(
     };
     let outcomes = pass::verify_run(&timed, RunId(env.f.run)).await;
     let took = began.elapsed();
-    // Released before the result is checked, so a failed pass cannot leave the loop running.
-    sqlx::query("SELECT pg_advisory_unlock($1)")
-        .bind(STOP_KEY)
-        .execute(&mut stopper)
+    let ended = tokio::time::Instant::now();
+    // The pass and its record each dropped their request while it was queued, and a backend
+    // queued on a row lock does not notice a closed socket, so both are still in the lock queue
+    // while the blocker holds. `verify_run` returning is the signal; nothing here samples. A
+    // transaction is told apart by its pid and start.
+    let waits: Vec<String> = sqlx::query_scalar(
+        "SELECT pid::text || ' ' || xact_start::text FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock'
+            AND query ILIKE '%FOR SHARE%'",
+    )
+    .fetch_all(&env.pool)
+    .await
+    .unwrap();
+    // Release the blocker, then wait for the queued transactions to end: an exclusive lock on the
+    // row is granted only after every shared holder is gone. A backend that never ends fails
+    // this on the server's lock timeout instead of hanging the test.
+    sqlx::query("ROLLBACK").execute(&mut holder).await.unwrap();
+    let mut drain = sqlx::PgConnection::connect_with(&env.pool.connect_options())
         .await
         .unwrap();
-    let waits = watcher.await.unwrap();
-    stopper.close().await.unwrap();
+    sqlx::query("BEGIN").execute(&mut drain).await.unwrap();
+    sqlx::query("SET LOCAL lock_timeout = '60s'")
+        .execute(&mut drain)
+        .await
+        .unwrap();
+    sqlx::query("SELECT 1 FROM artifacts WHERE id = $1 FOR UPDATE")
+        .bind(artifact)
+        .execute(&mut drain)
+        .await
+        .unwrap();
+    sqlx::query("ROLLBACK").execute(&mut drain).await.unwrap();
+    drain.close().await.unwrap();
     let outcomes = outcomes.unwrap();
-    sqlx::query("ROLLBACK").execute(&mut holder).await.unwrap();
     // The lock never came, so the record could not commit: the pass leaves no outcome.
     assert!(outcomes.is_empty(), "{outcomes:?}");
     assert!(
         waits.len() >= 2,
-        "the record of the cut-off output never waited on its lock: {waits:?}"
+        "the pass and the record of the cut-off output each waited on the lock: {waits:?}"
     );
-    // The record's lock wait ends with the slot (10 s), not at its own `lock_timeout` or a later
-    // deadline. One second of slack covers a host that fires the timeout late.
+    // The record's lock wait ends with the slot (10 s), not before it and not at its own
+    // `lock_timeout` or a later deadline. The lower bound is the deadline itself, which a timer
+    // never fires before; one second of slack above covers a host that fires it late.
+    assert!(
+        ended >= timed.deadline.unwrap(),
+        "the record of the cut-off output gave up before its slot ended: {took:?} of 10s"
+    );
     assert!(
         took < std::time::Duration::from_secs(11),
         "the record of the cut-off output outlived its slot: {took:?} of 10s"
