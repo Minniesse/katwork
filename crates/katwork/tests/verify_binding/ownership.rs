@@ -1,7 +1,14 @@
 //! Who owns the words around a figure or a date (issue #171): the gap, weak-boundary, colon and
 //! quote rules, run through `check_claim` and `roll_up` like the corpus.
-use super::harness::{Case, Want, date, meets, number, number_in};
-use katwork::evidence::verify::{Basis, CheckMethod, ClaimInput};
+use super::harness::{
+    Case, Want, cell_quoting, claim, date, meets, number, number_cell, number_in, row,
+};
+use katwork::evidence::claim::ClaimKind;
+use katwork::evidence::scan_ctx;
+use katwork::evidence::verify::{
+    Basis, CheckMethod, CheckVerdict, ClaimInput, check_claim,
+};
+use serde_json::{Value, json};
 
 const NUM: Want = Want::Pass(CheckMethod::Number, Basis::Exact);
 const DATE: Want = Want::Pass(CheckMethod::Date, Basis::Exact);
@@ -444,4 +451,86 @@ fn distinguishing_period_picks_one() {
             NUM,
         ),
     ]);
+}
+
+/// The detail of the `Supported` number check of a claim, if there is one.
+fn supported_detail(c: &ClaimInput) -> Option<Value> {
+    check_claim(c, &scan_ctx())
+        .into_iter()
+        .find(|o| o.method == CheckMethod::Number && o.verdict == CheckVerdict::Supported)
+        .map(|o| o.detail)
+}
+
+#[test]
+fn a_sign_failure_makes_a_candidate_ineligible() {
+    // The first `outflow 1,250` belongs to the pair `inflow or outflow`: it names the other
+    // sign, so the second figure is the match.
+    let block = "inflow or outflow 1,250; outflow 1,250";
+    let end = block.chars().count() as u64;
+    let c = number("outflow 1,250", block);
+    run(vec![("pair then plain", c.clone(), NUM)]);
+    let detail = supported_detail(&c).expect("a supported number check");
+    assert_eq!(detail["owner"]["value"], json!([end - 5, end]));
+    // Alone, the pair still names the other sign.
+    run(vec![(
+        "pair only",
+        number("outflow 1,250", "inflow or outflow 1,250"),
+        Want::Held("sign_differs"),
+    )]);
+}
+
+#[test]
+fn the_owner_detail_names_the_label_and_post_spans() {
+    // The label is `revenue ` (0..8), the figure with its unit 8..21, the post `in 2024`.
+    let text = "revenue 1,250 million in 2024";
+    let c = number(text, text);
+    let owner = supported_detail(&c).expect("supported")["owner"].clone();
+    assert_eq!(owner["value"], json!([8, 21]));
+    assert_eq!(owner["label"], json!([0, 8]));
+    assert_eq!(owner["post"], json!([21, 29]));
+    assert!(supported_detail(&c).unwrap().get("origin").is_none());
+}
+
+#[test]
+fn a_cell_match_records_its_origin_and_a_null_owner() {
+    let cell = row(number_cell("1250"), "revenue");
+    let c = claim(
+        ClaimKind::Number,
+        "revenue 1,250",
+        vec![cell_quoting("1,250", cell)],
+    );
+    let detail = supported_detail(&c).expect("a supported number check");
+    assert_eq!(detail["origin"], json!("cell"));
+    assert_eq!(detail["owner"], Value::Null);
+}
+
+#[test]
+fn an_ineligible_match_records_no_owner() {
+    // The figure meets the subject but is joined to another by `or`: the check is held and
+    // names no owner.
+    let c = number("revenue 1,250", "revenue 1,250 or 1,300");
+    if let Some(detail) = supported_detail(&c) {
+        assert!(detail.get("owner").is_none(), "{detail}");
+    }
+    run(vec![(
+        "joined",
+        c,
+        Want::Joined("alternative"),
+    )]);
+}
+
+#[test]
+fn first_eligible_candidate_wins() {
+    // T15 and T30: a comparator or a sign failure comes first, a usable equal figure after.
+    let blocks = [
+        "revenue at least 1,250; revenue 1,250",
+        "loss (1,250); revenue 1,250",
+        "inflow or outflow 1,250; outflow 1,250",
+    ];
+    for (block, claim_text) in blocks.iter().zip(["revenue 1,250", "revenue 1,250", "outflow 1,250"]) {
+        let end = block.chars().count() as u64;
+        let c = number(claim_text, block);
+        let detail = supported_detail(&c).unwrap_or_else(|| panic!("no pass for {block:?}"));
+        assert_eq!(detail["owner"]["value"], json!([end - 5, end]), "{block}");
+    }
 }
