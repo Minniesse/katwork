@@ -350,6 +350,8 @@ good | sed '/^  build:/,/^  publish:/ s/^    permissions:$/    concurrency:\n   
 case_ 1 "a Craft build job-level block without queue: max" imgjobnoq "craft-image.yml:build: a concurrency block needs queue: max"
 good | sed '/^  build:/,/^  publish:/ s/^    permissions:$/    concurrency:\n      group: katwork-craft-build\n      cancel-in-progress: false\n      queue: max\n    permissions:/' | tree imgjobok
 case_ 0 "a Craft build job-level block in the shared group" imgjobok
+good | sed '/^  build:/,/^  publish:/ s/^    permissions:$/    concurrency:\n      group: build-only\n      cancel-in-progress: false\n      queue: max\n    permissions:/' | tree imgjobother
+case_ 1 "a Craft build job-level block in a group of its own" imgjobother "a craft job's concurrency group must be"
 
 # The Craft build and the publisher share one group, at the levels the plan names.
 good | sed 's/group: katwork-craft-build/group: katwork-craft-publish/' | tree otherroup
