@@ -741,10 +741,10 @@ pub(crate) fn suffix(cached: &str, number_format: &str) -> Option<String> {
     )
 }
 
-/// Whether the code holds a quoted or escaped literal, text that could state a unit; a code
+/// Whether the code holds a quoted, escaped or `[$symbol]` literal, text that could state a unit; a code
 /// without one states no unit even when KatWork cannot render its layout.
 pub(crate) fn has_literal(number_format: &str) -> bool {
-    number_format.contains(['"', '\\'])
+    number_format.contains(['"', '\\']) || number_format.contains("[$")
 }
 
 /// `magnitude` (not negative) under `section`, padding left out and the result trimmed of
