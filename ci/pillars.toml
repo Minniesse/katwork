@@ -15,6 +15,7 @@ jobs  = ["fmt", "clippy", "deny", "test", "test-first-replay", "msrv", "craft-lo
 paths = [
   "Cargo.toml", "Cargo.lock", "fuzz/Cargo.lock", "rust-toolchain*", "deny.toml",
   ".github/workflows/ci.yml", "ci/**", "scripts/pillars.py", "scripts/ci-load-plan.py",
+  "scripts/init-env.sh", ".env.example",   # both Compose jobs (e2e, upgrade) run the initializer, which reads the example
   "crates/katwork/migrations/**", "**/*.sql", "Dockerfile", "docker/**", "docker-compose*.yml",
   "crates/katwork/src/{lib,db,error,types,ids,config,runtime,fence}.rs",
   "crates/*/tests/support/**",
@@ -31,7 +32,7 @@ packages = ["katwork-server"]
 
 [smoke_only]   # smoke set only; their own checks (script self-tests, advisories) run in fmt as today
 paths = ["**/*.md", "docs/**", "LICENSE", "NOTICE", ".github/dependabot.yml", ".github/workflows/advisories.yml",
-         ".github/workflows/fuzz.yml", "scripts/**", ".env.example", ".agents/**", ".claude/**", ".codex/**",
+         ".github/workflows/fuzz.yml", "scripts/**", ".agents/**", ".claude/**", ".codex/**",
          ".gitignore", ".dockerignore", "bench/**", "Caddyfile", "clippy.toml", "CODING_STANDARDS.md"]
 
 [pillar.docs]

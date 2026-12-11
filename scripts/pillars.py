@@ -81,7 +81,7 @@ def glob_re(pattern):
 
 def matcher(patterns):
     rx = [re.compile(glob_re(p)) for p in patterns]
-    return lambda path: any(r.match(path) for r in rx)
+    return lambda path: any(r.fullmatch(path) for r in rx)   # fullmatch: `$` alone accepts a trailing newline
 
 
 class Context:
@@ -199,6 +199,11 @@ def terms_for(ctx, pillar):
     return terms
 
 
+def is_smoke(ctx, path):
+    """A smoke-only path. A name with a newline never is: no glob was written for it, so it falls to the full run."""
+    return '\n' not in path and ctx.smoke_path(path)
+
+
 def plan(ctx, paths, labels=(), event=''):
     cfg, full = ctx.cfg, ctx.cfg.get('full', {})
     reasons, direct, extra = [], set(), set()
@@ -219,7 +224,7 @@ def plan(ctx, paths, labels=(), event=''):
             reasons.append(f'{path}: full path')
             continue
         pillars, binaries = hits_of(ctx, path)
-        if not pillars and not binaries and ctx.smoke_path(path):
+        if not pillars and not binaries and is_smoke(ctx, path):
             continue
         if not pillars and not binaries:
             is_full = True
@@ -268,7 +273,7 @@ def which(ctx, path):
         return ','.join(sorted(pillars))
     if binaries:
         return SHARED
-    return 'smoke' if ctx.smoke_path(path) else 'none'
+    return 'smoke' if is_smoke(ctx, path) else 'none'
 
 
 def lib_top_module(path):
@@ -304,6 +309,115 @@ def used_modules(text, crates, own_crate):
                 i += len(word) - 1
             i += 1
     return found
+
+
+STRING = re.compile(r'b?r(#*)"')
+CHAR = re.compile(r"'(?:\\.[^']*|[^\\'])'")
+
+
+def strip_rust(text):
+    """(text without comments, strings): comments (line, nested block) are removed, each string literal is
+    replaced by "@n@" and kept in the list, so no marker inside a comment or a string reads as code."""
+    out, strings, i, n = [], [], 0, len(text)
+    while i < n:
+        two = text[i:i + 2]
+        if two == '//':
+            i = text.find('\n', i)
+            i = n if i < 0 else i
+        elif two == '/*':
+            depth = 1
+            i += 2
+            while i < n and depth:
+                if text.startswith('/*', i):
+                    depth, i = depth + 1, i + 2
+                elif text.startswith('*/', i):
+                    depth, i = depth - 1, i + 2
+                else:
+                    i += 1
+            out.append(' ')
+        elif STRING.match(text, i) or text[i] == '"' or text.startswith('b"', i):
+            m = STRING.match(text, i)
+            if m:
+                end = text.find('"' + m.group(1), m.end())
+                end = n if end < 0 else end
+                strings.append(text[m.end():end])
+                i = min(n, end + 1 + len(m.group(1)))
+            else:
+                i += 2 if text[i] == 'b' else 1
+                j = i
+                while j < n and text[j] != '"':
+                    j += 2 if text[j] == '\\' else 1
+                strings.append(text[i:j])
+                i = j + 1
+            out.append(f'"@{len(strings) - 1}@"')
+        elif text[i] == "'" and CHAR.match(text, i):
+            i = CHAR.match(text, i).end()
+            out.append("' '")
+        else:
+            out.append(text[i])
+            i += 1
+    return ''.join(out), strings
+
+
+def mod_items(text):
+    """[(name, [attribute body], brace depth)] for each `mod name;` item, with its whole outer attribute list."""
+    items = []
+    for m in re.finditer(r'\bmod\s+(\w+)\s*;', text):
+        head = re.sub(r'(?:pub(?:\s*\([^)]*\))?\s*)$', '', text[:m.start()].rstrip()).rstrip()
+        attrs = []
+        while head.endswith(']'):
+            depth, j = 0, len(head) - 1
+            while j >= 0:
+                depth += (head[j] == ']') - (head[j] == '[')
+                if depth == 0:
+                    break
+                j -= 1
+            if j < 1 or head[j - 1] != '#':
+                break
+            attrs.append(head[j + 1:-1])
+            head = head[:j - 1].rstrip()
+        prefix = text[:m.start()]
+        items.append((m.group(1), attrs, prefix.count('{') - prefix.count('}')))
+    return items
+
+
+def alias_errors(ctx, f, src_files, pillars):
+    """Errors for `#[path]` modules of source file f whose tests the generated filter would not select."""
+    errors = []
+    text, strings = strip_rust(ctx.read(os.path.join(ctx.root, f)) or '')
+    package = next((n for n, d in ctx.dirs.items() if f.startswith(d + '/src/')), None)
+    top_of_file = os.path.basename(f) in ('lib.rs', 'main.rs')
+    for name, attrs, depth in mod_items(text):
+        paths = []
+        for body in attrs:
+            word = re.match(r'\s*(\w+)', body)
+            if word and word.group(1) == 'path':
+                m = re.fullmatch(r'\s*path\s*=\s*"@(\d+)@"\s*', body)
+                paths.append(strings[int(m.group(1))] if m else None)
+            elif word and word.group(1) == 'cfg_attr' and re.search(r'\bpath\b', body):
+                paths.append(None)
+        if not paths:
+            continue
+        if paths[0] is None or len(paths) > 1 or depth:
+            errors.append(f'{f}: cannot compute which tests `mod {name}` with a #[path] attribute runs '
+                          '(a cfg_attr path, several path attributes, or a declaration inside a block); '
+                          'declare it as a plain `mod`')
+            continue
+        target = os.path.normpath(os.path.join(os.path.dirname(f), paths[0]))
+        if target not in src_files or not ctx.test_attr.search(ctx.read(os.path.join(ctx.root, target)) or ''):
+            continue
+        top = name if top_of_file else lib_top_module(f)
+        owners = path_owners(ctx, target)
+        if SHARED in owners:
+            continue   # a full run covers it
+        for owner in sorted(owners):
+            p = pillars.get(owner, {})
+            if package in p.get('packages', []) or (package == 'katwork' and top in p.get('lib_modules', [])):
+                continue
+            errors.append(f'{f} declares #[path = "{paths[0]}"] into src, so tests of {target} run as `{top}::` '
+                          f'but pillar {owner} filters on {", ".join(p.get("lib_modules", [])) or "no lib module"}; '
+                          'declare it as a plain `mod` or list the module')
+    return errors
 
 
 def check(ctx):
@@ -379,14 +493,9 @@ def check(ctx):
         if len(owner_of[f]) == 1 and listed_mods.get(mod) != list(owner_of[f]):
             errors.append(f"lib test module {mod}:: (file {f}) is owned by {', '.join(sorted(owner_of[f]))} "
                           f"but listed in lib_modules of {', '.join(listed_mods.get(mod, [])) or 'no pillar'}")
-    # a #[path] module into src: its tests get the declared name, which the lib_modules filter cannot infer
+    # a #[path] module into src: its tests get the declared name, which only the owning pillar's filter may miss
     for f in sorted(src_files):
-        text = ctx.read(os.path.join(ctx.root, f)) or ''
-        for m in re.finditer(r'#\[path\s*=\s*"([^"]+)"\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+', text):
-            target = os.path.normpath(os.path.join(os.path.dirname(f), m.group(1)))
-            if target in src_files and ctx.test_attr.search(ctx.read(os.path.join(ctx.root, target)) or ''):
-                errors.append(f'{f} declares #[path = "{m.group(1)}"] into src, so tests of {target} run under another '
-                              'module name than lib_modules filters on; declare it as a plain `mod`')
+        errors += alias_errors(ctx, f, src_files, pillars)
     # import edges: a pillar's tests or sources use a module another pillar owns
     crates = set(crate_of)
     users = []
@@ -431,6 +540,12 @@ def local_commands(result):
 
 def git(*args, root):
     return subprocess.run(['git', '-C', root, *args], check=True, capture_output=True, text=True).stdout
+
+
+def git_paths(*args, root):
+    """Names from NUL-delimited git output, read as bytes: a path need not be UTF-8."""
+    out = subprocess.run(['git', '-C', root, *args], check=True, capture_output=True).stdout
+    return [os.fsdecode(name) for name in out.split(b'\0')]
 
 
 def load(root):
@@ -479,7 +594,7 @@ def main(argv):
         if files is not None:
             paths = (sys.stdin if files == '-' else open(files)).read().split('\n')
         elif len(pos) == 2:
-            paths = git('diff', '--no-renames', '--name-only', '-z', pos[0], pos[1], root=root).split('\0')
+            paths = git_paths('diff', '--no-renames', '--name-only', '-z', pos[0], pos[1], root=root)
         else:
             sys.exit(__doc__)
         print(json.dumps(plan(ctx, paths, labels, event), indent=2))
@@ -487,8 +602,8 @@ def main(argv):
         if len(pos) != 1:
             sys.exit(__doc__)
         base = git('merge-base', pos[0], 'HEAD', root=root).strip()
-        paths = git('diff', '--no-renames', '--name-only', '-z', base, root=root).split('\0') + \
-            git('ls-files', '--others', '--exclude-standard', '-z', root=root).split('\0')
+        paths = git_paths('diff', '--no-renames', '--name-only', '-z', base, root=root) + \
+            git_paths('ls-files', '--others', '--exclude-standard', '-z', root=root)
         result = plan(ctx, paths, labels, event)
         print('# needs DATABASE_URL (scripts/test-db.sh start); reasons: ' + '; '.join(result['reasons']), file=sys.stderr)
         print('\n'.join(local_commands(result)))
