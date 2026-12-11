@@ -746,3 +746,16 @@ fn period_of_another_figure_does_not_contradict() {
         SUBJECT,
     )]);
 }
+
+#[test]
+fn a_supported_date_records_its_owner_spans() {
+    let c = super::harness::date("meeting 1 October 2025", "meeting 1 October 2025");
+    let all = katwork::evidence::verify::check_claim(&c, &katwork::evidence::scan_ctx());
+    let date = all
+        .iter()
+        .find(|o| o.method == katwork::evidence::verify::CheckMethod::Date)
+        .expect("a date check");
+    assert_eq!(date.detail["owner"]["value"], serde_json::json!([8, 22]));
+    assert_eq!(date.detail["owner"]["label"], serde_json::json!([0, 8]));
+    assert!(date.detail["owner"]["post"].is_null());
+}
