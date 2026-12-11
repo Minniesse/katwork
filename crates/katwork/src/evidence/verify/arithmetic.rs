@@ -223,10 +223,15 @@ pub(super) fn check(
     if derive.op == DeriveOp::PercentChange && values[0].is_sign_negative() {
         return open("arithmetic_mismatch", json!({"reason": "negative_base"}));
     }
-    // The claim's direction word must agree with its own sign (`increased -50%`).
-    if increase && value.effective.is_sign_negative() {
+    // The claim's direction words must agree with each other and with its own sign
+    // (`increased -50%`, `decreased +50%`): an inconsistent claim is held before comparing.
+    if (increase && decrease)
+        || (increase && value.effective.is_sign_negative())
+        || (decrease && value.plus)
+    {
         return open("arithmetic_mismatch", json!({"reason": "direction"}));
     }
+    let mut wrong_way = false;
     let (claimed, result) = match derive.op {
         // A decrease word gives the change its minus sign.
         DeriveOp::PercentChange if decrease && value.effective.is_sign_positive() => {
@@ -241,9 +246,8 @@ pub(super) fn check(
         DeriveOp::Difference if increase || decrease => {
             let rose = values[1] > values[0];
             let fell = values[1] < values[0];
-            if (increase && !rose) || (decrease && !fell) || (increase && decrease) {
-                return open("arithmetic_mismatch", json!({"reason": "direction"}));
-            }
+            // The change goes the other way from the word: contradicted once the rest binds.
+            wrong_way = (increase && !rose) || (decrease && !fell);
             (value.effective, result.abs())
         }
         _ => (value.effective, result),
@@ -301,7 +305,15 @@ pub(super) fn check(
     }
     // A claim of one significant digit against a result it does not equal exactly.
     let coarse = number::digits(value.raw) < 10 && result != claimed;
-    let first = if rounded == Some(claimed) && coarse {
+    let first = if wrong_way {
+        settle(
+            Compared::Differs("arithmetic_mismatch", qualified),
+            met,
+            CheckMethod::Arithmetic,
+            None,
+            detail,
+        )
+    } else if rounded == Some(claimed) && coarse {
         stopped((CheckMethod::Arithmetic, "precision_differs", detail), None)
     } else if rounded == Some(claimed) {
         settle(

@@ -37,6 +37,8 @@ pub(super) struct Qty {
     pub flipped: bool,
     /// Written with an explicit minus and with brackets (`−(1,254)`): no label reads its sign.
     pub doubly_negative: bool,
+    /// Written with an explicit plus (`+50%`).
+    pub plus: bool,
 }
 
 impl Qty {
@@ -72,6 +74,11 @@ impl Qty {
                     .checked_sub(1)
                     .and_then(|before| text.get(before as usize))
                     .is_some_and(|c| matches!(c, '-' | '\u{2212}' | '\u{2013}')),
+            plus: n
+                .start
+                .checked_sub(1)
+                .and_then(|before| text.get(before as usize))
+                .is_some_and(|c| *c == '+'),
         })
     }
 }
@@ -294,6 +301,7 @@ pub(super) fn quantities(scan: &Scan, method: CheckMethod) -> Result<Vec<Qty>, S
                 per,
                 flipped: false,
                 doubly_negative: false,
+                plus: false,
             };
             let qty = if thousands > 0 {
                 // The format shows the value in thousands, millions...: that is its stated scale.

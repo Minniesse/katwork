@@ -160,11 +160,7 @@ fn a_direction_word_and_an_explicit_sign_must_agree() {
         ),
         // The plain forms still read.
         row("a plain decrease", "sales decreased 50%", ARITH),
-        row(
-            "a decrease with a minus",
-            "sales decreased -50%",
-            Want::Fails("arithmetic_mismatch"),
-        ),
+        row("a decrease with a minus", "sales decreased -50%", ARITH),
     ]);
 }
 

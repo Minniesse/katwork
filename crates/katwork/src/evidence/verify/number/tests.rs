@@ -15,6 +15,7 @@ fn qty(value: i64, ambiguous: bool, index: usize) -> Qty {
         per: Per::Unit,
         flipped: false,
         doubly_negative: false,
+        plus: false,
     }
 }
 
