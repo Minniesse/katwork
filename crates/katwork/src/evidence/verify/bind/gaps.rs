@@ -231,7 +231,8 @@ const COORDINATORS: &[&str] = &["and", "or", "&", "/", "และ", "หรื�
 
 /// The last run of letters and digits in `text`, and the first one.
 fn edge_words(text: &str) -> (&str, &str) {
-    let word = |c: char| !c.is_alphanumeric();
+    // Thai tone marks are not alphanumeric, but they belong to the word.
+    let word = |c: char| !(c.is_alphanumeric() || subject::is_thai(c));
     let mut words = text.split(word).filter(|w| !w.is_empty());
     let first = words.next().unwrap_or_default();
     (words.next_back().unwrap_or(first), first)
@@ -272,7 +273,7 @@ pub(super) fn joint(
     } else {
         found.into_iter().find(ok)?
     };
-    let word = |c: &char| c.is_alphanumeric();
+    let word = |c: &char| c.is_alphanumeric() || subject::is_thai(*c);
     let mut left = slice[..s].iter().rposition(word).map_or(0, |end| {
         slice[..=end]
             .iter()
