@@ -49,3 +49,40 @@ pub async fn wait_until_blocked_on(pool: &PgPool, holder_pid: i32, relation: &st
         panic!("no backend waited on {relation} or on a lock of backend {holder_pid}")
     })
 }
+
+/// The pids of the backends of this database that wait (`granted = false`) on a lock that
+/// `holder_pid` holds, once `backend_pid` is one of them; so a wait of another backend, or on
+/// another holder's lock, never counts for it.
+pub async fn wait_until_backend_blocked_on(
+    pool: &PgPool,
+    holder_pid: i32,
+    backend_pid: i32,
+) -> Vec<i32> {
+    let mut observer = PgConnection::connect_with(&pool.connect_options())
+        .await
+        .unwrap();
+    let found = tokio::time::timeout(DEADLINE, async {
+        loop {
+            let waiters: Vec<i32> = sqlx::query_scalar(
+                "SELECT DISTINCT l.pid FROM pg_locks l
+                 JOIN pg_stat_activity a ON a.pid = l.pid
+                 WHERE NOT l.granted AND l.pid <> $1 AND a.datname = current_database()
+                   AND pg_blocking_pids(l.pid) @> ARRAY[$1]::int[]
+                 ORDER BY l.pid",
+            )
+            .bind(holder_pid)
+            .fetch_all(&mut observer)
+            .await
+            .unwrap();
+            if waiters.contains(&backend_pid) {
+                return waiters;
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    })
+    .await;
+    observer.close().await.unwrap();
+    found.unwrap_or_else(|_| {
+        panic!("backend {backend_pid} never waited on a lock of backend {holder_pid}")
+    })
+}

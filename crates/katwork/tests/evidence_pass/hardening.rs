@@ -216,76 +216,9 @@ async fn one_slow_output_does_not_starve_the_next(opts: PgPoolOptions, conn: PgC
     close(&env).await;
 }
 
-/// The backends of this database, other than the caller's, that a lock held by `holder` blocks.
-async fn blocked_by(pool: &sqlx::PgPool, holder: i32) -> Vec<i32> {
-    sqlx::query_scalar(
-        "SELECT pid FROM pg_stat_activity WHERE datname = current_database()
-            AND pid <> pg_backend_pid() AND pg_blocking_pids(pid) @> ARRAY[$1]::int[]
-          ORDER BY pid",
-    )
-    .bind(holder)
-    .fetch_all(pool)
-    .await
-    .unwrap()
-}
-
-/// Polls until `backend` is blocked by `holder`; a backend that never is fails the test.
-async fn wait_until_blocked(pool: &sqlx::PgPool, holder: i32, backend: i32) -> Vec<i32> {
-    tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        loop {
-            let blocked = blocked_by(pool, holder).await;
-            if blocked.contains(&backend) {
-                return blocked;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("backend {backend} never waited on a lock of backend {holder}"))
-}
-
-/// Ends the blocker and waits for every transaction still queued on the artifact row to finish,
-/// so none outlives the test and holds up the drop of its database. Fails, rather than hangs,
-/// when one does not end.
-async fn release_and_drain(pool: &sqlx::PgPool, holder: &mut sqlx::PgConnection) {
-    let _ = sqlx::query("ROLLBACK").execute(&mut *holder).await;
-    tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        loop {
-            let left: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
-                    AND pid <> pg_backend_pid() AND state <> 'idle'
-                    AND query ILIKE '%FOR SHARE%'",
-            )
-            .fetch_one(pool)
-            .await
-            .unwrap();
-            if left == 0 {
-                return;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("a queued backend of the cut-off output test never ended");
-}
-
-/// A cut-off output's `unavailable` record starts inside the reserve its slot keeps back and
-/// runs under the slot's end, not the pass's expired deadline. No clock decides it: another
-/// connection holds the output's artifact row, so the pass waits for its lock until its deadline,
-/// and the record then waits for the same lock until the slot's end. The record reports its start
-/// (`test_hooks::observe_record_attempts`): the deadline it was given must be the slot's end, and
-/// its own backend must then be blocked by the fixture's blocker, besides the pass's. The pass and
-/// the record drop their requests while queued, and a backend queued on a row lock does not notice
-/// a closed socket, so both are still in the queue while the blocker holds; the test looks once
-/// the run is over, with no sampling. A slot with no reserve, or a record given the pass's
-/// deadline, never starts the record, and a second `verify_version` in its place never reports
-/// (#244, #328).
-#[sqlx::test(migrations = "./migrations")]
-async fn a_cut_off_output_gets_its_reserve_to_record_unavailable(
-    opts: PgPoolOptions,
-    conn: PgConnectOptions,
-) {
-    let env = patient(opts, conn).await;
+/// A written output whose artifact row another connection holds, so a pass over it waits for the
+/// lock: the connection, its backend pid and the output's source.
+async fn output_with_blocker(env: &Env) -> (sqlx::PgConnection, i32, Src) {
     let (src, cite) = env.cited(THAI).await;
     let version = env
         .write_docx_claims("a", json!([claim(THAI, "number", &[cite])]))
@@ -309,6 +242,84 @@ async fn a_cut_off_output_gets_its_reserve_to_record_unavailable(
         .fetch_one(&mut holder)
         .await
         .unwrap();
+    (holder, holder_pid, src)
+}
+
+/// Ends the blocker and waits for every transaction still queued on the artifact row to finish,
+/// so none outlives the test and holds up the drop of its database. One bound covers both steps:
+/// a blocker that cannot answer, or a backend that does not end, is an error, not a hang.
+async fn release_and_drain(
+    pool: &sqlx::PgPool,
+    holder: &mut sqlx::PgConnection,
+) -> Result<(), String> {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        sqlx::query("ROLLBACK")
+            .execute(&mut *holder)
+            .await
+            .map_err(|e| format!("the blocker's rollback failed: {e}"))?;
+        loop {
+            let left: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+                    AND pid <> pg_backend_pid() AND state <> 'idle'
+                    AND query ILIKE '%FOR SHARE%'",
+            )
+            .fetch_one(pool)
+            .await
+            .map_err(|e| format!("the drain query failed: {e}"))?;
+            if left == 0 {
+                return Ok(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        Err(
+            "the blocker did not end, or a queued backend of the cut-off output test never ended"
+                .to_string(),
+        )
+    })
+}
+
+/// Runs `body`, then the cleanup on every path, a failed assertion or a panic included. The
+/// body's own failure is the one reported; a cleanup failure after it is only printed.
+async fn with_cleanup(
+    env: &Env,
+    holder: &mut sqlx::PgConnection,
+    body: impl std::future::Future<Output = ()>,
+) {
+    let result = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(body)).await;
+    let cleaned = release_and_drain(&env.pool, holder).await;
+    match result {
+        Err(panic) => {
+            if let Err(why) = cleaned {
+                eprintln!("cleanup of the cut-off output test also failed: {why}");
+            }
+            std::panic::resume_unwind(panic);
+        }
+        Ok(()) => cleaned.expect("cleanup of the cut-off output test"),
+    }
+}
+
+/// A cut-off output's `unavailable` record starts inside the reserve its slot keeps back and
+/// runs under the slot's end, not the pass's expired deadline. No clock decides it: another
+/// connection holds the output's artifact row, so the pass waits for its lock until its deadline,
+/// and the record then waits for the same lock until the slot's end. The record reports its start
+/// (`test_hooks::observe_record_attempts`) with the backend its transaction runs on, and the
+/// shared lock probe then shows that backend blocked by the fixture's blocker, besides the pass's.
+/// The pass and the record drop their requests while queued, and a backend queued on a row lock
+/// does not notice a closed socket, so both are still in the queue while the blocker holds; the
+/// test looks once the run is over, with no sampling. A slot with no reserve, or a record given
+/// the pass's deadline, never starts the record, and a second `verify_version` in its place never
+/// reports (#244, #328). Where the record's wait ends is checked in
+/// `a_cut_off_outputs_record_is_cut_at_its_slots_end`.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_cut_off_output_gets_its_reserve_to_record_unavailable(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let env = patient(opts, conn).await;
+    let (mut holder, holder_pid, src) = output_with_blocker(&env).await;
     let ex = fake(&[&src]);
     // One output, so its slot is the whole window: the pass ends 2 s before it (the reserve).
     let timed = pass::PassEnv {
@@ -328,7 +339,6 @@ async fn a_cut_off_output_gets_its_reserve_to_record_unavailable(
         probe, "0",
         "a server that probes dead clients ends queued backends early"
     );
-    // Cleanup runs on every path, a failed assertion or a panic included.
     let body = async {
         let (tx, mut attempts) = tokio::sync::mpsc::unbounded_channel();
         let run = pass::test_hooks::observe_record_attempts(
@@ -344,11 +354,6 @@ async fn a_cut_off_output_gets_its_reserve_to_record_unavailable(
                 panic!("the run ended ({ended:?}) without the record taking its lock")
             }
         };
-        // The deadline the record was handed, not the time the caller resumed.
-        assert_eq!(
-            attempt.deadline, timed.deadline,
-            "the record of the cut-off output was not given the slot's end"
-        );
         // The record's wait ends with the slot. This bound only turns a record that ignores its
         // deadline (it would wait out the 600 s lock timeout) into a failure that names it.
         let outcomes = tokio::time::timeout(std::time::Duration::from_secs(60), run)
@@ -358,20 +363,88 @@ async fn a_cut_off_output_gets_its_reserve_to_record_unavailable(
         // The lock never came, so the record could not commit: the pass leaves no outcome.
         assert!(outcomes.is_empty(), "{outcomes:?}");
         // The record's own backend is blocked by the fixture's blocker, as is the pass's.
-        let blocked = wait_until_blocked(&env.pool, holder_pid, attempt.backend_pid).await;
+        let blocked = crate::support::locks::wait_until_backend_blocked_on(
+            &env.pool,
+            holder_pid,
+            attempt.backend_pid,
+        )
+        .await;
         assert!(
             blocked.len() >= 2,
             "the pass's wait is missing beside the record's {}: {blocked:?}",
             attempt.backend_pid
         );
     };
-    let result = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(body)).await;
-    release_and_drain(&env.pool, &mut holder).await;
-    if let Err(panic) = result {
-        std::panic::resume_unwind(panic);
-    }
+    with_cleanup(&env, &mut holder, body).await;
     holder.close().await.unwrap();
     close(&env).await;
+}
+
+/// The record's wait is cut at the slot's end, to the millisecond. The record reports its start
+/// and then waits forever without touching the database, so the only thing that can end it is the
+/// deadline it is bounded by. Time is paused at that point and moved to just before the slot's
+/// end, where the run is still going, and past it, where it has ended with no outcome. A bound
+/// moved either way, at the call or in the enforcement, fails one of the two steps.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_cut_off_outputs_record_is_cut_at_its_slots_end(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) {
+    let env = patient(opts, conn).await;
+    let (mut holder, _, src) = output_with_blocker(&env).await;
+    let ex = fake(&[&src]);
+    let timed = pass::PassEnv {
+        deadline: Some(tokio::time::Instant::now() + std::time::Duration::from_secs(10)),
+        lock_timeout: std::time::Duration::from_secs(600),
+        ..env.env(&ex)
+    };
+    let body = async {
+        let (tx, mut attempts) = tokio::sync::mpsc::unbounded_channel();
+        let run =
+            pass::test_hooks::stall_record_attempts(tx, pass::verify_run(&timed, RunId(env.f.run)));
+        tokio::pin!(run);
+        let attempt = tokio::select! {
+            biased;
+            attempt = attempts.recv() => attempt.expect("the record reported its start"),
+            ended = &mut run => {
+                panic!("the run ended ({ended:?}) without the record starting")
+            }
+        };
+        let slot_end = timed.deadline.unwrap();
+        assert_eq!(
+            attempt.deadline,
+            Some(slot_end),
+            "the record of the cut-off output was not given the slot's end"
+        );
+        // From here the run does no I/O, so time can stand still and be moved by hand.
+        tokio::time::pause();
+        let _resume = ResumeClock;
+        let ms = std::time::Duration::from_millis(1);
+        let left = slot_end.saturating_duration_since(tokio::time::Instant::now());
+        tokio::time::advance(left.saturating_sub(ms)).await;
+        assert!(
+            futures::poll!(run.as_mut()).is_pending(),
+            "the record of the cut-off output was cut before its slot's end"
+        );
+        tokio::time::advance(ms * 2).await;
+        let ended = futures::poll!(run.as_mut());
+        let std::task::Poll::Ready(outcomes) = ended else {
+            panic!("the record of the cut-off output outlived its slot's end");
+        };
+        assert!(outcomes.unwrap().is_empty());
+    };
+    with_cleanup(&env, &mut holder, body).await;
+    holder.close().await.unwrap();
+    close(&env).await;
+}
+
+/// Starts the clock again when dropped, so cleanup never runs on a frozen one.
+struct ResumeClock;
+
+impl Drop for ResumeClock {
+    fn drop(&mut self) {
+        tokio::time::resume();
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]
