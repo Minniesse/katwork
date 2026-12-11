@@ -333,17 +333,25 @@ fn a_sign_pair_is_the_two_words_beside_the_coordinator() {
 }
 
 #[test]
-fn post_words_start_at_the_value_only_in_a_value_first_source() {
+fn post_words_start_at_the_figure_in_both_layouts() {
     run(vec![
         // A source laid out "figure label": the label starts right after the value (R6c).
         ("F24", number("staff 5", "5 managers staff"), SUBJECT),
-        // A source laid out "label figure": the words after the figure are met wherever they
-        // stand in the figure's own side.
+        // A source laid out "label figure" keeps the base's post-word check: the claim's words
+        // after the figure start at the figure's unit end, so words in between hold it.
         (
             "label first",
             number(
                 "revenue 1,250 baht in Europe",
                 "revenue 1,250 baht last year in Europe",
+            ),
+            SUBJECT,
+        ),
+        (
+            "label first, words right after",
+            number(
+                "revenue 1,250 baht in Europe",
+                "revenue 1,250 baht in Europe",
             ),
             NUM,
         ),
