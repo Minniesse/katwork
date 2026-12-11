@@ -783,6 +783,21 @@ CASES = [
                                             '#[path = "docs/check.rs"]\nmod r#renamed_docs;\n',
                'crates/katwork/src/docs/check.rs': '#[test]\nfn alias_probe() {}\n'},
      'want': {'errors': ['docs/check.rs', 'path']}},
+    {'name': 'check fails on a path attribute written with a raw identifier', 'op': 'check',
+     'files': {'crates/katwork/src/lib.rs': 'pub mod agent;\npub mod auth;\npub mod db;\npub mod docs;\n'
+                                            '#[r#path = \"docs/check.rs\"]\nmod renamed_docs;\n',
+               'crates/katwork/src/docs/check.rs': '#[test]\nfn alias_probe() {}\n'},
+     'want': {'errors': ['docs/check.rs', 'path']}},
+    {'name': 'check fails safe on a cfg_attr path written with a raw identifier', 'op': 'check',
+     'files': {'crates/katwork/src/lib.rs': 'pub mod agent;\npub mod auth;\npub mod db;\npub mod docs;\n'
+                                            '#[cfg_attr(unix, r#path = \"docs/check.rs\")]\nmod renamed_docs;\n',
+               'crates/katwork/src/docs/check.rs': '#[test]\nfn alias_probe() {}\n'},
+     'want': {'errors': ['cannot compute', 'lib.rs']}},
+    {'name': 'check fails safe on a raw cfg_attr identifier', 'op': 'check',
+     'files': {'crates/katwork/src/lib.rs': 'pub mod agent;\npub mod auth;\npub mod db;\npub mod docs;\n'
+                                            '#[r#cfg_attr(unix, path = \"docs/check.rs\")]\nmod renamed_docs;\n',
+               'crates/katwork/src/docs/check.rs': '#[test]\nfn alias_probe() {}\n'},
+     'want': {'errors': ['cannot compute', 'lib.rs']}},
     {'name': 'check fails on a docs alias in a bin target, which the lib filter does not select', 'op': 'check',
      'files': {'crates/katwork/src/lib.rs': 'pub mod agent;\npub mod auth;\npub mod db;\npub mod docs;\n',
                'crates/katwork/src/main.rs': '#[path = "docs/check.rs"]\nmod docs;\n',
