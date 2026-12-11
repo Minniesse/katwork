@@ -20,6 +20,7 @@ use typst_pdf::Timestamp;
 mod ladder;
 mod typst_draw;
 
+use ladder::Request;
 pub use typst_draw::OwnPdf;
 
 use super::pdf_layer::StrayMarks;
@@ -863,15 +864,12 @@ fn data(
     fixed: &[usize],
     need: &BTreeMap<usize, Vec<f64>>,
 ) -> Result<(Vec<u8>, Vec<usize>), DocError> {
-    data_with(
-        content,
-        sources,
-        fixed,
-        need,
-        false,
-        &BTreeSet::new(),
-        &BTreeMap::new(),
-    )
+    let request = Request {
+        fixed: fixed.to_vec(),
+        need: need.clone(),
+        ..Request::default()
+    };
+    data_with(content, sources, &request)
 }
 
 /// `data`, with `whole` the footnote names are cut as main did (`thai_breaks_whole`), `keep` the
@@ -880,12 +878,16 @@ fn data(
 fn data_with(
     content: &DocContent,
     sources: &[CitationRow],
-    fixed: &[usize],
-    need: &BTreeMap<usize, Vec<f64>>,
-    whole: bool,
-    keep: &BTreeSet<(usize, usize)>,
-    tie: &BTreeMap<usize, Vec<f64>>,
+    request: &Request,
 ) -> Result<(Vec<u8>, Vec<usize>), DocError> {
+    let Request {
+        fixed,
+        need,
+        whole,
+        keep,
+        tie,
+    } = request;
+    let whole = *whole;
     let by_id: HashMap<CitationId, &CitationRow> =
         sources.iter().map(|row| (row.id, row)).collect();
     let written = WrittenContent::Doc(content.clone());
@@ -2203,7 +2205,7 @@ mod tests {
     /// The document a draw compiled, compiled again from its request (Typst is deterministic for
     /// one input; the PDF timestamp is set only at export).
     fn redraw(c: &DocContent, s: &[CitationRow], r: &Request) -> PagedDocument {
-        let (data, _) = data_with(c, s, &r.fixed, &r.need, r.whole, &r.keep, &r.tie).unwrap();
+        let (data, _) = data_with(c, s, r).unwrap();
         let _evict = EvictOnDrop;
         typst::compile::<PagedDocument>(&ReportWorld::new(data))
             .output

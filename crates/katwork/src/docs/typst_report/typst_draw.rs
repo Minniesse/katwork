@@ -59,11 +59,7 @@ impl Drawer for TypstDrawer<'_> {
     /// `place_claims`, against the same deadline scope that the product's budget reads.
     fn draw(&mut self, request: &Request, _budget: &dyn Budget) -> Outcome {
         let mut sight = Sight::default();
-        let mut seen = Scan::default();
-        let result = self.draw_into(request, &mut sight, &mut seen);
-        if let Err(error @ DocError::TooComplex("overflow" | "pages")) = &result {
-            sight.refit = seen.fallback(error);
-        }
+        let result = self.draw_into(request, &mut sight);
         Outcome { result, sight }
     }
 
@@ -100,15 +96,10 @@ impl TypstDrawer<'_> {
     /// backstops. `request.fixed` lists the groups whose tables the template gives every figure column only
     /// its widest piece; `request.need` the widths it gives the columns of the groups listed (`Scan::need`).
     /// Returns the PDF, what the reader found in it and where its claims are, and sets what the draw showed in `sight`.
-    fn draw_into(
-        &self,
-        request: &Request,
-        sight: &mut Sight,
-        seen: &mut Scan,
-    ) -> Result<Drawn, DocError> {
+    fn draw_into(&self, request: &Request, sight: &mut Sight) -> Result<Drawn, DocError> {
         // The compiled document and Typst's cache are gone before the claims are placed, as
         // they were before the ladder: the claim deadline checks run on the same heap.
-        let (bytes, extracted, order) = self.compile_and_read(request, sight, seen)?;
+        let (bytes, extracted, order) = self.compile_and_read(request, sight)?;
         let size = (text_lines(&extracted), extracted.pages.len());
         let claims = place_claims(
             &extracted,
@@ -126,23 +117,30 @@ impl TypstDrawer<'_> {
         })
     }
 
-    /// Compile, export and read back. It returns only bytes, text and order: the compiled document
-    /// and Typst's cache are gone when it returns, so no later step can keep them alive.
+    /// Compile, export and read back. It returns only bytes, text and order: the compiled document,
+    /// the full scan and Typst's cache are gone when it returns, so placement holds none of them.
+    /// What the scan found that the ladder keeps goes into `sight`, the refit of a refused layout
+    /// included.
     fn compile_and_read(
+        &self,
+        request: &Request,
+        sight: &mut Sight,
+    ) -> Result<(Vec<u8>, super::super::Extracted, Vec<usize>), DocError> {
+        let mut seen = Scan::default();
+        let result = self.compile_scanned(request, sight, &mut seen);
+        if let Err(error @ DocError::TooComplex("overflow" | "pages")) = &result {
+            sight.refit = seen.fallback(error);
+        }
+        result
+    }
+
+    fn compile_scanned(
         &self,
         request: &Request,
         sight: &mut Sight,
         seen: &mut Scan,
     ) -> Result<(Vec<u8>, super::super::Extracted, Vec<usize>), DocError> {
-        let (data, order) = data_with(
-            self.content,
-            self.sources,
-            &request.fixed,
-            &request.need,
-            request.whole,
-            &request.keep,
-            &request.tie,
-        )?;
+        let (data, order) = data_with(self.content, self.sources, request)?;
         let world = ReportWorld::new(data);
         let _evict = EvictOnDrop;
         let compiled = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
