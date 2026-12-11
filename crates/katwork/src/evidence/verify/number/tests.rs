@@ -98,3 +98,11 @@ fn pair_reference(
         })
         .collect()
 }
+
+/// The names stored in check details never change with a rename of the variant.
+#[test]
+fn per_names_are_the_stored_ones() {
+    assert_eq!(Per::Unit.name(), "unit");
+    assert_eq!(Per::Points.name(), "points");
+    assert_eq!(Per::Basis.name(), "basis_points");
+}
