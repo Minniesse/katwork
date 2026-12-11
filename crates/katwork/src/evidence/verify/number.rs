@@ -1217,24 +1217,32 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
             // Two complete readings of the same fact with other values hold the claim open: the
             // same owned label and post, whose own parts meet the claim's subject too.
             if eligible && let Some(i) = s.index {
+                // The fact a figure states: its owned label and post without the report's own
+                // words (`as reported`).
                 let key = |index: usize| -> Option<(String, String)> {
                     let sides = scan.part(index)?;
                     let text = |span: Option<(usize, usize)>| {
-                        span.map_or_else(String::new, |span| match_key(&scan.text(span)).text)
+                        span.map_or_else(String::new, |span| {
+                            steps(span.1.saturating_sub(span.0));
+                            bind::fact::without_reporting(&match_key(&scan.text(span)).text)
+                        })
                     };
                     Some((text(label_span(&sides)), text(post_span(&sides))))
                 };
                 let mine_key = key(i);
-                let conflict = sources
+                // Every other figure of the same fact is read, however many other figures lie
+                // between: the budget is spent on readings of this fact only, and a fact with
+                // more readings than the budget stays open.
+                let same_fact: Vec<(&Qty, usize)> = sources
                     .iter()
                     .filter(|t| !t.ambiguous && relate(&value, t) != Rel::Equal)
                     .filter_map(|t| t.index.map(|j| (t, j)))
-                    .take(MAX_EQUAL_TRIED)
-                    .any(|(t, j)| {
-                        key(j) == mine_key && {
-                            let (met, joined, _) = part_met(t);
-                            met.is_ok() && joined.is_none()
-                        }
+                    .filter(|(_, j)| key(*j) == mine_key)
+                    .collect();
+                let conflict = same_fact.len() > MAX_EQUAL_TRIED
+                    || same_fact.iter().any(|(t, _)| {
+                        let (met, joined, _) = part_met(t);
+                        met.is_ok() && joined.is_none()
                     });
                 if conflict {
                     return vec![stopped(

@@ -31,6 +31,7 @@ pub(super) fn step() {
     steps(1);
 }
 
+pub(super) mod fact;
 mod gaps;
 pub(super) mod points;
 pub(super) use gaps::Through;
