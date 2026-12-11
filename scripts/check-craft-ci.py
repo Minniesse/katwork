@@ -13,8 +13,8 @@ read, resolve or classify is a violation. Rules:
 3. A job with `id-token: write`, `packages: write` or `write-all` (its own or inherited, also through
    a reusable workflow it calls) runs on a statically known runner of an approved pool: GitHub-hosted,
    or the publisher on its own pool. Never on a shared `agentos` runner or an unknown selector.
-   `id-token` is for the publisher and the hosted craft-fixture.yml signer (events pull_request,
-   workflow_dispatch and an exact push to main) only. A job that can write `packages`, and the
+   `id-token` is for the publisher and the hosted craft-fixture.yml signer (the job sign on
+   ubuntu-latest, on pull_request only, with the same-repository if) only. A job that can write `packages`, and the
    publisher, has the push-to-main `if` and its workflow has `on.push.branches: [main]` exactly
    (the ref comparison in an if is case-insensitive).
 4. When craft-image.yml has jobs it has a plain `publish` job (not a reusable call), and no other job
@@ -38,7 +38,7 @@ CRAFT_GROUP = "katwork-craft-build"
 CRAFT_JOBS = {"craft-image", "craft-sandbox", "xlsx-check"}
 SHARED_LABELS = {"self-hosted", "linux", "x64", "agentos"}
 PUBLISH_LABELS = {"self-hosted", "linux", "x64", "agentos-publish"}
-FIXTURE_EVENTS = {"pull_request", "workflow_dispatch", "push"}
+FIXTURE_IF = "github.event.pull_request.head.repo.full_name == github.repository"
 FORK_ROUTING = (
     "${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name"
     " == github.repository) && fromJSON('[\"self-hosted\",\"agentos\"]') || 'ubuntu-latest' }}"
@@ -51,11 +51,19 @@ HOSTED_LABEL = re.compile(
 
 
 class Strict(yaml.SafeLoader):
-    """SafeLoader that rejects a duplicate mapping key instead of keeping the last one."""
+    """SafeLoader that reads on/off/yes/no as strings (as GitHub does) and rejects a duplicate mapping key."""
+
+    yaml_implicit_resolvers = {
+        first: [(tag, rx) for tag, rx in rules if tag != "tag:yaml.org,2002:bool"]
+        for first, rules in yaml.SafeLoader.yaml_implicit_resolvers.items()
+    }
+
+
+Strict.add_implicit_resolver("tag:yaml.org,2002:bool", re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"), list("tTfF"))
 
 
 def _key(loader, node):
-    """A mapping key as GitHub reads it: a bare on/yes/true is its text, not a YAML 1.1 boolean."""
+    """A mapping key as its text, so true and false keys keep their spelling."""
     if isinstance(node, yaml.ScalarNode) and node.tag == "tag:yaml.org,2002:bool":
         return node.value
     return loader.construct_object(node, deep=True)
@@ -127,10 +135,6 @@ def push_main_only(ev):
     return isinstance(cfg, dict) and cfg.get("branches") == ["main"] and set(cfg) <= {"branches", "paths", "paths-ignore"}
 
 
-def fixture_events_ok(ev):
-    return ev is not None and set(ev) <= FIXTURE_EVENTS and ("push" not in ev or push_main_only(ev))
-
-
 def check_concurrency(where, conc, out):
     if conc is None:
         return None
@@ -174,8 +178,8 @@ def check_workflow(doc, name, root, out, inherited=None, stack=(), held=frozense
     group = check_concurrency(name, doc.get("concurrency"), out)
     if group is not None and norm(group) in held:
         out.append(f"{name}: its workflow group is one a caller already holds")
-    ev0 = events(doc)
-    if is_image and ev0 is not None and "workflow_call" in ev0:
+    ev = events(doc)
+    if is_image and ev is not None and "workflow_call" in ev:
         out.append(f"{name}: craft-image.yml must not be callable (the publisher is not reusable)")
     if is_image and jobs:
         if group != CRAFT_GROUP:
@@ -208,14 +212,16 @@ def check_workflow(doc, name, root, out, inherited=None, stack=(), held=frozense
             out.append(f"{where}: only the publish job of craft-image.yml may write id-token or packages")
         if "packages" in writes and str(body.get("if", "")).strip() != PUBLISH_IF:
             out.append(f"{where}: a job that can write packages needs the if: {PUBLISH_IF}")
-        ev = events(doc)
         if (is_publish or "packages" in writes) and not push_main_only(ev):
             out.append(f"{where}: needs on.push.branches: [main] exactly (no glob, no other push filter) in its workflow")
         if "id-token" in writes and not is_publish:
             if name != "craft-fixture.yml":
                 out.append(f"{where}: id-token authority is for the publisher and the craft-fixture.yml signer only")
-            elif not fixture_events_ok(ev):
-                out.append(f"{where}: craft-fixture.yml may run only on pull_request, workflow_dispatch and a push to main")
+            else:
+                if ev is None or set(ev) != {"pull_request"}:
+                    out.append(f"{where}: the craft-fixture.yml signer may run only on pull_request")
+                if job != "sign" or body.get("runs-on") != "ubuntu-latest" or str(body.get("if", "")).strip() != FIXTURE_IF:
+                    out.append(f"{where}: the craft-fixture.yml signer must be the job sign on ubuntu-latest with the if: {FIXTURE_IF}")
         if set(SIGNING) <= writes and not is_publish:
             out.append(f"{where}: only the publisher may hold both packages and id-token authority")
         if is_publish and "uses" in body:
@@ -252,8 +258,11 @@ def check_call(where, uses, root, perms, out, stack, held):
     if not callee or "/" in callee or "@" in callee or not path.is_file():
         out.append(f"{where}: a reusable workflow call must name a local workflow in {prefix} that can be checked")
         return
-    if callee in stack or len(stack) > 4:
-        out.append(f"{where}: a reusable workflow call chain loops or is too deep")
+    if callee in stack:
+        out.append(f"{where}: a reusable workflow call chain loops back to {callee}")
+        return
+    if len(stack) > 8:
+        out.append(f"{where}: a reusable workflow call chain is more than ten levels deep (GitHub allows ten with the caller)")
         return
     doc = load(path, out)
     if doc is not None:
