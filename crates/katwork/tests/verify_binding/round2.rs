@@ -486,7 +486,10 @@ fn a_sentence_opening_word_is_no_entity() {
 #[test]
 fn every_plus_sign_and_bidi_mark_is_read() {
     for sign in ["\u{2795}", "\u{fe62}", "\u{ff0b}"] {
-        for gap in ["", "\u{202e}", "\u{2064}", "\u{2066}"] {
+        for gap in [
+            "", "\u{202a}", "\u{202e}", "\u{2060}", "\u{2063}", "\u{2064}", "\u{2065}", "\u{2066}",
+            "\u{2069}", "\u{206f}", "\u{61c}", "\u{34f}", "\u{180b}", "\u{fe0f}", "\u{fff9}",
+        ] {
             let text = format!("sales decreased {sign}{gap}50%");
             never_passes(
                 &text,
