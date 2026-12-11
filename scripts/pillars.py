@@ -934,7 +934,7 @@ def self_test():
             argv = ['plan', base, 'HEAD']
         else:
             argv = ['local', base]
-        done = run(sys.executable, '-I', os.path.abspath(__file__), *argv)
+        done = run(sys.executable, '-I', '-B', os.path.abspath(__file__), *argv)
         if done.returncode != 0:
             return [f'exit {done.returncode}: {done.stderr.decode(errors="replace")[-300:]}']
         want = case['want']
