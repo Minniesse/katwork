@@ -1,8 +1,11 @@
 //! Claims that must never pass (review of PR #361, round 2): each is held or contradicted, and
 //! no figure check is `Supported`. Controls beside them still pass.
 use super::false_passes::{never_passes, passes};
-use super::harness::{derived, number_in, q};
-use katwork::evidence::claim::DeriveOp;
+use super::harness::{
+    Case, Want, cell_quoting, claim, derived, fmt, meets, number_cell, number_in, q, row,
+};
+use katwork::evidence::claim::{ClaimKind, DeriveOp};
+use katwork::evidence::verify::{Basis, CheckMethod};
 
 #[test]
 fn a_points_suffix_ends_at_a_boundary_after_a_long_gap() {
@@ -34,4 +37,106 @@ fn a_clipped_quote_keeps_the_blocks_points_reading() {
         "control: a quote of a complete suffix",
         number_in("margin 5 points", "margin 5 points", "margin 5 points."),
     );
+}
+
+#[test]
+fn a_spaced_sign_is_read_before_the_direction_is_compared() {
+    let change = |text: &str| {
+        derived(
+            text,
+            DeriveOp::PercentChange,
+            vec![q("sales 10"), q("sales 15")],
+        )
+    };
+    for sign in ["\u{2212}", "-", "\u{2013}", "\u{ff0d}"] {
+        for gap in [" ", "  ", ""] {
+            let text = format!("sales increased {sign}{gap}50%");
+            never_passes(&text, &change(&text));
+        }
+    }
+    // The same signs after a decrease word read as the change's own sign.
+    let fall = |text: &str| {
+        derived(
+            text,
+            DeriveOp::PercentChange,
+            vec![q("sales 10"), q("sales 5")],
+        )
+    };
+    passes(
+        "control: decreased, spaced minus",
+        fall("sales decreased \u{2212} 50%"),
+    );
+    passes("control: plain increase", change("sales increased 50%"));
+}
+
+#[test]
+fn a_zero_change_has_no_direction() {
+    let flat = |text: &str| {
+        derived(
+            text,
+            DeriveOp::PercentChange,
+            vec![q("sales 10"), q("sales 10")],
+        )
+    };
+    for text in ["sales increased 0%", "sales decreased 0%", "sales rose 0%"] {
+        never_passes(text, &flat(text));
+    }
+    passes("control: an unsigned zero change", flat("sales 0%"));
+}
+
+#[test]
+fn an_operand_without_a_unit_is_no_unit_to_borrow() {
+    let total = |a: &str, b: &str, text: &str| derived(text, DeriveOp::Sum, vec![q(a), q(b)]);
+    for (a, b) in [
+        ("revenue 10 baht", "revenue 20"),
+        ("revenue 10", "revenue 20 baht"),
+    ] {
+        never_passes(a, &total(a, b, "revenue total 30 baht"));
+    }
+    passes(
+        "control: both operands state the unit",
+        total(
+            "revenue 10 baht",
+            "revenue 20 baht",
+            "revenue total 30 baht",
+        ),
+    );
+    passes(
+        "control: no operand states one",
+        total("revenue 10", "revenue 20", "revenue total 30"),
+    );
+}
+
+fn cell_claim(text: &str, quote: &str, format: &str) -> Case {
+    let c = fmt(row(number_cell("2.5"), "margin change"), format);
+    let mut c = c;
+    c.displayed = None;
+    Case {
+        id: format!("{text} / {quote} / {format}"),
+        claim: claim(ClaimKind::Number, text, vec![cell_quoting(quote, c)]),
+        want: Want::Held("scale_unstated"),
+        owner_value: None,
+    }
+}
+
+#[test]
+fn an_unquoted_unit_in_an_unreadable_format_is_no_scalar() {
+    // The literal is typed without quotes: the active section still shows `pp` after the
+    // number, so the cell is not a bare scalar.
+    for format in ["0.0E+00 pp", "0.0E+00 bps", "0.0E+00 \\p\\p"] {
+        for (text, quote) in [
+            ("margin change 2.5", "2.5"),
+            ("margin change 2.5 pp", "2.5"),
+        ] {
+            let case = cell_claim(text, quote, format);
+            meets(&case).unwrap();
+        }
+    }
+    // An exponent alone states nothing; the other section's literal is no decoy for 2.5.
+    let mut plain = cell_claim("margin change 2.5", "2.5", "0.0E+00");
+    plain.want = Want::Pass(CheckMethod::Number, Basis::Exact);
+    meets(&plain).unwrap();
+    let mut decoy = cell_claim("margin change 2.5", "2.5", "0.0E+00;0.0E+00 pp");
+    decoy.want = Want::Pass(CheckMethod::Number, Basis::Exact);
+    meets(&decoy).unwrap();
 }
