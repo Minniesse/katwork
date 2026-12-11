@@ -54,7 +54,7 @@ impl TrustedRoot {
     /// The reviewed public-good root compiled into the binary, and the image's own Cosign.
     pub fn embedded() -> Self {
         Self {
-            root_json: Vec::new(),
+            root_json: include_bytes!("../../../docker/sigstore-trusted-root.json").to_vec(),
             cosign: PathBuf::from("/usr/local/bin/cosign"),
         }
     }
@@ -220,6 +220,13 @@ pub fn verify_image(
 ) -> Result<ImageKind, VerifyError> {
     let text = fs::read(hashes)
         .map_err(|e| VerifyError::Malformed(format!("cannot read the inventory: {e}")))?;
+    // The list is authenticated first, over the bytes parsed below, so an unsigned list never
+    // drives the walk and the file cannot change between the check and the parse.
+    if let Some(bundle) = bundle {
+        verify_bundle_bytes(&text, bundle, root, IDENTITY, ISSUER)?;
+    } else if !allow_local {
+        return Err(VerifyError::Unsigned);
+    }
     let entries = parse_list(&text)?;
     for (digest, path) in &entries {
         if hash_listed(root_dir, path).as_deref() != Some(digest) {
@@ -234,14 +241,11 @@ pub fn verify_image(
     {
         return Err(VerifyError::Unlisted { path });
     }
-    match bundle {
-        Some(bundle) => {
-            verify_bundle(hashes, bundle, root, IDENTITY, ISSUER)?;
-            Ok(ImageKind::Signed)
-        }
-        None if allow_local => Ok(ImageKind::Local),
-        None => Err(VerifyError::Unsigned),
-    }
+    Ok(if bundle.is_some() {
+        ImageKind::Signed
+    } else {
+        ImageKind::Local
+    })
 }
 
 /// The only identity and issuer a production image may be signed by.
@@ -257,8 +261,29 @@ pub fn verify_bundle(
     identity: &str,
     issuer: &str,
 ) -> Result<(), VerifyError> {
+    let bytes = fs::read(list)
+        .map_err(|e| VerifyError::Signature(format!("cannot read the inventory: {e}")))?;
+    verify_bundle_bytes(&bytes, bundle, root, identity, issuer)
+}
+
+/// Cosign reads the blob and the root from anonymous files holding exactly the bytes in hand.
+fn verify_bundle_bytes(
+    blob: &[u8],
+    bundle: &Path,
+    root: &TrustedRoot,
+    identity: &str,
+    issuer: &str,
+) -> Result<(), VerifyError> {
     let sig = |why: String| VerifyError::Signature(why);
     let root_file = root_memfd(&root.root_json).map_err(|e| sig(format!("trusted root: {e}")))?;
+    let blob_file = match root_memfd(blob) {
+        Ok(fd) => fd,
+        Err(e) => {
+            // SAFETY: closing the descriptor opened above.
+            unsafe { libc::close(root_file) };
+            return Err(sig(format!("inventory: {e}")));
+        }
+    };
     let out = std::process::Command::new(&root.cosign)
         .env_clear()
         .args(["verify-blob", "--offline", "--trusted-root"])
@@ -271,11 +296,14 @@ pub fn verify_bundle(
             "--certificate-oidc-issuer",
             issuer,
         ])
-        .arg(list)
+        .arg(format!("/proc/self/fd/{blob_file}"))
         .stdin(std::process::Stdio::null())
         .output();
-    // SAFETY: closing the descriptor this function opened and no one else holds.
-    unsafe { libc::close(root_file) };
+    // SAFETY: closing the two descriptors this function opened and no one else holds.
+    unsafe {
+        libc::close(root_file);
+        libc::close(blob_file);
+    }
     let out = out.map_err(|e| sig(format!("cannot run cosign: {e}")))?;
     if out.status.success() {
         return Ok(());
