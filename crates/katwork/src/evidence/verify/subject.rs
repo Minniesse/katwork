@@ -589,6 +589,8 @@ pub(super) fn check(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::evidence::claim::ClaimKind;
+    use crate::evidence::verify::{CheckMethod, ClaimInput, RefQuality, ResolvedRef, check_claim};
 
     fn words(text: &str) -> Vec<String> {
         let ctx = crate::evidence::scan_ctx();
@@ -643,5 +645,130 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A claim of `kind` quoted against `source`, whole: whether a check of `method` is
+    /// `Supported`.
+    fn supported(kind: ClaimKind, method: CheckMethod, claim: &str, source: &str) -> bool {
+        let input = ClaimInput {
+            kind,
+            text: claim.into(),
+            cited: true,
+            derive: None,
+            refs: vec![ResolvedRef::Ok {
+                exact: source.into(),
+                block_text: source.into(),
+                quote_start: 0,
+                quote_end: source.chars().count() as u32,
+                unit_context: None,
+                cell: None,
+                sheet: None,
+                quality: RefQuality::Full,
+            }],
+        };
+        check_claim(&input, &crate::evidence::scan_ctx())
+            .iter()
+            .any(|o| o.method == method && o.verdict == CheckVerdict::Supported)
+    }
+
+    fn number_passes(claim: &str, source: &str) -> bool {
+        supported(ClaimKind::Number, CheckMethod::Number, claim, source)
+    }
+
+    fn date_passes(claim: &str, source: &str) -> bool {
+        supported(ClaimKind::Date, CheckMethod::Date, claim, source)
+    }
+
+    #[test]
+    fn thai_run_start_is_anchored() {
+        // F28c, F28d: a claim run inside a source run, not at its start, is another word.
+        assert!(!number_passes("บริหาร 1,250", "ค่าใช้จ่ายการบริหาร 1,250"));
+        assert!(!number_passes("ดิน 1,250", "ที่ดิน 1,250"));
+        // T19, and a closed list of whole-run prefixes: `ของ` and `จาก` yes, a coordinator no.
+        assert!(number_passes(
+            "รายได้ 1,250 ล้านบาท",
+            "บริษัทมีรายได้ 1,250 ล้านบาท"
+        ));
+        assert!(number_passes("รายได้ 1,250", "ของรายได้ 1,250"));
+        assert!(!number_passes("รายได้ 1,250", "และรายได้ 1,250"));
+        assert!(!number_passes("รายได้ 1,250", "หรือรายได้ 1,250"));
+    }
+
+    #[test]
+    fn thai_metric_end_is_anchored_date_end_is_not() {
+        // F12a, F12b: a figure's subject ends where the source's run ends.
+        assert!(!number_passes("รายได้ 1,250", "รายได้สุทธิ 1,250"));
+        assert!(!number_passes("กำไร 1,250", "กำไรขั้นต้น 1,250"));
+        // A date reading ends a run, with its marker.
+        assert!(number_passes("ยอดขาย 1,250", "ยอดขายปี 2567 1,250"));
+        // T22: a date's subject may end inside a source run.
+        assert!(date_passes("ประชุม 1 ต.ค. 2568", "ประชุมใหญ่ 1 ต.ค. 2568"));
+    }
+
+    #[test]
+    fn thai_anchor_reads_the_keyed_text() {
+        // #240: the writer's logical mark order passes against the typed order.
+        assert!(number_passes(
+            "ค่าน\u{0E49}\u{0E33} 12.5 บาท",
+            "ค่าน\u{0E33}\u{0E49} 12.5 บาท"
+        ));
+        assert!(number_passes(
+            "ค่าน\u{0E33}\u{0E49} 12.5 บาท",
+            "บริษัทมีค่าน\u{0E49}\u{0E33} 12.5 บาท"
+        ));
+    }
+
+    #[test]
+    fn hyphen_joins_a_compound() {
+        assert_eq!(words("cost-center 1,250"), ["cost-center"]);
+        // F13a: a word inside a compound is not the compound.
+        assert!(!number_passes("cost 1,250", "cost-center 1,250"));
+        assert!(number_passes("cost-center 1,250", "cost-center 1,250"));
+        // A hyphen between figures is a range, not a compound.
+        assert_eq!(words("revenue 1,250-1,300"), ["revenue"]);
+    }
+
+    #[test]
+    fn lowercase_letter_is_an_entity_only_after_a_capitalised_slot_noun() {
+        assert_eq!(
+            words("Entity a revenue 1,250 baht"),
+            ["entity a", "revenue"]
+        );
+        assert_eq!(
+            words("Entity A revenue 1,250 baht"),
+            ["entity a", "revenue"]
+        );
+        // T16b, T16d.
+        assert!(number_passes(
+            "Entity a revenue 1,250 baht",
+            "Entity A revenue 1,250 baht"
+        ));
+        assert!(number_passes(
+            "Entity a revenue 1,250 baht",
+            "Entity a revenue 1,250 baht"
+        ));
+        // F21: a lowercase `a` after a lowercase noun in the source is the article.
+        assert!(!number_passes(
+            "Entity a revenue was 1,250 baht",
+            "For our only operating entity a revenue figure of 1,250 baht was reported (Entity B)."
+        ));
+        // T21: a capitalised word that is no slot noun leaves `a` the article.
+        assert!(number_passes(
+            "Sales a year earlier were 1,250 million baht",
+            "Sales a year earlier were 1,250 million baht"
+        ));
+    }
+
+    #[test]
+    fn slot_letter_pairs_within_one_span() {
+        // F21b: `Entity` and `A` stand apart in the source; the claim's token is the pair.
+        assert!(!number_passes(
+            "Entity A revenue 1,250",
+            "Entity B Plan A revenue 1,250"
+        ));
+        assert!(number_passes(
+            "Entity A revenue 1,250",
+            "Plan B Entity A revenue 1,250"
+        ));
     }
 }
