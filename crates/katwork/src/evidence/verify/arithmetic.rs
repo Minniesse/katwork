@@ -6,8 +6,8 @@ use katwork_thai::{Ctx, Unit};
 use rust_decimal::Decimal;
 use serde_json::json;
 
-use super::bind::Group;
 use super::bind::sign::Sign;
+use super::bind::{Group, readings};
 use super::number::{self, ClaimSide, Compared, Per, Qty, round_to, settle, stopped};
 use super::scan::{self, Scan};
 use super::subject::{self, OP_WORDS, Source};
@@ -86,6 +86,11 @@ pub(super) fn check(
     if value.sign_held {
         return open("arithmetic_mismatch", json!({"reason": "direction"}));
     }
+    // A claim figure the scanner read with another reading (a Thai sign word) has no direction.
+    // (A lone dash only marks the figure ambiguous for a source, which keeps its own reading.)
+    if value.ambiguous && value.sign != Some(Sign::Dash) {
+        return open("number_ambiguous", json!({"reason": "claim_figure"}));
+    }
     let distinct: BTreeSet<u8> = derive.args.iter().copied().collect();
     if distinct.len() != derive.args.len() {
         return open("operand_missing", json!({"reason": "repeated_operand"}));
@@ -96,6 +101,7 @@ pub(super) fn check(
     let mut scans: Vec<Scan> = Vec::new();
     let mut sources: Vec<Source> = Vec::new();
     let mut operands: Vec<Qty> = Vec::new();
+    let mut entities: Vec<BTreeSet<String>> = Vec::new();
     for &arg in &derive.args {
         let index = usize::from(arg);
         let Some(r) = claim.refs.get(index).filter(|r| is_resolved(r)) else {
@@ -128,6 +134,7 @@ pub(super) fn check(
         }
         // The subject an operand holds is what its own anchor owns, never the rest of the quote
         // (a cell's value, which has no anchor, reads the whole ref).
+        let mut entity = BTreeSet::new();
         let source = match qty.index {
             None => scan.source.clone(),
             Some(at) => {
@@ -154,6 +161,8 @@ pub(super) fn check(
                 } else {
                     owned
                 };
+                entity = readings::entity_words(owned.iter().map(String::as_str));
+                entity.retain(|n| !side.subject.words.iter().any(|t| &t.text == n));
                 let fields: Vec<(&str, bool)> = owned.iter().map(|t| (t.as_str(), true)).collect();
                 let Ok(mut source) = Source::read(&fields, ctx) else {
                     return open("text_too_long", json!({"arg": arg}));
@@ -163,6 +172,7 @@ pub(super) fn check(
             }
         };
         operands.push(qty.clone());
+        entities.push(entity);
         sources.push(source);
         scans.push(scan);
     }
@@ -176,6 +186,16 @@ pub(super) fn check(
         DeriveOp::Share | DeriveOp::PercentChange => Some(&Unit::Percent),
         DeriveOp::Ratio => None,
     };
+    // A relative change or a share is a percent: a bare number is also an absolute change.
+    if matches!(derive.op, DeriveOp::Share | DeriveOp::PercentChange)
+        && value.per == Per::Unit
+        && value.unit.is_none()
+    {
+        return open(
+            "operand_units_differ",
+            json!({"reason": "percent_unstated"}),
+        );
+    }
     let claim_unit_differs = value.unit.as_ref().is_some_and(|u| Some(u) != expected);
     // One operand's unit is never lent to another, whatever the operation.
     if !units.is_empty() && operands.iter().any(|q| q.unit.is_none()) {
@@ -323,6 +343,11 @@ pub(super) fn check(
         miss.verdict = CheckVerdict::Inconclusive;
         miss
     });
+    // Every operand is about the same entity (`France 10` and `Germany 15` are no change), once
+    // the subject binds.
+    if met.is_ok() && entities.windows(2).any(|w| w[0] != w[1]) {
+        return open("number_ambiguous", json!({"reason": "operand_entities"}));
+    }
     let qualified = !side.counts.is_empty() || scans.iter().any(|s| !s.counts.is_empty());
     for scan in &scans {
         out.extend(number::field_qualifiers(&side.counts, scan));

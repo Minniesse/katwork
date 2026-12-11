@@ -61,6 +61,27 @@ fn long_dash(c: char) -> bool {
     )
 }
 
+/// Words that state a sign: a figure after one has no sign the scanner resolved.
+const SIGN_WORDS: [&str; 3] = ["minus", "negative", "\u{e25}\u{e1a}"];
+
+/// Whether a mark is one a rule reads: a letter or digit, a gap, ASCII punctuation or symbol, a
+/// currency symbol, a Thai letter or mark, a combining mark, general, Latin-1 or CJK punctuation and the full-width forms of those.
+/// A sign is read before this; any other mark (a math operator, an arrow, a dingbat) is a sign
+/// nobody classified, so a figure beside one has no sign to trust.
+fn classified(c: char) -> bool {
+    c.is_alphanumeric()
+        || c.is_ascii_punctuation()
+        || is_gap(c)
+        || matches!(
+            u32::from(c),
+            0x300..=0x36f | 0xa1..=0xa5 | 0xa7 | 0xa9 | 0xab | 0xae | 0xb0 | 0xb6 | 0xb7 | 0xbb | 0xbf | 0xd7 | 0xf7 | 0x66a
+                | 0xe00..=0xe7f | 0x2010..=0x2027 | 0x2030..=0x205e
+                | 0x20a0..=0x20cf | 0x2103 | 0x2109 | 0x3001..=0x3003 | 0x3008..=0x3011
+                | 0x3014..=0x301f | 0xff01..=0xff0f | 0xff1a..=0xff20 | 0xff3b..=0xff40
+                | 0xff5b..=0xff65 | 0xffe0..=0xffe6
+        )
+}
+
 /// Text that may stand between a sign and its figure or after the figure: no digit, no sign,
 /// no clause end (`.`, `;`, `,`, `:`).
 fn between(c: char) -> bool {
@@ -82,6 +103,9 @@ fn signed_beyond(before: &[char]) -> bool {
             return sign != Sign::Dash || !unit;
         }
         if !c.is_alphanumeric() && marks > 0 {
+            if !classified(c) {
+                return true;
+            }
             (marks, k) = (marks - 1, k - 1);
         } else if c.is_alphabetic() && unit {
             let run = before[..k]
@@ -98,6 +122,27 @@ fn signed_beyond(before: &[char]) -> bool {
             return false;
         }
     }
+}
+
+/// Whether the word before `before`'s end, across gaps, is a sign word (a Thai word may end a
+/// longer run of letters).
+fn sign_word(before: &[char]) -> bool {
+    let end = before
+        .iter()
+        .rposition(|c| !is_gap(*c))
+        .map_or(0, |i| i + 1);
+    let run = before[..end]
+        .iter()
+        .rev()
+        .take_while(|c| c.is_alphabetic())
+        .count();
+    let word: String = before[end - run..end]
+        .iter()
+        .collect::<String>()
+        .to_lowercase();
+    SIGN_WORDS
+        .iter()
+        .any(|w| word == *w || (!w.is_ascii() && word.ends_with(w)))
 }
 
 /// The widest stretch of such text a sign reaches across (a currency word, a mark, a unit).
@@ -137,11 +182,25 @@ pub(in crate::evidence::verify) fn bind(
         .any(|c| c.is_alphabetic());
     let after_figure = stop.is_some_and(|c| c.is_numeric() || c == '%') && !token_has_letter;
     let operator = count > 0 && after_figure;
+    // A mark no rule classifies, or a sign word the scanner did not read, stands before the figure.
+    let unresolved =
+        stop.is_some_and(|c| !classified(c)) || (!read_negative && sign_word(&before[..at]));
     // A sign, then marks or a unit word that are no gap (`−~50`, `−€50`, `−USD 50`), then the figure.
     let apart = count == 0 && stop.is_some() && signed_beyond(&before[..at]);
     // A minus after the figure and its unit (`50 baht −`), or a dash against it (`1,250.00-`).
     let rest = text.get(end..).unwrap_or_default();
-    let skipped = rest.iter().take_while(|c| between(**c)).take(REACH).count();
+    // The whole gap run is skipped, then at most REACH marks and letters; a mark no rule
+    // classifies in that stretch leaves the sign unresolved.
+    let (mut seen, mut skipped, mut mark) = (0, 0, false);
+    while let Some(&c) = rest.get(skipped) {
+        if is_gap(c) {
+            skipped += 1;
+        } else if between(c) && seen < REACH {
+            (mark, seen, skipped) = (mark || !classified(c), seen + 1, skipped + 1);
+        } else {
+            break;
+        }
+    }
     let trailing = rest.get(skipped).copied();
     let after = trailing.is_some_and(|c| {
         let next = rest[skipped + 1..].iter().find(|c| !is_gap(**c));
@@ -161,7 +220,12 @@ pub(in crate::evidence::verify) fn bind(
     Bound {
         sign: if operator { None } else { sign },
         flip: count == 1 && sign == Some(Sign::Minus) && !read_negative && !operator,
-        held: count > 1 || (count == 1 && read_negative && !operator) || apart || after,
+        held: unresolved
+            || mark
+            || count > 1
+            || (count == 1 && read_negative && !operator)
+            || apart
+            || after,
         loose_dash,
     }
 }

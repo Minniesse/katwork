@@ -1117,9 +1117,11 @@ mod tests {
             "Entity A revenue 1,250",
             "Entity B Plan A revenue 1,250"
         ));
+        // (`plan`, not `Plan`: a capitalised word the claim lacks beside the claim's `Entity`
+        // is a partial entity since round 4; this row tests the letter pairing only.)
         assert!(number_passes(
             "Entity A revenue 1,250",
-            "Plan B Entity A revenue 1,250"
+            "plan B Entity A revenue 1,250"
         ));
     }
 

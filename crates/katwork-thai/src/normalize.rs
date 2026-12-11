@@ -336,11 +336,13 @@ pub(crate) fn is_invisible(c: char) -> bool {
         || (c.is_control() && !c.is_whitespace() && !is_information_separator(c))
 }
 
-/// Whether `c` stands between a sign and its figure without reading as text: white space, any
-/// code point the normaliser deletes or turns into a space (`is_invisible`), the Hangul fillers
-/// and the Braille blank. The sign rule of the verifier reads a sign across such a gap.
+/// Whether `c` stands between a sign and its figure without reading as text: white space, the
+/// information separators, any code point the normaliser deletes or turns into a space
+/// (`is_invisible`), the Hangul fillers and the Braille blank. The sign rule of the verifier
+/// reads a sign across such a gap.
 pub fn is_gap(c: char) -> bool {
     c.is_whitespace()
+        || is_information_separator(c)
         || is_invisible(c)
         || matches!(
             c,

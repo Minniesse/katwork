@@ -523,6 +523,14 @@ const BASELINE: &str = include_str!("data/verify_probes_2ae830c.txt");
 /// probe adds it here in the same commit. At merge this is the table of every changed probe.
 const CHANGED_PROBES: &[(&str, &str)] = &[
     (
+        "X-S10",
+        "a mark no rule classifies (an arrow) beside a figure leaves its sign unresolved: held as number_ambiguous before the subject is read",
+    ),
+    (
+        "CX2a",
+        "a change claimed in percentage points, not percent, is held as operand_units_differ (percent_unstated) before the subject is read",
+    ),
+    (
         "M18",
         "another figure that reads as the claim's fact (an owned label meeting the claim's words, not in its list) holds the claim open (number_ambiguous), whatever words the label carries",
     ),

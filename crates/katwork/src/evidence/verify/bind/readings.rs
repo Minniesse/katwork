@@ -34,6 +34,57 @@ pub(in crate::evidence::verify) fn capitalised(
         .collect()
 }
 
+/// The entity words of some texts: their capitalised words that are no period code (a digit)
+/// no acronym or currency code (`THB`, `FY`) and no month.
+pub(in crate::evidence::verify) fn entity_words<'a>(
+    texts: impl Iterator<Item = &'a str>,
+) -> BTreeSet<String> {
+    const MONTHS: [&str; 12] = [
+        "january",
+        "february",
+        "march",
+        "april",
+        "may",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "december",
+    ];
+    let words = texts
+        .flat_map(|t| t.split(|c: char| !c.is_alphanumeric()))
+        .filter(|w| !w.chars().any(char::is_numeric) && w.chars().any(char::is_lowercase));
+    capitalised(words.map(str::to_owned))
+        .into_iter()
+        .filter(|w| !MONTHS.contains(&w.as_str()))
+        .collect()
+}
+
+/// Whether the claim names part of the figure's entity: a capitalised word of the claim is one of
+/// the figure's, and the figure holds another entity word that is no place and no word the
+/// claim holds (`Guinea` against `Papua New Guinea`).
+pub(in crate::evidence::verify) fn partial(
+    claim: &BTreeSet<String>,
+    texts: &[String],
+    own: impl Fn(&String) -> bool,
+) -> bool {
+    let figure = entity_words(texts.iter().map(String::as_str));
+    let extra = figure.iter().filter(|n| !own(n) && !claim.contains(*n));
+    !claim.is_disjoint(&figure) && places(extra.cloned().collect()).is_none()
+}
+
+/// Who the figure with these label and post `texts` is about: the places they name, `None` when
+/// a capitalised word that is not the claim's is no place.
+pub(in crate::evidence::verify) fn identity(
+    texts: &[String],
+    own: impl Fn(&String) -> bool,
+) -> Option<BTreeSet<String>> {
+    let names = capitalised(texts.iter().cloned());
+    places(names.into_iter().filter(|n| !own(n)).collect())
+}
+
 /// The places `names` hold: `None` when any of them is no listed place, the identity then being
 /// unresolved.
 pub(in crate::evidence::verify) fn places(names: BTreeSet<String>) -> Option<BTreeSet<String>> {

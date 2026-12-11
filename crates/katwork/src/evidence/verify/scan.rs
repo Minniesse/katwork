@@ -306,6 +306,19 @@ impl Scan<'_> {
             .collect()
     }
 
+    /// The words a figure's sides hold before and after it (label and post), for who it is about.
+    pub fn sides_text(&self, sides: &Sides) -> Vec<String> {
+        let spans = [sides.label_span(), sides.post_span()]
+            .into_iter()
+            .flatten();
+        spans
+            .map(|span| {
+                bind::steps(span.1.saturating_sub(span.0));
+                self.text(span)
+            })
+            .collect()
+    }
+
     /// The owner detail of the quote figure at `index` (`None`: a cell's value); `null` when it
     /// has no located sides.
     pub fn owner_at(&self, index: Option<usize>) -> Value {
