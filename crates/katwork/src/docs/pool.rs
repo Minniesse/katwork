@@ -735,10 +735,12 @@ mod tests {
         let (release, hold) = mpsc::channel::<()>();
         let call = pool.run(WorkspaceId::new(), &cancel, None, move |_| {
             let _ = in_tx.send(());
-            let _ = go_rx.recv_timeout(WAIT);
+            // Waits for the controller's signal (or for its sender to drop): a timeout here could end
+            // the wait before the clock moved.
+            let _ = go_rx.recv();
             let _ = res_tx.send(deadline::check());
             // Held, so that the call is not yet answered by this job's result.
-            let _ = hold.recv_timeout(WAIT);
+            let _ = hold.recv();
             Ok(())
         });
         let mut call = std::pin::pin!(call);

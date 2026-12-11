@@ -427,7 +427,7 @@ mod tests {
         cell::{Cell, RefCell},
         collections::VecDeque,
         rc::Rc,
-        sync::Arc,
+        sync::{Arc, mpsc},
         time::Duration,
     };
 
@@ -960,6 +960,9 @@ mod tests {
 
     fn manual_pool() -> (DocPool, Arc<ManualClock>) {
         let clock = Arc::new(ManualClock::new());
+        // An hour ahead of the host's clock: a job whose deadline were read on the host's clock
+        // would not reach it inside any bound of these tests.
+        clock.advance(Duration::from_secs(3600));
         let limits = DocLimits {
             call_timeout: Duration::from_secs(60),
             ..DocLimits::default()
@@ -970,9 +973,16 @@ mod tests {
         )
     }
 
-    /// Holds the draw: says so on `held`, then returns once the budget runs out.
-    fn hold(held: oneshot::Sender<()>, budget: &dyn Budget) -> Outcome {
+    /// Holds the draw: says so on `held`, waits until the controller has seen the pool's answer
+    /// and releases it (or is gone), then returns once the budget runs out. Until then the job
+    /// cannot end by itself, so the answer the controller sees is the pool's, not the job's.
+    fn hold(
+        held: oneshot::Sender<()>,
+        release: &mpsc::Receiver<()>,
+        budget: &dyn Budget,
+    ) -> Outcome {
         let _ = held.send(());
+        let _ = release.recv();
         loop {
             if let Err(error) = budget.check() {
                 return refused(error, Sight::default());
@@ -984,6 +994,7 @@ mod tests {
     /// `Scoped`, holding at its first offer (after the job's first answer, before its retry).
     struct HoldOnFirstOffer {
         held: Cell<Option<oneshot::Sender<()>>>,
+        release: mpsc::Receiver<()>,
     }
 
     impl Budget for HoldOnFirstOffer {
@@ -994,7 +1005,7 @@ mod tests {
         fn offer(&self, best: &Result<Rendered, DocError>) {
             Scoped.offer(best);
             if let Some(held) = self.held.take() {
-                let _ = hold(held, &Scoped);
+                let _ = hold(held, &self.release, &Scoped);
             }
         }
     }
@@ -1012,6 +1023,7 @@ mod tests {
     fn scripted_job(
         hold_at: Hold,
         held: oneshot::Sender<()>,
+        release: mpsc::Receiver<()>,
     ) -> impl FnOnce(&DocLimits) -> Result<Rendered, DocError> + Send + 'static {
         move |_| {
             let log = new_log();
@@ -1020,7 +1032,7 @@ mod tests {
                 Hold::Retry => {
                     let mut drawer = drawer
                         .step(|_, _| claim_failure((0, 0)))
-                        .step(move |_, budget| hold(held, budget));
+                        .step(move |_, budget| hold(held, &release, budget));
                     climb(&mut drawer, &Scoped)
                 }
                 Hold::FirstOffer => {
@@ -1029,6 +1041,7 @@ mod tests {
                         .step(|_, _| refused(DocError::Timeout, Sight::default()));
                     let budget = HoldOnFirstOffer {
                         held: Cell::new(Some(held)),
+                        release,
                     };
                     climb(&mut drawer, &budget)
                 }
@@ -1036,7 +1049,7 @@ mod tests {
                     let mut drawer = drawer
                         .offers_tie()
                         .step(|_, _| drawn(b"main", (10, 1), columns(0, &[1.0])))
-                        .step(move |_, budget| hold(held, budget));
+                        .step(move |_, budget| hold(held, &release, budget));
                     climb(&mut drawer, &Scoped)
                 }
             }
@@ -1051,11 +1064,12 @@ mod tests {
         act: impl FnOnce(),
     ) -> Result<Rendered, DocError> {
         let (held_tx, mut held_rx) = oneshot::channel::<()>();
+        let (release, release_rx) = mpsc::channel::<()>();
         let call = pool.run(
             WorkspaceId::new(),
             cancel,
             None,
-            scripted_job(hold_at, held_tx),
+            scripted_job(hold_at, held_tx, release_rx),
         );
         let mut call = std::pin::pin!(call);
         // The bound fails the test on a hang; it is no deadline anything asserts on.
@@ -1066,9 +1080,13 @@ mod tests {
             () = tokio::time::sleep(BOUND) => panic!("the draw was never held"),
         }
         act();
-        tokio::time::timeout(BOUND, call.as_mut())
+        let result = tokio::time::timeout(BOUND, call.as_mut())
             .await
-            .expect("the call did not return")
+            .expect("the call did not return");
+        // The pool has answered while the job was still held: now the job may go on, and stops at
+        // its next check.
+        drop(release);
+        result
     }
 
     #[tokio::test]
