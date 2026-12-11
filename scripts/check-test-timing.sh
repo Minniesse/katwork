@@ -842,6 +842,10 @@ SELF_TEST_CASES = [
     ('an unconditional pause excuses a wait in a nested branch', {'crates/x/tests/t.rs': 'async fn t(c: bool) {\n    tokio::time::pause();\n    if c {\n        tokio::time::sleep(LIMIT).await;\n    }\n}\n'}, 0),
     ('a pause import local to one test does not rename a helper of another', {'crates/x/tests/t.rs': 'fn a() {\n    use tokio::time::pause as reset_clock;\n    reset_clock();\n}\nfn reset_clock() {}\nfn b() {\n    reset_clock();\n    tokio::time::sleep(LIMIT).await;\n}\n'}, 1),
     ('a pause import local to its own test excuses that test', {'crates/x/tests/t.rs': 'fn a() {\n    use tokio::time::pause as freeze;\n    freeze();\n    tokio::time::sleep(LIMIT).await;\n}\n'}, 0),
+    ('a block-local Tokio Instant import does not hide a later std deadline', {'crates/x/tests/t.rs': 'use std::time::{Duration, Instant};\n#[tokio::test(start_paused = true)]\nasync fn t() {\n    {\n        use tokio::time::Instant;\n        let a = Instant::now() + LIMIT;\n    }\n    let b = Instant::now() + Duration::from_secs(30);\n}\n'}, 1),
+    ('an inner-block let does not make the outer Instant binding forgotten', {'crates/x/tests/t.rs': 'use std::time::Instant;\nfn t() {\n    let start = Instant::now();\n    {\n        let start = 2;\n        assert_eq!(start + 3, 5);\n    }\n    let d = start + LIMIT;\n}\n'}, 1),
+    ("importing a Tokio fn does not turn std::time into Tokio's", {'crates/x/tests/t.rs': 'use std::time;\nuse tokio::time::sleep;\n#[tokio::test(start_paused = true)]\nasync fn t() {\n    sleep(LIMIT).await;\n    let d = time::Instant::now() + LIMIT;\n}\n'}, 1),
+    ('importing tokio::time through self makes time:: the Tokio module', {'crates/x/tests/t.rs': 'use tokio::time::{self, sleep};\n#[tokio::test(start_paused = true)]\nasync fn t() {\n    sleep(LIMIT).await;\n    let d = time::Instant::now() + LIMIT;\n}\n'}, 0),
 ]
 
 
