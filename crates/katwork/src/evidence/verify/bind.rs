@@ -53,6 +53,8 @@ pub(super) struct Bindings {
     figures: Vec<Figure>,
     /// The index in `anchors` of each of `figures`.
     figure_anchor: Vec<usize>,
+    /// The first and last index in `figures` of the joined series each figure belongs to.
+    chain: Vec<(usize, usize)>,
     /// Clause separators for each set of weak separators a claim's label holds (see
     /// [`Through`]), by start.
     separators: [Vec<(usize, usize)>; 16],
@@ -564,23 +566,37 @@ pub(super) fn bind(
         })
         .collect();
     anchors.sort_by_key(|a| a.value.0);
-    let figure_anchor = figs
-        .iter()
-        .map(|f| {
-            let at = anchors
-                .iter()
-                .position(|a| a.kind == Kind::Figure { found: f.found })
-                .expect("every figure has an anchor");
-            steps(at + 1);
-            at
-        })
-        .collect();
+    // The anchor of each figure, in one pass over the anchors.
+    let mut anchor_of = vec![usize::MAX; numbers.len()];
+    for (at, a) in anchors.iter().enumerate() {
+        step();
+        if let Kind::Figure { found } = a.kind {
+            anchor_of[found] = at;
+        }
+    }
+    let figure_anchor: Vec<usize> = figs.iter().map(|f| anchor_of[f.found]).collect();
+    // The first and last figure of the joined series each figure belongs to, in two passes.
+    let joins = |k: usize| anchors[figure_anchor[k]].joins_next.is_some();
+    let mut chain: Vec<(usize, usize)> = (0..figs.len()).map(|k| (k, k)).collect();
+    for k in 1..figs.len() {
+        step();
+        if joins(k - 1) {
+            chain[k].0 = chain[k - 1].0;
+        }
+    }
+    for k in (0..figs.len().saturating_sub(1)).rev() {
+        step();
+        if joins(k) {
+            chain[k].1 = chain[k + 1].1;
+        }
+    }
     let separators = gaps::separator_sets(block, &covered, &lower, strong, &figs, &links);
     let mut bindings = Bindings {
         segments,
         anchors,
         figures: figs,
         figure_anchor,
+        chain,
         separators,
     };
     for i in 0..bindings.anchors.len() {

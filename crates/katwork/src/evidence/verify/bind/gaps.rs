@@ -392,15 +392,8 @@ impl Bindings {
             return None;
         }
         steps(1);
-        let (mut a, mut b) = (k, k);
-        while a > first && self.joins_next(a - 1).is_some() {
-            a -= 1;
-            step();
-        }
-        while b + 1 < hi && self.joins_next(b).is_some() {
-            b += 1;
-            step();
-        }
+        // The joined series of figure `k` within the clause.
+        let (a, b) = (self.chain[k].0.max(first), self.chain[k].1.min(hi - 1));
         let lead = Self::has_words(block, clause_start, figures[first].start);
         let trail = Self::has_words(block, figures[hi - 1].reach, clause_end);
         let previous = (a > first).then(|| figures[a - 1].reach);
@@ -433,9 +426,12 @@ impl Bindings {
             label: label.filter(|s| worded(*s)),
             figure: figure.filter(|s| worded(*s)),
             own,
-            group: (a..b)
-                .find_map(|j| self.joins_next(j))
-                .unwrap_or(Group::Standalone),
+            // Every figure of a joined series joins the next: the first one's joiner names it.
+            group: if a < b {
+                self.joins_next(a).unwrap_or(Group::Standalone)
+            } else {
+                Group::Standalone
+            },
             label_disputed: label_disputed.filter(|s| Self::has_words(block, s.0, s.1)),
             figure_disputed: figure_disputed.filter(|s| Self::has_words(block, s.0, s.1)),
             value_first: !lead && trail,
