@@ -29,7 +29,7 @@ GATES="$GATES patent-codecs h264 h264enc h264-decode h264-encode hevc hevcenc he
 # Apps whose Thai gate test must be pinned (Tasks 18-22 each add theirs).
 REQUIRE_THAI_GATE=""
 # The Task 13 forks with a checked scripts/katwork-profile.tsv. The others use no explicit features.
-PROFILE_APPS="wordcraft pdfcraft vectorcraft figcraft photocraft lightcraft effectcraft soundcraft"
+PROFILE_APPS="wordcraft pdfcraft deckcraft filmcraft vectorcraft figcraft photocraft lightcraft effectcraft soundcraft"
 
 check() {
   LC_ALL=C awk -v apps="$APPS" -v gates="$GATES" -v thai="$REQUIRE_THAI_GATE" \
@@ -131,8 +131,8 @@ check_profiles() {
 
 # check_profiles_dir <dir> [lock]: like check_profiles, with each profile read from <dir>/<app>.tsv.
 check_profiles_dir() {
-  echo "check-craft-lock: --check-profiles-dir is not implemented" >&2
-  return 1
+  check "$2" > /dev/null || { check "$2"; return 1; }
+  check "$2" "" "$1"
 }
 
 self_test() {
