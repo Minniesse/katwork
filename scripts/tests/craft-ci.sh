@@ -718,6 +718,60 @@ case_ 1 "a caller job holding the group its callee's workflow requests" heldcall
 good | sed 's/^on:$/on:\n  workflow_call:/' | tree callable
 case_ 1 "craft-image.yml that other workflows can call" callable "must not be callable"
 
+good | tree heldA
+put heldA r.yml <<'YML'
+name: r
+on: workflow_call
+permissions:
+  contents: read
+jobs:
+  y:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: katwork-craft-build
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - run: echo
+YML
+cat >> "$tmp/heldA/craft-image.yml" <<'YML'
+  calls:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/r.yml
+YML
+case_ 1 "a craft-image.yml job calling a workflow whose job requests the group craft-image.yml holds" heldA "already holds"
+good | tree heldB
+put heldB caller.yml <<'YML'
+name: caller
+on: push
+permissions:
+  contents: read
+jobs:
+  c:
+    concurrency:
+      group: shared-x
+      cancel-in-progress: false
+      queue: max
+    uses: ./.github/workflows/r.yml
+YML
+put heldB r.yml <<'YML'
+name: r
+on: workflow_call
+permissions:
+  contents: read
+jobs:
+  y:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: shared-x
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - run: echo
+YML
+case_ 1 "a caller job holding a group that a job in its callee requests" heldB "already holds"
+
 # A duplicate key is a parse error, so no fixture can pass or fail on a silently dropped key.
 good | tree dupkey
 sed -i 's/^      id-token: write$/      id-token: write\n      id-token: write/' "$tmp/dupkey/craft-image.yml"
