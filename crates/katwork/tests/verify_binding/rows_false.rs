@@ -173,6 +173,15 @@ pub(super) fn false_claims(o: &mut Out) {
         SUBJECT,
         &[("รายได้และต้นทุน 1,250", "รายได้คงที่และต้นทุน 1,250")],
     );
+    // A claim that skips a word of the source's label does not read the label across it.
+    o.numbers(
+        "TH-F14b",
+        SUBJECT,
+        &[
+            ("ที่ดิน อาคาร 1,250 บาท", "ที่ดิน คงที่ อาคาร 1,250 บาท"),
+            ("ขาย การตลาด 1,250 บาท", "ขาย คงที่ การตลาด 1,250 บาท"),
+        ],
+    );
     o.dates(
         "F15",
         SUBJECT,
@@ -311,8 +320,21 @@ pub(super) fn false_claims(o: &mut Out) {
             "Revenue fell! Operating costs 1,250 baht; payroll grew.",
         )],
     );
+    // A word after the year leaves it a quantity (`2024 print`), so the claim's period has no
+    // period of the source to meet; reading it as a year would pass these.
     o.numbers(
         "F11b",
+        Want::Held("subject_not_in_source"),
+        &[
+            ("ads 1,250 in 2024", "ads 1,250 in 2024 print publications"),
+            (
+                "revenue 1,250 in 2024",
+                "revenue 1,250 in 2024 print edition",
+            ),
+        ],
+    );
+    o.numbers(
+        "F11c",
         Want::Held("subject_not_in_source"),
         &[(
             "ads 1,250 in 2024",
