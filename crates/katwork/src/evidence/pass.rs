@@ -536,6 +536,7 @@ pub async fn record_unavailable(
     db::guarded(env.pool, async |conn| {
         let mut tx = conn.begin().await?;
         db::set_lock_timeout(&mut tx, env.lock_timeout).await?;
+        test_hooks::record_attempt(&mut tx, env.deadline).await;
         if let Some(f) = &env.fence {
             fence::check(&mut tx, f).await?;
         }
@@ -776,6 +777,85 @@ pub mod test_hooks {
     #[doc(hidden)]
     pub async fn pause_after_step_1<F: Future>(gate: Gate, fut: F) -> F::Output {
         AFTER_STEP_1.scope(gate, fut).await
+    }
+
+    /// What the `unavailable` write reports when it starts: the deadline it was given and the
+    /// backend its transaction runs on.
+    #[doc(hidden)]
+    #[derive(Clone, Copy, Debug)]
+    pub struct RecordAttempt {
+        pub deadline: Option<tokio::time::Instant>,
+        pub backend_pid: i32,
+    }
+
+    #[derive(Clone)]
+    struct RecordObserver {
+        tx: tokio::sync::mpsc::UnboundedSender<RecordAttempt>,
+        /// Called in the poll that reports, then the write waits forever.
+        freeze: Option<fn()>,
+    }
+
+    tokio::task_local! {
+        static RECORD_OBSERVER: RecordObserver;
+    }
+
+    /// Runs `fut` with the `unavailable` write reporting its start to `tx`, for it alone. Without
+    /// it the report is skipped, so nothing changes for a caller that does not observe.
+    #[doc(hidden)]
+    pub async fn observe_record_attempts<F: Future>(
+        tx: tokio::sync::mpsc::UnboundedSender<RecordAttempt>,
+        fut: F,
+    ) -> F::Output {
+        RECORD_OBSERVER
+            .scope(RecordObserver { tx, freeze: None }, fut)
+            .await
+    }
+
+    /// As `observe_record_attempts`, and the write then calls `freeze` and waits forever, all in
+    /// the poll that reports. A test passes `tokio::time::pause` there, so its paused clock sees
+    /// only the deadline that bounds the record, whatever the host does after the report. The
+    /// test resumes the clock.
+    #[doc(hidden)]
+    pub async fn freeze_at_record_attempts<F: Future>(
+        tx: tokio::sync::mpsc::UnboundedSender<RecordAttempt>,
+        freeze: fn(),
+        fut: F,
+    ) -> F::Output {
+        RECORD_OBSERVER
+            .scope(
+                RecordObserver {
+                    tx,
+                    freeze: Some(freeze),
+                },
+                fut,
+            )
+            .await
+    }
+
+    /// Without an observer this returns at once: no statement, no wait. With one it names the
+    /// backend with a statement of its own, after the write's own statements.
+    pub(super) async fn record_attempt(
+        conn: &mut sqlx::PgConnection,
+        deadline: Option<tokio::time::Instant>,
+    ) {
+        let Ok(observer) = RECORD_OBSERVER.try_with(Clone::clone) else {
+            return;
+        };
+        let backend_pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(conn)
+            .await
+            .expect("the backend pid of an observed record");
+        if let Some(freeze) = observer.freeze {
+            freeze();
+        }
+        // A closed channel means the observer is gone; the write goes on regardless.
+        let _ = observer.tx.send(RecordAttempt {
+            deadline,
+            backend_pid,
+        });
+        if observer.freeze.is_some() {
+            std::future::pending::<()>().await;
+        }
     }
 
     /// Runs `fut` with a pause after step 2 (the sources read and bound), for it alone.
