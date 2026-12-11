@@ -19,7 +19,11 @@ cleanup() {
   cat "$probe_log" || true
 }
 trap 'cleanup; exit "$status"' EXIT
-trap 'status=143; exit 143' TERM
-trap 'status=130; exit 130' INT
-"$@"
-status=$?
+trap 'status=143; kill "$cmd_pid" 2>/dev/null; exit 143' TERM
+trap 'status=130; kill "$cmd_pid" 2>/dev/null; exit 130' INT
+# Background plus `wait`: a signal runs its trap at once instead of after the command ends.
+# `|| status=$?` keeps the command's status when errexit is inherited (SHELLOPTS).
+cmd_pid=
+"$@" &
+cmd_pid=$!
+wait "$cmd_pid" || status=$?
