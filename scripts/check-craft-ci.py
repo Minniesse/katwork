@@ -1,13 +1,22 @@
 #!/usr/bin/env python3
 """Check the workflow rules for the Craft image: python3 -IB scripts/check-craft-ci.py [workflows-dir].
 
-Prints one line per violation and exits 1 if there is any. Rules:
-1. No concurrency block may cancel runs (`cancel-in-progress` must be literally false).
-2. A craft concurrency group (`katwork-craft*`) uses `queue: max`. craft-image.yml with jobs has one,
-   and so does any job named craft-image, craft-sandbox or xlsx-check.
-3. Only the `publish` job of craft-image.yml names the `agentos-publish` runner label. Its runs-on is
-   exactly [self-hosted, agentos-publish] and its if is exactly the push-to-main condition.
-4. A job that can write id-token or packages never runs on a shared `agentos` runner.
+Prints one line per violation and exits 1 if there is any. It fails closed: a file or value it cannot
+read, resolve or classify is a violation. Rules:
+1. Every concurrency block (workflow or job level, any file) has `cancel-in-progress` not true and
+   `queue: max`, so no run is cancelled by a newer one. A group starting `katwork-craft` is
+   exactly `katwork-craft-build`; craft-image.yml has it at workflow level, and a job named
+   craft-image, craft-sandbox or xlsx-check outside that file has it at job level.
+2. Runner labels are compared case-insensitively. A selector that can match the `agentos-publish`
+   pool (including `[self-hosted]`) belongs only to the `publish` job of craft-image.yml, which has
+   runs-on exactly [self-hosted, agentos-publish] and an if exactly the push-to-main condition.
+3. A job with `id-token: write`, `packages: write` or `write-all` (its own or inherited, also through
+   a reusable workflow it calls) runs on a statically known runner of an approved pool: GitHub-hosted,
+   or the publisher on its own pool. Never on a shared `agentos` runner or an unknown selector.
+   A job that can write `packages` has the push-to-main `if`.
+4. When craft-image.yml has jobs it has a `publish` job, and no other job there has signing or
+   package authority.
+5. A runs-on expression is accepted only in the one fixed fork-routing form ci.yml uses.
 """
 import json
 from pathlib import Path
@@ -18,65 +27,166 @@ import yaml
 
 PUBLISH_IF = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
 PUBLISH_RUNS_ON = ["self-hosted", "agentos-publish"]
+CRAFT_GROUP = "katwork-craft-build"
 CRAFT_JOBS = {"craft-image", "craft-sandbox", "xlsx-check"}
-SHARED = re.compile(r"agentos(?!-publish)")
+SHARED_LABELS = {"self-hosted", "linux", "x64", "agentos"}
+PUBLISH_LABELS = {"self-hosted", "linux", "x64", "agentos-publish"}
+FORK_ROUTING = (
+    "${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name"
+    " == github.repository) && fromJSON('[\"self-hosted\",\"agentos\"]') || 'ubuntu-latest' }}"
+)
 SIGNING = ("id-token", "packages")
 
 
-def writes_signing(perms):
-    if perms == "write-all":
-        return True
-    return isinstance(perms, dict) and any(perms.get(k) == "write" for k in SIGNING)
+class Strict(yaml.SafeLoader):
+    """SafeLoader that rejects a duplicate mapping key instead of keeping the last one."""
 
 
-def check_concurrency(where, conc, need_queue, out):
+def _mapping(loader, node, deep=False):
+    seen = set()
+    for key_node, _ in node.value:
+        key = loader.construct_object(key_node, deep=True)
+        if key in seen:
+            raise yaml.YAMLError(f"duplicate key {key!r}")
+        seen.add(key)
+    return loader.construct_mapping(node, deep)
+
+
+Strict.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping)
+
+
+def signing_writes(perms):
+    """The set of id-token / packages the permissions can write."""
+    if isinstance(perms, str):
+        return set(SIGNING) if perms.strip().lower() == "write-all" else set()
+    if isinstance(perms, dict):
+        return {k for k in SIGNING if any(str(a).lower() == k and str(v).lower() == "write" for a, v in perms.items())}
+    return set()
+
+
+def runner_pools(runs_on):
+    """The pools a runs-on can reach: a set of shared, publish, hosted, other; None if not statically known."""
+    if isinstance(runs_on, dict) and "group" not in runs_on:
+        runs_on = runs_on.get("labels")
+    if isinstance(runs_on, str):
+        runs_on = [runs_on]
+    if not isinstance(runs_on, list) or not runs_on or not all(isinstance(x, str) for x in runs_on):
+        return None
+    if any("${{" in x for x in runs_on):
+        return None
+    labels = {x.strip().lower() for x in runs_on}
+    if "self-hosted" not in labels:
+        return {"hosted"}
+    pools = set()
+    if labels <= SHARED_LABELS or "agentos" in labels:
+        pools.add("shared")
+    if labels <= PUBLISH_LABELS or "agentos-publish" in labels:
+        pools.add("publish")
+    return pools or {"other"}
+
+
+def check_concurrency(where, conc, out):
     if conc is None:
-        return
+        return None
     if isinstance(conc, str):
         conc = {"group": conc}
     if not isinstance(conc, dict):
         out.append(f"{where}: concurrency is not a mapping or a group name")
-        return
+        return None
     if conc.get("cancel-in-progress", False) is not False:
         out.append(f"{where}: cancel-in-progress must be false")
-    craft = str(conc.get("group", "")).startswith("katwork-craft")
-    if (craft or need_queue) and conc.get("queue") != "max":
-        out.append(f"{where}: a craft concurrency group needs queue: max")
+    if conc.get("queue") != "max":
+        out.append(f"{where}: a concurrency block needs queue: max")
+    group = conc.get("group")
+    if str(group).lower().startswith("katwork-craft") and group != CRAFT_GROUP:
+        out.append(f"{where}: a craft concurrency group must be exactly {CRAFT_GROUP}")
+    return group
 
 
-def check_file(path, out):
-    name = path.name
+def load(path, out):
     try:
-        doc = yaml.safe_load(path.read_text())
-    except (OSError, yaml.YAMLError) as e:
-        out.append(f"{name}: cannot read: {e}")
-        return
+        doc = yaml.load(path.read_text(), Loader=Strict)
+    except (OSError, yaml.YAMLError, TypeError) as e:
+        out.append(f"{path.name}: cannot read: {e}")
+        return None
     if not isinstance(doc, dict):
-        out.append(f"{name}: not a workflow mapping")
-        return
+        out.append(f"{path.name}: not a workflow mapping")
+        return None
+    if not isinstance(doc.get("jobs") or {}, dict):
+        out.append(f"{path.name}: jobs is not a mapping")
+        return None
+    return doc
+
+
+def check_workflow(doc, name, root, out, inherited=None, stack=()):
     jobs = doc.get("jobs") or {}
     is_image = name == "craft-image.yml"
-    check_concurrency(f"{name}", doc.get("concurrency"), is_image and bool(jobs), out)
-    if is_image and jobs and doc.get("concurrency") is None:
-        out.append(f"{name}: needs a concurrency block")
+    group = check_concurrency(name, doc.get("concurrency"), out)
+    if is_image and jobs:
+        if group != CRAFT_GROUP:
+            out.append(f"{name}: needs a concurrency block with group {CRAFT_GROUP}")
+        if "publish" not in jobs:
+            out.append(f"{name}: needs the protected publish job")
     for job, body in jobs.items():
         where = f"{name}:{job}"
+        if not isinstance(body, dict):
+            out.append(f"{where}: not a mapping")
+            continue
+        job_group = check_concurrency(where, body.get("concurrency"), out)
+        if body.get("concurrency") is not None and (is_image or job in CRAFT_JOBS) and job_group != CRAFT_GROUP:
+            out.append(f"{where}: a craft job's concurrency group must be {CRAFT_GROUP}")
+        if job in CRAFT_JOBS and not is_image and job_group != CRAFT_GROUP:
+            out.append(f"{where}: needs a job concurrency block with group {CRAFT_GROUP}")
+        if "permissions" in body:
+            perms = body["permissions"]
+        elif "permissions" in doc:
+            perms = doc["permissions"]
+        else:
+            perms = inherited
+        writes = signing_writes(perms)
+        is_publish = is_image and job == "publish"
+        if is_image and not is_publish and writes:
+            out.append(f"{where}: only the publish job of craft-image.yml may write id-token or packages")
+        if "packages" in writes and str(body.get("if", "")).strip() != PUBLISH_IF:
+            out.append(f"{where}: a job that can write packages needs the if: {PUBLISH_IF}")
+        if "uses" in body:
+            if writes:
+                check_call(where, body["uses"], root, perms, out, stack)
+            continue
         runs_on = body.get("runs-on")
-        text = json.dumps(runs_on)
-        check_concurrency(where, body.get("concurrency"), job in CRAFT_JOBS, out)
-        if job in CRAFT_JOBS and body.get("concurrency") is None and doc.get("concurrency") is None:
-            out.append(f"{where}: needs a concurrency block")
-        if "agentos-publish" in text:
-            if not (is_image and job == "publish"):
-                out.append(f"{where}: only the publish job of craft-image.yml may name agentos-publish")
-        if is_image and job == "publish":
+        approved = isinstance(runs_on, str) and runs_on.strip() == FORK_ROUTING
+        pools = {"shared", "hosted"} if approved else runner_pools(runs_on)
+        if pools is None:
+            out.append(f"{where}: runs-on must be a static label list or the fixed fork-routing expression")
+            continue
+        if "publish" in pools and not is_publish:
+            out.append(f"{where}: only the publish job of craft-image.yml may select the agentos-publish runner pool")
+        if is_publish:
             if runs_on != PUBLISH_RUNS_ON:
                 out.append(f"{where}: runs-on must be exactly {PUBLISH_RUNS_ON}")
             if str(body.get("if", "")).strip() != PUBLISH_IF:
                 out.append(f"{where}: if must be exactly: {PUBLISH_IF}")
-        perms = body["permissions"] if "permissions" in body else doc.get("permissions")
-        if writes_signing(perms) and SHARED.search(text):
-            out.append(f"{where}: a job that can write id-token or packages must not run on agentos")
+        if writes:
+            if approved:
+                out.append(f"{where}: a job that can write id-token or packages needs a statically known runner")
+            elif pools != {"hosted"} and not (is_publish and pools == {"publish"}):
+                out.append(f"{where}: a job that can write id-token or packages must not run on agentos or any pool but GitHub-hosted (the publisher keeps its own)")
+
+
+def check_call(where, uses, root, perms, out, stack):
+    """A job that calls a reusable workflow with signing authority: check the callee under that authority."""
+    prefix = "./.github/workflows/"
+    callee = str(uses)[len(prefix):] if str(uses).startswith(prefix) else ""
+    path = root / callee
+    if not callee or "/" in callee or "@" in callee or not path.is_file():
+        out.append(f"{where}: a privileged call must name a local workflow in {prefix} that can be checked")
+        return
+    if callee in stack or len(stack) > 4:
+        out.append(f"{where}: a privileged call chain loops or is too deep")
+        return
+    doc = load(path, out)
+    if doc is not None:
+        check_workflow(doc, callee, root, out, inherited=perms, stack=(*stack, callee))
 
 
 def main(argv):
@@ -86,10 +196,13 @@ def main(argv):
         return 1
     out = []
     for path in sorted([*root.glob("*.yml"), *root.glob("*.yaml")]):
-        check_file(path, out)
-    for line in out:
+        doc = load(path, out)
+        if doc is not None:
+            check_workflow(doc, path.name, root, out)
+    lines = list(dict.fromkeys(out))
+    for line in lines:
         print(line)
-    return 1 if out else 0
+    return 1 if lines else 0
 
 
 if __name__ == "__main__":

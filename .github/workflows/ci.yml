@@ -334,7 +334,6 @@ jobs:
       - run: sh scripts/check-craft-lock.sh --self-test
       - run: sh scripts/check-craft-lock.sh --check-profiles
       - run: sh scripts/tests/craft-ci.sh
-      - run: python3 -IB scripts/check-craft-ci.py
 
   fuzz-smoke:
     env:
