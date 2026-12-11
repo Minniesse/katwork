@@ -552,6 +552,29 @@ CASES = [
      'paths': ['crates/katwork/src/docs/mod.rs', 'crates/katwork/src/db.rs', 'Cargo.lock', 'README.md',
                'mystery/blob.bin', 'crates/katwork/tests/docs_a.rs'],
      'want': {'which': ['docs', 'shared-core', 'full', 'smoke', 'none', 'docs']}},
+    {'name': 'a path with surrounding spaces is kept verbatim and matches no rule, so the run is full', 'op': 'plan',
+     'paths': [' README.md '],
+     'want': {'full': True, 'reasons_has': ['matches no pillar']}},
+    {'name': 'a whitespace-only path is not discarded', 'op': 'plan',
+     'paths': ['  '],
+     'want': {'full': True}},
+    {'name': 'a file a pillar owns beats the Markdown smoke rule (docs fixture manifest)', 'op': 'plan', 'real': True,
+     'paths': ['crates/katwork/tests/fixtures/docs/MANIFEST.md'],
+     'want': {'full': False, 'direct': ['docs']}},
+    {'name': 'which agrees: an owned Markdown file belongs to its pillar', 'op': 'which', 'real': True,
+     'paths': ['crates/katwork/tests/fixtures/docs/MANIFEST.md'],
+     'want': {'which': ['docs']}},
+    {'name': 'a change to scripts/smoke.sh runs the e2e job', 'op': 'plan', 'real': True,
+     'paths': ['scripts/smoke.sh'],
+     'want': {'jobs_has': ['e2e']}},
+    {'name': 'check fails on an aliased lib module with tests (path attribute into src)', 'op': 'check',
+     'files': {'crates/katwork/src/lib.rs': 'pub mod agent;\npub mod auth;\npub mod db;\npub mod docs;\n'
+                                            '#[path = "docs/check.rs"]\nmod renamed_docs;\n',
+               'crates/katwork/src/docs/check.rs': '#[test]\nfn alias_probe() {}\n'},
+     'want': {'errors': ['docs/check.rs', 'path']}},
+    {'name': 'check passes on a path attribute that points outside src', 'op': 'check',
+     'files': {'crates/katwork/src/db.rs': '#[cfg(test)]\n#[path = "../tests/support/mod.rs"]\nmod support;\n'},
+     'want': {'clean': True}},
     {'name': 'check passes on a mapped world', 'op': 'check',
      'want': {'clean': True}},
     {'name': 'check fails on a test file no pillar owns', 'op': 'check',
@@ -683,6 +706,8 @@ def self_test():
             with tempfile.TemporaryDirectory() as tmp:
                 root = pathlib.Path(tmp)
                 text = toml
+                if case.get('real'):
+                    text = open(os.path.join(os.path.dirname(HERE), 'ci/pillars.toml')).read()
                 for old, new in case.get('toml', []):
                     if old not in text:
                         raise AssertionError(f'fixture bug: {old!r} not in the world TOML')
@@ -690,7 +715,9 @@ def self_test():
                 for path, body in {**files, **case.get('files', {})}.items():
                     (root / path).parent.mkdir(parents=True, exist_ok=True)
                     (root / path).write_text(body)
-                ctx = build_context(str(root), meta_of(root), parse_config(text))
+                meta = {'workspace_root': str(root), 'workspace_members': [], 'packages': []} if case.get('real') \
+                    else meta_of(root)
+                ctx = build_context(str(root), meta, parse_config(text))
                 want, op, problems = case['want'], case['op'], []
                 if op == 'plan':
                     got = plan(ctx, case['paths'], case.get('labels', ()), case.get('event', ''))
