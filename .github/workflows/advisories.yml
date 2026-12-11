@@ -24,6 +24,8 @@ jobs:
           persist-credentials: false
       - name: Test advisory issue reporting
         run: /usr/bin/python3 -IB scripts/tests/advisory-report.py
+      - name: Test the lock sync script
+        run: bash scripts/tests/sync-locks.sh
       # Compare the merge base to the PR head, including both sides of renames.
       # GitHub's workflow paths filter examines only the first 300 changed files.
       - name: Check whether the PR changes dependencies or policy
