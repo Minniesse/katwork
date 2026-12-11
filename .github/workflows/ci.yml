@@ -333,6 +333,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: sh scripts/check-craft-lock.sh --self-test
       - run: sh scripts/check-craft-lock.sh --check-profiles
+      - run: sh scripts/tests/craft-ci.sh
+      - run: python3 -IB scripts/check-craft-ci.py
 
   fuzz-smoke:
     env:
