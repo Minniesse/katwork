@@ -68,13 +68,8 @@ def _mapping(loader, node, deep=False):
         if key in seen:
             raise yaml.YAMLError(f"duplicate key {key!r}")
         seen.add(key)
-    result = loader.construct_mapping(node, deep)
-    if True in result and "on" not in result and any(
-        isinstance(k, yaml.ScalarNode) and k.tag == "tag:yaml.org,2002:bool" and k.value.lower() == "on"
-        for k, _ in node.value
-    ):
-        result["on"] = result.pop(True)
-    return result
+    loader.flatten_mapping(node)
+    return {_key(loader, k): loader.construct_object(v, deep=deep) for k, v in node.value}
 
 
 Strict.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping)
