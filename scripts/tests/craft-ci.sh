@@ -479,6 +479,25 @@ case_ 1 "craft-image.yml whose jobs is a list" emptyjobs "jobs is not a mapping"
 good | sed '/^  build:/,/^  publish:/ s/^    permissions:$/    permissions: [read]\n    x-old:/' | sed '/^    x-old:/,/^      contents: read/d' | tree permlist
 case_ 1 "a job whose permissions is a list" permlist "permissions must be"
 
+# A privileged call cycle ends in a violation, not a crash.
+good | tree cycle
+put cycle loop.yml <<'YML'
+name: loop
+on: workflow_call
+permissions:
+  id-token: write
+jobs:
+  again:
+    uses: ./.github/workflows/loop.yml
+YML
+case_ 1 "a privileged reusable workflow that calls itself" cycle "loops or is too deep"
+
+# Permission names and values are compared without case.
+build_perm mixedperm "ID-Token: WRITE"
+case_ 1 "ID-Token: WRITE on a job running on agentos" mixedperm "must not run on agentos"
+good | sed '/^  build:/,/^  publish:/ s/^    permissions:$/    permissions: Write-All/;/^  build:/,/^  publish:/ { /^      contents: read$/d }' | tree mixedwa
+case_ 1 "permissions: Write-All on a job running on agentos" mixedwa "must not run on agentos"
+
 # A duplicate key is a parse error, so no fixture can pass or fail on a silently dropped key.
 good | tree dupkey
 sed -i 's/^      id-token: write$/      id-token: write\n      id-token: write/' "$tmp/dupkey/craft-image.yml"
