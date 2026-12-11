@@ -14,12 +14,13 @@ tree() {
   mkdir -p "$tmp/$1"
   cat > "$tmp/$1/craft-fixture.yml" <<'YML'
 name: fixture
-on: workflow_dispatch
+on: pull_request
 permissions:
   contents: read
   id-token: write
 jobs:
   sign:
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - run: echo sign
@@ -582,19 +583,46 @@ jobs:
       - run: echo
 YML
 case_ 1 "id-token: write granted at workflow level to an unrelated hosted job" oidcwf "id-token authority"
-oidctree fixpr "  pull_request:
-  workflow_dispatch:" craft-fixture.yml
-case_ 0 "the fixture signer on pull_request and workflow_dispatch" fixpr
-oidctree fixprt "  pull_request_target:" craft-fixture.yml
-case_ 1 "the fixture signer under pull_request_target" fixprt "craft-fixture.yml may run only on"
-oidctree fixwr "  workflow_run:
-    workflows: [ci]" craft-fixture.yml
-case_ 1 "the fixture signer under workflow_run" fixwr "craft-fixture.yml may run only on"
-oidctree fixpush "  push:" craft-fixture.yml
-case_ 1 "the fixture signer on a push to any branch" fixpush "craft-fixture.yml may run only on"
-oidctree fixmain "  push:
-    branches: [main]" craft-fixture.yml
-case_ 0 "the fixture signer on a push to main" fixmain
+# fixtree <name> <on block> [job] [runs-on] [if]: craft-fixture.yml as given, over the good tree (if "-" omits the if).
+fixtree() {
+  good | tree "$1"
+  printf 'name: f\non:\n%s\npermissions:\n  contents: read\n  id-token: write\njobs:\n  %s:\n' "$2" "${3:-sign}" > "$tmp/$1/craft-fixture.yml"
+  [ "${5-x}" = - ] || printf '    if: %s\n' "${5:-github.event.pull_request.head.repo.full_name == github.repository}" >> "$tmp/$1/craft-fixture.yml"
+  printf '    runs-on: %s\n    steps:\n      - run: echo\n' "${4:-ubuntu-latest}" >> "$tmp/$1/craft-fixture.yml"
+}
+fixtree fixok "  pull_request:"
+case_ 0 "the fixture signer: job sign on ubuntu-latest, pull_request, same-repository if" fixok
+fixtree fixdisp "  workflow_dispatch:"
+case_ 1 "the fixture signer on a manual dispatch (any ref)" fixdisp "signer may run only on pull_request"
+fixtree fixprdisp "  pull_request:
+  workflow_dispatch:"
+case_ 1 "the fixture signer on pull_request and workflow_dispatch" fixprdisp "signer may run only on pull_request"
+fixtree fixmain "  push:
+    branches: [main]"
+case_ 1 "the fixture signer on a push to main" fixmain "signer may run only on pull_request"
+fixtree fixprt "  pull_request_target:"
+case_ 1 "the fixture signer under pull_request_target" fixprt "signer may run only on pull_request"
+fixtree fixwr "  workflow_run:
+    workflows: [ci]"
+case_ 1 "the fixture signer under workflow_run" fixwr "signer may run only on pull_request"
+fixtree fixpush "  push:"
+case_ 1 "the fixture signer on a push to any branch" fixpush "signer may run only on pull_request"
+fixtree fixjob "  pull_request:" release
+case_ 1 "id-token: write on a job of craft-fixture.yml that is not named sign" fixjob "signer must be the job sign"
+fixtree fixrunner "  pull_request:" sign ubuntu-22.04
+case_ 1 "the fixture signer on ubuntu-22.04" fixrunner "signer must be the job sign"
+fixtree fixnoif "  pull_request:" sign ubuntu-latest -
+case_ 1 "the fixture signer without the same-repository if" fixnoif "signer must be the job sign"
+fixtree fixbadif "  pull_request:" sign ubuntu-latest "github.event_name == 'pull_request'"
+case_ 1 "the fixture signer with another if" fixbadif "signer must be the job sign"
+fixtree fixtwo "  pull_request:"
+cat >> "$tmp/fixtwo/craft-fixture.yml" <<'YML'
+  other:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo
+YML
+case_ 1 "a second job in craft-fixture.yml inheriting id-token: write" fixtwo "signer must be the job sign"
 
 # Every reusable-workflow call, privileged or not, names a local workflow the checker can read.
 good | tree rocall
@@ -633,8 +661,6 @@ cp "$tmp/yamlboth/craft-image.yml" "$tmp/yamlboth/craft-image.yaml"
 case_ 1 "craft-image.yaml beside craft-image.yml" yamlboth "craft-image.yaml is reserved"
 
 # A job must not request the group its workflow already holds.
-good | sed '/^  build:/,/^  publish:/ s/^    permissions:$/    concurrency:\n      group: katwork-craft-build\n      cancel-in-progress: false\n      queue: max\n    permissions:/' | tree imgjobheld
-case_ 1 "a craft-image.yml job requesting the group the workflow holds" imgjobheld "already holds"
 good | tree cipar
 put cipar ci.yml <<'YML'
 name: ci
@@ -824,6 +850,60 @@ jobs:
   x: just-a-string
 YML
 case_ 1 "a job that is not a mapping" shapejob "not a mapping"
+
+# Group names are strings to GitHub whatever their quoting: off, 'off' and "off" are one group.
+# scalargroup <name> <workflow group> <job group>
+scalargroup() {
+  good | tree "$1"
+  cat > "$tmp/$1/q.yml" <<YML
+name: q
+on: push
+permissions:
+  contents: read
+concurrency:
+  group: $2
+  cancel-in-progress: false
+  queue: max
+jobs:
+  x:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: $3
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - run: echo
+YML
+}
+scalargroup scalaroff "off" "'off'"
+case_ 1 "workflow group off and job group 'off'" scalaroff "already holds"
+scalargroup scalarq "'no'" "no"
+case_ 1 "workflow group 'no' and job group no" scalarq "already holds"
+scalargroup scalartrue "true" '"true"'
+case_ 1 "workflow group true and job group \"true\"" scalartrue "already holds"
+scalargroup scalardiff "off" "'on'"
+case_ 0 "workflow group off and job group 'on' (different groups)" scalardiff
+
+# Reusable-workflow depth is GitHub's: ten levels including the top-level caller.
+# chain <name> <levels>: w1 calls w2 calls ... w<levels>, all read-only; only the last has a runner.
+chain() {
+  good | tree "$1"
+  i=1
+  while [ "$i" -le "$2" ]; do
+    {
+      printf 'name: w%s\non: workflow_call\npermissions:\n  contents: read\njobs:\n' "$i"
+      if [ "$i" -lt "$2" ]; then printf '  c:\n    uses: ./.github/workflows/w%s.yml\n' "$((i + 1))"
+      else printf '  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n'; fi
+    } > "$tmp/$1/w$i.yml"
+    i=$((i + 1))
+  done
+}
+chain chain7 7
+case_ 0 "a read-only chain of 7 reusable workflows" chain7
+chain chain10 10
+case_ 0 "a read-only chain of 10 workflows (GitHub's limit)" chain10
+chain chain11 11
+case_ 1 "a read-only chain of 11 workflows" chain11 "loops or is too deep"
 
 # A duplicate key is a parse error, so no fixture can pass or fail on a silently dropped key.
 good | tree dupkey
