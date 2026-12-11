@@ -2559,10 +2559,15 @@ mod tests {
             call_timeout: (timer.elapsed() * 4).max(std::time::Duration::from_secs(5)),
             ..DocLimits::default()
         };
+        // Fails the test if the call has not returned by then, whatever the worker is doing: the
+        // pool's own call timeout ends a call well inside it. It covers the startup and the wait
+        // for the hold; the hold arriving restarts it for the wait for the call's return.
+        let call_timeout = limits.call_timeout;
+        let watchdog = tokio::time::sleep(call_timeout * 3);
         let pool = super::super::pool::DocPool::new(1, limits).unwrap();
         let cancel = tokio_util::sync::CancellationToken::new();
         let (release, job_release) = std::sync::mpsc::channel::<()>();
-        let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+        let (held_tx, mut held_rx) = tokio::sync::oneshot::channel::<()>();
         let result = {
             let call = pool.run(
                 crate::ids::WorkspaceId::new(),
@@ -2570,10 +2575,14 @@ mod tests {
                 None,
                 move |limits| {
                     hold_at.with(|hook| {
+                        let held_tx = std::cell::Cell::new(Some(held_tx));
                         *hook.borrow_mut() = Some(Box::new(move || {
-                            let _ = held_tx.send(());
-                            // Returns when the test drops `release`.
-                            let _ = job_release.recv_timeout(std::time::Duration::from_secs(120));
+                            if let Some(held_tx) = held_tx.take() {
+                                let _ = held_tx.send(());
+                            }
+                            // Held until the test drops `release` (on return or on unwind): only
+                            // the pool's deadline or a cancel can end the call before that.
+                            let _ = job_release.recv();
                         }));
                     });
                     let result = render_pdf_report(&content, &sources, limits).map(|_| ());
@@ -2582,15 +2591,27 @@ mod tests {
                 },
             );
             tokio::pin!(call);
-            let watch = async {
-                let held = tokio::task::spawn_blocking(move || {
-                    held_rx.recv_timeout(std::time::Duration::from_secs(120))
-                });
-                held.await.unwrap().expect("the retry was held");
-                during_hold(&cancel);
-                std::future::pending::<()>().await
-            };
-            tokio::select! { result = &mut call => result, () = watch => unreachable!() }
+            tokio::pin!(watchdog);
+            // The watchdog bounds every wait, so none is fixed here: a call that ends
+            // before the retry is held is the failure, with its result. A hold signal that
+            // arrived counts first; a closed channel (the job ended early) is not a hold, and the
+            // call then reports its own result.
+            tokio::select! {
+                biased;
+                Ok(()) = &mut held_rx => {}
+                result = &mut call => panic!("the call ended before its retry was held: {result:?}"),
+                () = &mut watchdog => panic!("the retry was never held"),
+            }
+            watchdog
+                .as_mut()
+                .reset(tokio::time::Instant::now() + call_timeout * 3);
+            during_hold(&cancel);
+            // A result that is ready beats the watchdog.
+            tokio::select! {
+                biased;
+                result = &mut call => result,
+                () = &mut watchdog => panic!("the call did not return: nothing ended the held retry"),
+            }
         };
         (result, pool, release)
     }
