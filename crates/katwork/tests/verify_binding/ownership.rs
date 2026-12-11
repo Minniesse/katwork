@@ -507,29 +507,52 @@ fn an_ineligible_match_records_no_owner() {
     // The figure meets the subject but is joined to another by `or`: the check is held and
     // names no owner.
     let c = number("revenue 1,250", "revenue 1,250 or 1,300");
-    if let Some(detail) = supported_detail(&c) {
-        assert!(detail.get("owner").is_none(), "{detail}");
-    }
+    let detail = supported_detail(&c).expect("a supported number check");
+    assert!(detail.get("owner").is_none(), "{detail}");
     run(vec![("joined", c, Want::Joined("alternative"))]);
 }
 
 #[test]
 fn first_eligible_candidate_wins() {
-    // T15 and T30: a comparator or a sign failure comes first, a usable equal figure after.
+    // T15: a joined figure comes before or after the standalone one; T30: a comparator or a
+    // sign failure comes first. The owner is always the standalone figure.
     let blocks = [
-        "revenue at least 1,250; revenue 1,250",
-        "loss (1,250); revenue 1,250",
-        "inflow or outflow 1,250; outflow 1,250",
+        (
+            "revenue 1,250",
+            "revenue 1,250 to 1,300; revenue 1,250",
+            (32, 37),
+        ),
+        (
+            "revenue 1,250",
+            "revenue 1,250; revenue 1,250 to 1,300",
+            (8, 13),
+        ),
+        (
+            "revenue 1,250",
+            "cost 1,250 or 1,300; revenue 1,250",
+            (29, 34),
+        ),
+        (
+            "revenue 1,250",
+            "revenue 1,250; cost 1,250 or 1,300",
+            (8, 13),
+        ),
+        (
+            "revenue 1,250",
+            "revenue at least 1,250; revenue 1,250",
+            (32, 37),
+        ),
+        ("revenue 1,250", "loss (1,250); revenue 1,250", (22, 27)),
+        (
+            "outflow 1,250",
+            "inflow or outflow 1,250; outflow 1,250",
+            (33, 38),
+        ),
     ];
-    for (block, claim_text) in
-        blocks
-            .iter()
-            .zip(["revenue 1,250", "revenue 1,250", "outflow 1,250"])
-    {
-        let end = block.chars().count() as u64;
+    for (claim_text, block, (s, e)) in blocks {
         let c = number(claim_text, block);
         let detail = supported_detail(&c).unwrap_or_else(|| panic!("no pass for {block:?}"));
-        assert_eq!(detail["owner"]["value"], json!([end - 5, end]), "{block}");
+        assert_eq!(detail["owner"]["value"], json!([s, e]), "{block}");
     }
 }
 

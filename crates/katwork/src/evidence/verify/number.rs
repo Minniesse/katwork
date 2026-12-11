@@ -1105,7 +1105,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
         Decision::Equal => {
             // A value the quote holds more than once: the first equal figure that is eligible is
             // the match (its part meets the subject, nothing joins it, its comparators are the
-            // claim's); at most MAX_EQUAL_TRIED are tried.
+            // claim's, and it does not name the line's other sign); at most MAX_EQUAL_TRIED are tried.
             let candidates: Vec<&Qty> = sources
                 .iter()
                 .filter(|s| !s.ambiguous && relate(&value, s) == Rel::Equal)
