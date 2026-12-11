@@ -1,6 +1,8 @@
 //! The claim-binding corpus (issue #171). Every row runs through `check_claim` and `roll_up` with
 //! `scan_ctx()`. `PENDING` lists the rows the verifier does not meet yet; each code commit removes
 //! the ids it fixes, and the list is empty at merge.
+#[path = "verify_binding/arithmetic.rs"]
+mod arithmetic;
 #[path = "verify_binding/cases.rs"]
 mod cases;
 #[path = "verify_binding/cell_points.rs"]
