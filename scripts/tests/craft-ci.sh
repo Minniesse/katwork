@@ -494,7 +494,7 @@ jobs:
   again:
     uses: ./.github/workflows/loop.yml
 YML
-case_ 1 "a privileged reusable workflow that calls itself" cycle "loops or is too deep"
+case_ 1 "a privileged reusable workflow that calls itself" cycle "call chain loops back"
 
 # Permission names and values are compared without case.
 build_perm mixedperm "ID-Token: WRITE"
@@ -903,7 +903,7 @@ case_ 0 "a read-only chain of 7 reusable workflows" chain7
 chain chain10 10
 case_ 0 "a read-only chain of 10 workflows (GitHub's limit)" chain10
 chain chain11 11
-case_ 1 "a read-only chain of 11 workflows" chain11 "loops or is too deep"
+case_ 1 "a read-only chain of 11 workflows" chain11 "more than ten levels"
 
 # A duplicate key is a parse error, so no fixture can pass or fail on a silently dropped key.
 good | tree dupkey
