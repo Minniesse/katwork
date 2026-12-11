@@ -311,3 +311,72 @@ fn a_figure_with_no_trustworthy_sign_is_another_reading() {
         number("cost 1,250", "cost 1,250; price 7"),
     );
 }
+
+#[test]
+fn every_sign_character_is_read_and_a_sign_apart_from_its_figure_holds() {
+    // Superscript, subscript and variant minus and plus signs, the plus-minus signs, other dashes.
+    for sign in [
+        "\u{207b}", "\u{208b}", "\u{2052}", "\u{2213}", "\u{b1}", "\u{207a}", "\u{208a}",
+        "\u{fb29}", "\u{2014}", "\u{2015}", "\u{2043}", "\u{1806}", "\u{2e3a}", "\u{fe58}",
+    ] {
+        for gap in ["", " "] {
+            let text = format!("sales increased {sign}{gap}50%");
+            never_passes(&text, &rise(&text));
+            let src = format!("sales {sign}{gap}50 baht");
+            never_passes(&src, &number("sales 50 baht", &src));
+            let block = format!("cost 1,250; cost {sign}{gap}1,250");
+            never_passes(&block, &number("cost 1,250", &block));
+        }
+    }
+    // A spaced hyphen or dash before a size is a sign or a separator: held either way.
+    for dash in ["-", "\u{2013}", "\u{2010}", "\u{fe63}"] {
+        let src = format!("sales {dash} 50 baht");
+        never_passes(&src, &number("sales 50 baht", &src));
+        let block = format!("cost {dash} 1,250; cost 1,250");
+        never_passes(&block, &number("cost 1,250", &block));
+    }
+    // Something other than a gap between the sign and the figure.
+    for text in [
+        "sales increased \u{2212} ~50%",
+        "sales increased \u{2212}\u{20ac}50%",
+        "sales increased \u{2212} \u{201c}50\u{201d}%",
+    ] {
+        never_passes(text, &rise(text));
+    }
+    never_passes("decreased plus tilde", &fall("sales decreased + ~50%"));
+    for src in [
+        "sales \u{2212}\u{20ac}50 baht",
+        "sales \u{2212}\u{201c}50\u{201d} baht",
+        "cost 1,250; cost \u{2212} ~1,250",
+    ] {
+        never_passes(src, &number("sales 50 baht", src));
+        never_passes(src, &number("cost 1,250", src));
+    }
+    // A minus after the figure (an accounting format) is a sign too.
+    for src in [
+        "cost 1,250; cost 1,250\u{2212}",
+        "cost 1,250; cost 1,250\u{ff0d}",
+    ] {
+        never_passes(src, &number("cost 1,250", src));
+    }
+    never_passes("trailing minus", &rise("sales increased 50\u{2212}%"));
+    passes(
+        "control: a plain figure",
+        number("cost 1,250", "cost 1,250; price 7."),
+    );
+    passes(
+        "control: a points suffix",
+        number("margin 2.5 pp", "margin 2.5%-pts"),
+    );
+}
+
+#[test]
+fn regions_that_overlap_are_not_different_entities() {
+    for src in [
+        "Europe revenue 1,250; EMEA revenue 1,300",
+        "America revenue 1,250; Americas revenue 1,300",
+        "APAC revenue 1,300; Asia revenue 1,250",
+    ] {
+        never_passes(src, &number("revenue 1250", src));
+    }
+}
