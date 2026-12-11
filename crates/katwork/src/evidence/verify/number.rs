@@ -814,9 +814,6 @@ pub(super) fn pair(
         .collect()
 }
 
-/// The comparator meanings that belong to the figure at `index`: those paired with it and those
-/// paired with no figure (a postfix comparator such as "or more" pairs with the next figure, so
-/// an unpaired one is kept, to fail closed).
 /// The spans that own the figure `s` matched, as offsets in the block clipped to the quote:
 /// the figure, the words before it and the words after it. `null` for a cell's value.
 fn owner(scan: &Scan, s: &Qty) -> Value {
@@ -831,6 +828,9 @@ fn owner(scan: &Scan, s: &Qty) -> Value {
     })
 }
 
+/// The comparator meanings that belong to the figure at `index`: those paired with it and those
+/// paired with no figure (a postfix comparator such as "or more" pairs with the next figure, so
+/// an unpaired one is kept, to fail closed).
 fn belonging(paired: &[(Meaning, Option<usize>)], index: usize) -> Vec<Meaning> {
     let mut found: Vec<Meaning> = paired
         .iter()
