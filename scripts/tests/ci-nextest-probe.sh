@@ -13,7 +13,7 @@ bad() { echo "FAIL: $1"; fail=1; }
 run() {
   local name=$1 d="$tmp/$1"; mkdir -p "$d"
   printf '#!/bin/sh\n%s\n' "$2" > "$d/nextest"; chmod +x "$d/nextest"
-  KATWORK_PROBE_LOG="$d/log" bash "$step" "$d/nextest" 2>/dev/null | { sleep "${3:-0}"; cat > "$d/out"; }
+  env ${RUNENV:-} KATWORK_PROBE_LOG="$d/log" bash "$step" "$d/nextest" 2>/dev/null | { sleep "${3:-0}"; cat > "$d/out"; }
   rc=${PIPESTATUS[0]}
   out=$d/out
 }
@@ -41,7 +41,36 @@ for s in 0 37; do
   [ "$rc" = "$s" ] || bad "unreadable: status $rc, want $s"
 done
 
-# 5. No tail process is left behind.
+# 5. Inherited errexit (SHELLOPTS) must not hide nextest's failure status.
+RUNENV=SHELLOPTS=errexit run errexit 'echo "probe line e" >> "$KATWORK_PROBE_LOG"; exit 37'
+[ "$rc" = 37 ] || bad "errexit: status $rc, want 37"
+[ "$(lines)" = 1 ] || bad "errexit: complete copy has $(lines) lines"
+RUNENV=
+
+# 6. SIGTERM to the outer shell of the exact ci.yml step body (the step runs it as `bash -e`),
+# while nextest runs and stdout is backed up: all lines still printed, status 143.
+d="$tmp/outer"; mkdir -p "$d/bin"
+runline=$(grep -m1 '^ *run: exec bash scripts/ci-nextest-probe.sh' "$root/.github/workflows/ci.yml" | sed 's/^ *run: //')
+[ -n "$runline" ] || bad "outer: ci.yml step line not found"
+printf '%s\n' "$runline" > "$d/body.sh"
+printf '#!/bin/sh\n%s\ntouch "%s/ready"\nexec sleep 30\n' "$(write_n 120)" "$d" > "$d/bin/cargo"
+chmod +x "$d/bin/cargo"
+( cd "$root" && PATH="$d/bin:$PATH" KATWORK_PROBE_LOG="$d/log" bash -e "$d/body.sh" > >(sleep 3; cat > "$d/out") 2>/dev/null ) &
+pid=$!
+for _ in $(seq 100); do [ -e "$d/ready" ] && break; sleep 0.1; done
+[ -e "$d/ready" ] || bad "outer: stand-in never ready"
+# $pid is the subshell; the step's bash (exec'd into the wrapper) is its only child.
+outer=$(pgrep -P "$pid" | head -n1)
+kill -TERM "${outer:-$pid}" 2>/dev/null
+for _ in $(seq 100); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+if kill -0 "$pid" 2>/dev/null; then bad "outer: still running 10s after SIGTERM"; kill -KILL "$pid" "${outer:-$pid}" 2>/dev/null; fi
+wait "$pid"; rc=$?
+out=$d/out
+for _ in $(seq 100); do [ "$(lines 2>/dev/null)" = 120 ] && break; sleep 0.1; done
+[ "$rc" = 143 ] || bad "outer: status $rc"
+[ "$(lines)" = 120 ] || bad "outer: complete copy has $(lines) of 120 lines"
+
+# 7. No tail process is left behind.
 ! pgrep -f "tail -n \+1 -F $tmp" >/dev/null || bad "tail left running"
 
 [ "$fail" = 0 ] && echo "ci-nextest-probe: ok"
