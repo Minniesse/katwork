@@ -409,3 +409,124 @@ fn value_first_label_must_start_at_the_value() {
         "{outcomes:?}"
     );
 }
+
+/// A ref quoting `exact` where it first stands in `block`.
+fn quoting(exact: &str, block: &str) -> ResolvedRef {
+    let start = block.find(exact).expect("quote in block");
+    let from = block[..start].chars().count() as u32;
+    ResolvedRef::Ok {
+        exact: exact.into(),
+        block_text: block.into(),
+        quote_start: from,
+        quote_end: from + exact.chars().count() as u32,
+        unit_context: None,
+        cell: None,
+        sheet: None,
+        quality: RefQuality::Full,
+    }
+}
+
+/// The visits `check_claim` made for one claim, and its roll-up.
+fn work(kind: ClaimKind, claim: &str, r: ResolvedRef) -> (u64, String) {
+    let input = ClaimInput {
+        kind,
+        text: claim.into(),
+        cited: true,
+        derive: None,
+        refs: vec![r],
+    };
+    super::STEPS.with(|steps| steps.set(0));
+    let all = check_claim(&input, &scan_ctx());
+    let (status, code) = crate::evidence::verify::roll_up(true, &all);
+    (
+        super::STEPS.with(std::cell::Cell::get),
+        format!("{status:?} {code}"),
+    )
+}
+
+#[test]
+fn work_is_linear() {
+    // (name, one repetition, claim kind, claim, narrowed quote, roll-up at every size)
+    let shapes: [(&str, &str, ClaimKind, &str, Option<&str>, &str); 6] = [
+        (
+            "P01",
+            "margin 2.5 pp.",
+            ClaimKind::Number,
+            "margin 2.5 pp",
+            None,
+            "Passed checked",
+        ),
+        (
+            "P02",
+            "rate at least 2.5%.",
+            ClaimKind::Number,
+            "rate at least 2.5%",
+            None,
+            "Unverified qualifier_mismatch",
+        ),
+        (
+            "P03a",
+            "x 1 and",
+            ClaimKind::Number,
+            "x 1",
+            None,
+            "Passed checked",
+        ),
+        (
+            "P03b",
+            "profit or loss x 1",
+            ClaimKind::Number,
+            "loss 1",
+            None,
+            "Unverified sign_differs",
+        ),
+        (
+            "P04",
+            "revenue 1,250 baht in FY2026; meeting 1 October 2025,",
+            ClaimKind::Date,
+            "meeting 1 October 2025",
+            None,
+            "Unverified date_ambiguous",
+        ),
+        (
+            "P05",
+            "rate at least 2.5%.",
+            ClaimKind::Number,
+            "rate at least 2.5%",
+            Some("rate at least 2.5%"),
+            "Unverified qualifier_mismatch",
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, unit, kind, claim, narrow, verdict) in shapes {
+        let base = 12_500 / (unit.chars().count() + 1);
+        let mut previous: Option<u64> = None;
+        for doubling in 0..4 {
+            let block = vec![unit; base << doubling].join(" ");
+            let size = block.chars().count() as u64;
+            let r = match narrow {
+                Some(exact) => quoting(exact, &block),
+                None => whole(&block),
+            };
+            let (steps, got) = work(kind, claim, r);
+            if got != verdict {
+                failures.push(format!(
+                    "{name} at {size}: roll-up {got:?}, want {verdict:?}"
+                ));
+            }
+            if steps > 64 * size {
+                failures.push(format!(
+                    "{name} at {size}: {steps} steps, ceiling {}",
+                    64 * size
+                ));
+            }
+            if let Some(before) = previous
+                && steps as f64 > 2.2 * before as f64
+            {
+                failures.push(format!("{name} at {size}: {steps} steps after {before}"));
+            }
+            previous = Some(steps);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
