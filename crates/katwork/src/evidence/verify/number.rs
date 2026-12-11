@@ -142,14 +142,19 @@ fn cell_per(cell: Option<&CellFacts>) -> Result<Per, Value> {
                 .iter()
                 .rposition(char::is_ascii_digit)
                 .map_or(0, |at| at + 1);
-        per_after(shown, end)
+        // A closing bracket of an accounting negative (`(2.5) pp`) is no unit.
+        let closing = chars[end..]
+            .iter()
+            .take_while(|c| matches!(c, ')' | ']'))
+            .count();
+        per_after(shown, end + closing)
     });
     let format = cell
         .cached
         .as_deref()
         .zip(cell.number_format.as_deref())
         .and_then(|(cached, format)| numfmt::suffix(cached, format))
-        .map(|suffix| per_after(&suffix, 0));
+        .map(|suffix| per_after(suffix.trim_start_matches([')', ']']), 0));
     match (display.unwrap_or(Per::Unit), format.unwrap_or(Per::Unit)) {
         (a, b) if a == b => Ok(a),
         (Per::Unit, b) => Ok(b),
