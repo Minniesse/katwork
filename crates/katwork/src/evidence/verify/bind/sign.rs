@@ -21,13 +21,15 @@ fn read(c: char) -> Option<Sign> {
 }
 
 /// White space, and the characters that show nothing (Unicode's default-ignorable code points
-/// as the normaliser lists them: zero-width and bidi marks, the soft hyphen, variation selectors).
+/// as `katwork-thai`'s normaliser deletes them, less the Hangul fillers, which make the figure a
+/// code: zero-width and bidi marks, the soft hyphen, variation selectors, tags).
 fn gap(c: char) -> bool {
     c.is_whitespace()
         || matches!(
             c,
             '\u{ad}'
                 | '\u{34f}'
+                | '\u{17b4}'..='\u{17b5}'
                 | '\u{61c}'
                 | '\u{180b}'..='\u{180f}'
                 | '\u{200b}'..='\u{200f}'
@@ -35,7 +37,10 @@ fn gap(c: char) -> bool {
                 | '\u{2060}'..='\u{206f}'
                 | '\u{fe00}'..='\u{fe0f}'
                 | '\u{feff}'
-                | '\u{fff9}'..='\u{fffb}'
+                | '\u{fff0}'..='\u{fffb}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0000}'..='\u{e0fff}'
         )
 }
 
