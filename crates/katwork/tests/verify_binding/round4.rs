@@ -336,3 +336,61 @@ fn entities_in_capitals_or_in_brackets_are_entities() {
         change("revenue increased 50%", "THB revenue 10", "THB revenue 15"),
     );
 }
+
+#[test]
+fn a_sign_after_a_long_unit_and_partial_entities_hold() {
+    // Review of 0bf6d9c: the stretch after a figure is a few words, not eight characters.
+    for src in [
+        "sales 50 kilograms \u{2212}",
+        "sales 50 baht per kilogram \u{2212}",
+        "sales 50 kilograms \u{2a2b}",
+        "sales 50 kilograms per cubic metre \u{2a2b}",
+    ] {
+        let claim = src.rsplit_once(' ').map_or(src, |(head, _)| head);
+        never_passes(src, &number(claim, src));
+    }
+    // A claim that names part of an operand's entity, or of a region the figure also names.
+    never_passes(
+        "operands",
+        &change(
+            "Guinea revenue increased 50%",
+            "Papua New Guinea revenue 10",
+            "Papua New Guinea revenue 15",
+        ),
+    );
+    never_passes(
+        "operands",
+        &derived(
+            "Guinea sales share 50%",
+            DeriveOp::Share,
+            vec![
+                q("Papua New Guinea sales 5"),
+                q("Papua New Guinea sales 10"),
+            ],
+        ),
+    );
+    never_passes(
+        "Asia Europe",
+        &number("Europe revenue 50", "Asia Europe revenue 50"),
+    );
+    never_passes(
+        "Europe Asia",
+        &number("Europe revenue 50", "Europe revenue 50 Asia"),
+    );
+    never_passes(
+        "capitals",
+        &number("GUINEA revenue 50", "Papua New Guinea revenue 50"),
+    );
+    passes(
+        "control: the same region",
+        number("Europe revenue 50", "Europe revenue 50"),
+    );
+    passes(
+        "control: the same entity in both operands",
+        change(
+            "Guinea revenue increased 50%",
+            "Guinea revenue 10",
+            "Guinea revenue 15",
+        ),
+    );
+}
