@@ -10,15 +10,27 @@ pub const EXIT_UNVERIFIED: u8 = 78;
 
 /// Verify the image, then call `serve`. Returns the process exit code.
 pub fn serve_after_verify(
-    _root_dir: &Path,
-    _hashes: &Path,
-    _bundle: Option<&Path>,
-    _root: &TrustedRoot,
-    _allow_local: bool,
-    _log: &mut dyn Write,
-    _serve: impl FnOnce() -> u8,
+    root_dir: &Path,
+    hashes: &Path,
+    bundle: Option<&Path>,
+    root: &TrustedRoot,
+    allow_local: bool,
+    log: &mut dyn Write,
+    serve: impl FnOnce() -> u8,
 ) -> u8 {
-    let _ = verify_image;
-    let _: Option<ImageKind> = None;
-    EXIT_UNVERIFIED
+    match verify_image(root_dir, hashes, bundle, root, allow_local) {
+        Err(why) => {
+            let _ = writeln!(log, "craft_image_unverified: {why}");
+            EXIT_UNVERIFIED
+        }
+        Ok(kind) => {
+            if kind == ImageKind::Local {
+                let _ = writeln!(
+                    log,
+                    "katwork-craft: local build, the binary list is not signed"
+                );
+            }
+            serve()
+        }
+    }
 }

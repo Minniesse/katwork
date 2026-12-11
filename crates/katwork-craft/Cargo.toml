@@ -7,6 +7,8 @@ license.workspace = true
 description = "The one-shot Craft sidecar: a confined supervisor for the pinned native CLIs."
 
 [dependencies]
+libc.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 sha2.workspace = true
