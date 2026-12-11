@@ -583,6 +583,14 @@ const CHANGED_PROBES: &[(&str, &str)] = &[
         "R6-6",
         "a coordinator inside one gap makes a joint post, met only by reproducing it",
     ),
+    (
+        "T05",
+        "a bare year after `in` is a period, not a second quantity, so the figure is the only one",
+    ),
+    (
+        "T31",
+        "a bare year after `in` is a period; the signal word `to` caps its confidence, so the period is not trusted (date_ambiguous)",
+    ),
 ];
 
 /// False probes that pass at the baseline and are not yet fixed. Each fix commit removes the ids

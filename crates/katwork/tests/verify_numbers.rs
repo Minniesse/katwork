@@ -2168,8 +2168,7 @@ fn subject_that_is_part_of_a_hyphen_compound_is_held() {
 // ---------------------------------------------------------------- change 4
 
 /// Ordinary true report sentences, each quoted against itself, must pass (founder decision:
-/// compare the claim's words by side). The two with a bare year read the year as a second
-/// quantity: pinned known gaps.
+/// compare the claim's words by side).
 #[test]
 fn ordinary_true_sentences_pass_against_themselves() {
     let sentences = [
@@ -2203,22 +2202,21 @@ fn ordinary_true_sentences_pass_against_themselves() {
         "อัตรากำไรขั้นต้นร้อยละ 32.5",
         "ฝ่าย ข งบประมาณ 1,250 ล้านบาท",
         "ยอดขายปี 2567 1,250 ล้านบาท",
+        // A bare year after in, during or for is a period, not a second quantity.
+        "revenue was 1,250 in 2024",
     ];
     for text in sentences {
         let c = number(text, q(text));
         assert_eq!(status(&c), (ClaimStatus::Passed, "checked"), "{text}");
     }
-    // Known gaps: a bare year after the figure is a second quantity.
-    for text in [
-        "revenue was 1,250 in 2024",
-        "revenue increased to 1,250 million baht in 2567",
-    ] {
-        assert_eq!(
-            status(&number(text, q(text))),
-            (ClaimStatus::Unverified, "claim_number_ambiguous"),
-            "{text}"
-        );
-    }
+    // Known gap (T02): the signal word `to` caps the year at 0.6 under the clean-paragraph rule,
+    // so the period is not trusted.
+    let text = "revenue increased to 1,250 million baht in 2567";
+    assert_eq!(
+        status(&number(text, q(text))),
+        (ClaimStatus::Unverified, "date_ambiguous"),
+        "{text}"
+    );
 }
 
 #[test]
