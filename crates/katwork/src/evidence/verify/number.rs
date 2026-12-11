@@ -6,6 +6,8 @@ use katwork_thai::{Ctx, Flags, Found, Number, NumberRole, TooLong, Unit, find_nu
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde_json::{Value, json};
 
+pub(super) use super::bind::points::Per;
+use super::bind::points::{cell_per, per_after};
 use super::bind::{self, steps};
 use super::cell::{self, CellValue};
 use super::qualifier::{self, Meaning, Qualifier};
@@ -13,7 +15,6 @@ use super::reproduce;
 use super::scan::{Scan, Sides, Through};
 use super::subject::{self, MIN_CONF, RunEnd, Source, Subject};
 use super::{Basis, CheckMethod, CheckOutcome, CheckVerdict, ResolvedRef};
-use crate::docs::{CellFacts, numfmt};
 use crate::evidence::instruction::instruction_like;
 
 /// A quantity as the comparisons read it.
@@ -81,86 +82,6 @@ impl Qty {
                 .and_then(|before| text.get(before as usize))
                 .is_some_and(|c| *c == '+'),
         })
-    }
-}
-
-/// What a figure counts when a word after it says: percentage points or basis points, or the
-/// figure's own unit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Per {
-    Unit,
-    /// `points`, `pts`, `pt`, `pp`, `ppt`, `pct pts`, `percentage points`, `จุด`.
-    Points,
-    /// `bp`, `bps`, `basis points`.
-    Basis,
-}
-
-impl Per {
-    /// A stable name for stored details.
-    pub(super) fn name(self) -> &'static str {
-        match self {
-            Per::Unit => "unit",
-            Per::Points => "points",
-            Per::Basis => "basis_points",
-        }
-    }
-}
-
-/// What follows the figure ending at `end`: a percent sign or word, then a `-` or spaces, may
-/// stand between it and the word (`2.5%-pts`, `2.5 percent points`).
-fn per_after(text: &[char], end: usize) -> Per {
-    steps(48);
-    match bind::points::suffix(text, end) {
-        Some((bind::points::Dimension::Points, _)) => Per::Points,
-        Some((bind::points::Dimension::Basis, _)) => Per::Basis,
-        None => Per::Unit,
-    }
-}
-
-/// What a number cell counts, from its two witnesses: the text it displays after the number and
-/// the literal its active format section shows after it. A missing witness says nothing; one
-/// that names points or basis points decides, and two that name different ones conflict.
-fn cell_per(cell: Option<&CellFacts>) -> Result<Per, Value> {
-    let Some(cell) = cell else {
-        return Ok(Per::Unit);
-    };
-    let display = cell.displayed.as_deref().map(|shown| {
-        let chars: Vec<char> = shown.chars().collect();
-        let digits = |c: &char| c.is_ascii_digit() || matches!(c, '.' | ',');
-        let start = chars.iter().position(char::is_ascii_digit).unwrap_or(0);
-        let run = chars[start..].iter().take_while(|c| digits(c)).count();
-        let end = start
-            + chars[start..start + run]
-                .iter()
-                .rposition(char::is_ascii_digit)
-                .map_or(0, |at| at + 1);
-        // A closing bracket of an accounting negative (`(2.5) pp`) is no unit.
-        let closing = chars[end..]
-            .iter()
-            .take_while(|c| matches!(c, ')' | ']'))
-            .count();
-        per_after(&chars, end + closing)
-    });
-    let layout = cell.cached.as_deref().zip(cell.number_format.as_deref());
-    let format = layout
-        .and_then(|(cached, format)| numfmt::suffix(cached, format))
-        .map(|suffix| {
-            let chars: Vec<char> = suffix.trim_start_matches([')', ']']).chars().collect();
-            per_after(&chars, 0)
-        });
-    // A layout KatWork cannot read, with a literal that could state the unit, is no scalar: the
-    // unit stays unresolved unless the display already names points or basis points.
-    let unreadable = format.is_none() && layout.is_some_and(|(_, f)| numfmt::has_literal(f));
-    if unreadable && display.unwrap_or(Per::Unit) == Per::Unit {
-        return Err(json!({"reason": "cell_format_unreadable"}));
-    }
-    match (display.unwrap_or(Per::Unit), format.unwrap_or(Per::Unit)) {
-        (a, b) if a == b => Ok(a),
-        (Per::Unit, b) => Ok(b),
-        (a, Per::Unit) => Ok(a),
-        (a, b) => {
-            Err(json!({"reason": "cell_per_conflict", "display": a.name(), "format": b.name()}))
-        }
     }
 }
 

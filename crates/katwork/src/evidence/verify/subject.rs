@@ -170,11 +170,11 @@ pub struct Term {
     /// source holds the same three words, or a capital `A` standing alone.
     pub around: Option<(String, String)>,
     /// For a slot noun and its letter read as one word (`entity a`), the two as written.
-    pub parts: Vec<String>,
+    parts: Vec<String>,
     /// Only spaces and brackets, with at least one bracket, stand between this word and the one
     /// before it, and the two are a sign pair or follow one (`กำไร (ขาดทุน) สุทธิ`): a source reads
     /// such words as one run too.
-    pub bridged: bool,
+    bridged: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
