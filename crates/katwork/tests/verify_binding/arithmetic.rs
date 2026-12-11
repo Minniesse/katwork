@@ -248,3 +248,23 @@ fn a_difference_is_contradicted_only_when_its_size_is_right() {
         ),
     ]);
 }
+
+#[test]
+fn a_wrong_way_difference_with_an_unstated_scale_stays_held() {
+    rows(vec![
+        (
+            "the right way with a scale only on the claim",
+            vec!["sales 10", "sales 15"],
+            DeriveOp::Difference,
+            "sales rose 5 million",
+            Want::Held("scale_unstated"),
+        ),
+        (
+            "the wrong way with a scale only on the claim is held too",
+            vec!["sales 10", "sales 15"],
+            DeriveOp::Difference,
+            "sales fell 5 million",
+            Want::Held("arithmetic_mismatch"),
+        ),
+    ]);
+}
