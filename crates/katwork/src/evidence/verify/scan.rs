@@ -8,6 +8,7 @@ use katwork_thai::{
 };
 use serde_json::json;
 
+use super::bind;
 use super::number::{self, Context, Stop};
 use super::qualifier::{self, Meaning};
 use super::subject::{self, Source, UNIT_WORDS};
@@ -182,9 +183,6 @@ pub(super) fn read<'a>(
     })
 }
 
-/// Words that end a clause wherever they stand.
-const STRONG_WORDS: &[&str] = &["แต่", "while", "whereas", "but"];
-
 /// Separators that end a figure's clause only right after a figure (spaces between): a colon,
 /// an opening bracket, a spaced dash, ส่วน, and a space before a Thai word. Before a figure they
 /// label it (`revenue: 1,250`).
@@ -268,67 +266,13 @@ impl Layout {
         figures.dedup_by_key(|f| f.start);
         // A sign inside a figure or a date (`1,250`, `ต.ค.`, `พ.ศ.`) separates nothing; a full
         // stop ends a clause only before a space or the block's end.
-        let mut covered = vec![false; len];
-        for (s, e) in numbers
-            .iter()
-            .map(|n| (n.start, n.end))
-            .chain(dates.iter().map(|d| (d.start, d.end)))
-        {
-            for c in covered
-                .iter_mut()
-                .take((e as usize).min(len))
-                .skip(s as usize)
-            {
-                *c = true;
-            }
-        }
-        let stop = |i: usize| block.get(i + 1).is_none_or(|c| c.is_whitespace());
-        // A colon ends a clause when words follow it (`seminar: meeting 1 October`), not when a
-        // figure does (`revenue: 1,250`).
-        let word_follows = |i: usize| {
-            block[i + 1..]
-                .iter()
-                .find(|c| !c.is_whitespace())
-                .is_some_and(|c| c.is_alphabetic())
-        };
-        let lower: Vec<char> = block
-            .iter()
-            .map(|c| c.to_lowercase().next().unwrap_or(*c))
-            .collect();
-        let edge = |c: Option<&char>| c.is_none_or(|c| !c.is_alphanumeric());
-        let find_words = |words: &[&str]| -> Vec<(usize, usize)> {
-            let mut out = Vec::new();
-            for word in words {
-                let w: Vec<char> = word.chars().collect();
-                let latin = w[0].is_ascii_alphabetic();
-                for i in 0..len.saturating_sub(w.len() - 1) {
-                    if lower[i..].starts_with(&w)
-                        && !covered[i]
-                        && (!latin
-                            || (edge(i.checked_sub(1).and_then(|p| lower.get(p)))
-                                && edge(lower.get(i + w.len()))))
-                    {
-                        out.push((i, i + w.len()));
-                    }
-                }
-            }
-            out
-        };
-        // Strong separators always end a clause; weak ones (a comma, and, และ, a space before a
-        // Thai word after a figure) only between two figures, so `property, plant and
-        // equipment` and `ค่าใช้จ่ายในการขายและบริหาร` stay one label.
-        let mut strong: Vec<(usize, usize)> = block
-            .iter()
-            .enumerate()
-            .filter(|(i, c)| {
-                !covered[*i]
-                    && (matches!(c, ';' | '\n')
-                        || (**c == '.' && stop(*i))
-                        || (**c == ':' && word_follows(*i)))
-            })
-            .map(|(i, _)| (i, i + 1))
-            .collect();
-        strong.extend(find_words(STRONG_WORDS));
+        let covered = bind::covered(len, numbers, dates);
+        let lower = bind::lowered(&block);
+        let find_words = |words: &[&str]| bind::find_words(&lower, &covered, words);
+        // Strong separators always end a clause (`bind` finds them); weak ones (a comma, and,
+        // และ, a space before a Thai word after a figure) only between two figures, so `property,
+        // plant and equipment` and `ค่าใช้จ่ายในการขายและบริหาร` stay one label.
+        let mut strong: Vec<(usize, usize)> = bind::bind(&block, numbers, dates).separators();
         let weak: Vec<(usize, usize)> = block
             .iter()
             .enumerate()

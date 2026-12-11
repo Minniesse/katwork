@@ -11,6 +11,7 @@ use super::claim::{ClaimKind, Derive};
 use crate::docs::CellFacts;
 
 mod arithmetic;
+mod bind;
 pub mod boundary;
 mod cell;
 mod date;
