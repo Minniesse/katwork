@@ -827,7 +827,17 @@ async fn xlsx_would_be_repaired_commits_nothing(pool: PgPool) {
 
 #[sqlx::test]
 async fn dense_identical_content_passes_the_zip_ratio(pool: PgPool) {
-    let env = Env::new(pool).await;
+    // A host so loaded that the writes outlast the pool's cap (simulated by a 1 ms cap): the
+    // outcome must not depend on it.
+    let slow = std::time::Duration::from_millis(1);
+    let env = Env::with_limits(
+        pool,
+        DocLimits {
+            call_timeout: slow,
+            ..DocLimits::default()
+        },
+    )
+    .await;
     let rows: Vec<Value> = (0..250)
         .map(|_| json!(vec![json!({"number": "0"}); 200]))
         .collect();
