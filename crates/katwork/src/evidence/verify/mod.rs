@@ -286,7 +286,10 @@ fn figure_checks(
     };
     // Every figure `find_numbers` returns fits a `Decimal` at its own scale.
     let one = match quantities.as_slice() {
-        [(i, n)] => number::Qty::read(n, Some(*i), &None, &claim.text).map(|value| (*i, value)),
+        [(i, n)] => {
+            let chars: Vec<char> = claim.text.chars().collect();
+            number::Qty::read(n, Some(*i), &None, &chars).map(|value| (*i, value))
+        }
         _ => None,
     };
     let single = one.is_some();

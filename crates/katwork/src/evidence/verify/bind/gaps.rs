@@ -182,13 +182,17 @@ pub(super) fn separator_sets(
     }
     // A weak separator ends a clause with a figure on each side of it in its clause, and
     // (kinds the claim's label does not hold) wherever it stands.
+    // The smallest reach among the figures that start at or after each index.
+    steps(reaches.len());
+    let mut reach_from: Vec<usize> = reaches.clone();
+    for i in (0..reach_from.len().saturating_sub(1)).rev() {
+        reach_from[i] = reach_from[i].min(reach_from[i + 1]);
+    }
     let between = |s: usize, e: usize| {
         let (from, to) = clause_of(s);
-        let left = reaches
-            .iter()
-            .zip(&starts)
-            .inspect(|_| step())
-            .any(|(r, st)| *r <= s && *st >= from);
+        step();
+        let first = starts.partition_point(|st| *st < from);
+        let left = reach_from.get(first).is_some_and(|r| *r <= s);
         let right = starts.partition_point(|st| *st < e);
         left && starts.get(right).is_some_and(|st| *st < to)
     };
@@ -383,22 +387,24 @@ impl Bindings {
         if first < hi && first != k && self.is_marker(block, first, clause_start) {
             first += 1;
         }
-        // The clause's figures, grouped by joiners.
-        let mut groups: Vec<(usize, usize)> = Vec::new();
-        for j in first..hi {
-            step();
-            match groups.last_mut() {
-                Some(last) if j > first && self.joins_next(j - 1).is_some() => last.1 = j,
-                _ => groups.push((j, j)),
-            }
+        // The clause's figures, grouped by joiners: the group of figure `k` and its neighbours.
+        if k < first || k >= hi {
+            return None;
         }
-        let g = groups.iter().position(|(a, b)| *a <= k && k <= *b)?;
-        let (a, b) = groups[g];
-        let lead = Self::has_words(block, clause_start, figures[groups[0].0].start);
-        let last = groups[groups.len() - 1].1;
-        let trail = Self::has_words(block, figures[last].reach, clause_end);
-        let previous = g.checked_sub(1).map(|p| figures[groups[p].1].reach);
-        let next = groups.get(g + 1).map(|n| figures[n.0].start);
+        steps(1);
+        let (mut a, mut b) = (k, k);
+        while a > first && self.joins_next(a - 1).is_some() {
+            a -= 1;
+            step();
+        }
+        while b + 1 < hi && self.joins_next(b).is_some() {
+            b += 1;
+            step();
+        }
+        let lead = Self::has_words(block, clause_start, figures[first].start);
+        let trail = Self::has_words(block, figures[hi - 1].reach, clause_end);
+        let previous = (a > first).then(|| figures[a - 1].reach);
+        let next = (b + 1 < hi).then(|| figures[b + 1].start);
         let own = (figures[a].start, figures[b].reach);
         let label = (previous.unwrap_or(clause_start), own.1);
         let figure = (own.0, next.unwrap_or(clause_end));
@@ -406,7 +412,7 @@ impl Bindings {
         // is settled for neither.
         // A year opening a period (`in 2024 the plant made 350 units`) leaves its following
         // words to the next figure.
-        let year = g.checked_sub(1).is_some_and(|p| figures[groups[p].1].year);
+        let year = a > first && figures[a - 1].year;
         let label_gap = previous.map(|p| (p, own.0)).filter(|_| !year);
         let figure_gap = next.map(|n| (own.1, n));
         let (label, figure, label_disputed, figure_disputed) = match (lead, trail) {

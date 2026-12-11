@@ -159,11 +159,16 @@ fn is_year(block: &[char], n: &Found<Number>, start: usize) -> bool {
         && n.raw
             .parse::<u32>()
             .is_ok_and(|y| (1900..=2100).contains(&y) || (2443..=2643).contains(&y));
-    let before: String = block[..start]
+    // The word right before the figure, read from the figure back: `during` and the code point
+    // before it fit in eight, so the block before the figure is never read whole.
+    let mut end = start;
+    while end > 0 && block[end - 1].is_whitespace() {
+        end -= 1;
+    }
+    let before: String = block[end.saturating_sub(8)..end]
         .iter()
         .inspect(|_| step())
         .collect::<String>()
-        .trim_end()
         .to_lowercase();
     let word = |w: &str| {
         before.ends_with(w)

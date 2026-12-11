@@ -16,7 +16,7 @@ use crate::docs::CellFacts;
 pub(super) struct Scan<'a> {
     pub ordinal: u32,
     pub exact: &'a str,
-    quote_chars: Vec<char>,
+    pub quote_chars: Vec<char>,
     pub cell: Option<&'a CellFacts>,
     pub fields: Vec<(&'a str, bool)>,
     /// `find_numbers` of the quote, every role.

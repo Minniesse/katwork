@@ -444,10 +444,19 @@ fn work(kind: ClaimKind, claim: &str, r: ResolvedRef) -> (u64, String) {
     )
 }
 
+/// (name, one repetition, claim kind, claim, narrowed quote, roll-up at every size)
+type Shape = (
+    &'static str,
+    &'static str,
+    ClaimKind,
+    &'static str,
+    Option<&'static str>,
+    &'static str,
+);
+
 #[test]
 fn work_is_linear() {
-    // (name, one repetition, claim kind, claim, narrowed quote, roll-up at every size)
-    let shapes: [(&str, &str, ClaimKind, &str, Option<&str>, &str); 6] = [
+    let shapes: [Shape; 6] = [
         (
             "P01",
             "margin 2.5 pp.",

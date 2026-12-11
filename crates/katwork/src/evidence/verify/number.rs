@@ -6,7 +6,7 @@ use katwork_thai::{Ctx, Flags, Found, Number, NumberRole, TooLong, Unit, find_nu
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde_json::{Value, json};
 
-use super::bind::{self, step, steps};
+use super::bind::{self, steps};
 use super::cell::{self, CellValue};
 use super::qualifier::{self, Meaning, Qualifier};
 use super::scan::{Scan, Sides, Through};
@@ -47,7 +47,7 @@ impl Qty {
         n: &Found<Number>,
         index: Option<usize>,
         context: &Context,
-        text: &str,
+        text: &[char],
     ) -> Option<Qty> {
         let v = &n.value;
         let (scale, unit) = match (v.scale.0, &v.unit, context) {
@@ -70,7 +70,7 @@ impl Qty {
             doubly_negative: n.flags.contains(Flags::PAREN_NEGATIVE)
                 && n.start
                     .checked_sub(1)
-                    .and_then(|before| text.chars().nth(before as usize))
+                    .and_then(|before| text.get(before as usize))
                     .is_some_and(|c| matches!(c, '-' | '\u{2212}' | '\u{2013}')),
         })
     }
@@ -89,11 +89,12 @@ pub(super) enum Per {
 
 /// What follows the figure ending at `end`: a percent sign or word, then a `-` or spaces, may
 /// stand between it and the word (`2.5%-pts`, `2.5 percent points`).
-fn per_after(text: &str, end: usize) -> Per {
-    steps(end + 48);
+fn per_after(text: &[char], end: usize) -> Per {
+    steps(48);
     let mut rest: String = text
-        .chars()
-        .skip(end)
+        .get(end..)
+        .unwrap_or_default()
+        .iter()
         .take(48)
         .collect::<String>()
         .to_lowercase();
@@ -148,14 +149,17 @@ fn cell_per(cell: Option<&CellFacts>) -> Result<Per, Value> {
             .iter()
             .take_while(|c| matches!(c, ')' | ']'))
             .count();
-        per_after(shown, end + closing)
+        per_after(&chars, end + closing)
     });
     let format = cell
         .cached
         .as_deref()
         .zip(cell.number_format.as_deref())
         .and_then(|(cached, format)| numfmt::suffix(cached, format))
-        .map(|suffix| per_after(suffix.trim_start_matches([')', ']']), 0));
+        .map(|suffix| {
+            let chars: Vec<char> = suffix.trim_start_matches([')', ']']).chars().collect();
+            per_after(&chars, 0)
+        });
     match (display.unwrap_or(Per::Unit), format.unwrap_or(Per::Unit)) {
         (a, b) if a == b => Ok(a),
         (Per::Unit, b) => Ok(b),
@@ -307,7 +311,7 @@ pub(super) fn quantities(scan: &Scan, method: CheckMethod) -> Result<Vec<Qty>, S
     }
     steps(scan.numbers.len());
     Ok(counted(&scan.numbers)
-        .filter_map(|(i, n)| Qty::read(n, Some(i), context, scan.exact))
+        .filter_map(|(i, n)| Qty::read(n, Some(i), context, &scan.quote_chars))
         .collect())
 }
 
@@ -850,15 +854,12 @@ pub(super) fn pair(
     spans: &[Qualifier],
     numbers: &[Found<Number>],
 ) -> Vec<(Meaning, Option<usize>)> {
+    steps(spans.len() + numbers.len());
+    let next = qualifier::first_quantities(spans.iter().map(|q| q.end), numbers);
     spans
         .iter()
-        .map(|q| {
-            let next = numbers
-                .iter()
-                .inspect(|_| step())
-                .position(|n| n.value.role == NumberRole::Quantity && n.start >= q.end);
-            (q.meaning, next)
-        })
+        .zip(next)
+        .map(|(q, next)| (q.meaning, next))
         .collect()
 }
 
