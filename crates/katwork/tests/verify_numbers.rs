@@ -1730,10 +1730,14 @@ fn a_change_needs_a_direction_it_can_read() {
     );
     let diff = |text: &str, a: &str, b: &str| derived(text, DeriveOp::Difference, vec![q(a), q(b)]);
     // a is the earlier value: a fall needs b below a.
-    assert_figure(&diff("sales fell 5", "sales 10", "sales 15"), held);
+    // A direction word that goes the other way, once the change is bound, contradicts (R13).
+    let against = (Contradicted, "arithmetic_mismatch");
+    assert_figure(&diff("sales fell 5", "sales 10", "sales 15"), against);
     assert_figure(&diff("sales fell 5", "sales 15", "sales 10"), OK);
     assert_figure(&diff("sales rose 5", "sales 10", "sales 15"), OK);
-    assert_figure(&diff("sales rose 5", "sales 15", "sales 10"), held);
+    assert_figure(&diff("sales rose 5", "sales 15", "sales 10"), against);
+    // An inconsistent claim stays held.
+    assert_figure(&diff("sales rose and fell 5", "sales 10", "sales 15"), held);
 }
 
 #[test]

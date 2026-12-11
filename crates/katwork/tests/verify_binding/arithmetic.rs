@@ -70,7 +70,7 @@ fn percent_level_difference_in_points() {
             vec!["margin 10%", "margin 15%"],
             DeriveOp::Difference,
             "margin decreased 5 pp",
-            Want::Held("arithmetic_mismatch"),
+            Want::Fails("arithmetic_mismatch"),
         ),
         (
             "a rise in points",
@@ -132,4 +132,81 @@ fn arithmetic_detail_names_each_operands_owner() {
         arithmetic.detail["operands"],
         serde_json::json!(["10", "20"])
     );
+}
+
+#[test]
+fn a_direction_word_and_an_explicit_sign_must_agree() {
+    let change = |text| (vec!["sales 20", "sales 10"], DeriveOp::PercentChange, text);
+    let row = |id: &'static str, text: &'static str, want| {
+        let (refs, op, text) = change(text);
+        (id, refs, op, text, want)
+    };
+    rows(vec![
+        // A decrease word against an explicit plus, and both direction words, are held.
+        row(
+            "decreased with an explicit plus",
+            "sales decreased +50%",
+            Want::Held("arithmetic_mismatch"),
+        ),
+        row(
+            "both directions",
+            "sales increased and decreased 50%",
+            Want::Held("arithmetic_mismatch"),
+        ),
+        row(
+            "both directions, other order",
+            "sales decreased and increased 50%",
+            Want::Held("arithmetic_mismatch"),
+        ),
+        // The plain forms still read.
+        row("a plain decrease", "sales decreased 50%", ARITH),
+        row(
+            "a decrease with a minus",
+            "sales decreased -50%",
+            Want::Fails("arithmetic_mismatch"),
+        ),
+    ]);
+}
+
+#[test]
+fn a_difference_going_the_other_way_is_contradicted() {
+    rows(vec![
+        (
+            "a fall claimed over a rise",
+            vec!["sales 10", "sales 15"],
+            DeriveOp::Difference,
+            "sales fell 5",
+            Want::Fails("arithmetic_mismatch"),
+        ),
+        (
+            "a rise claimed over a fall",
+            vec!["sales 15", "sales 10"],
+            DeriveOp::Difference,
+            "sales rose 5",
+            Want::Fails("arithmetic_mismatch"),
+        ),
+        (
+            "a fall in points over a rise",
+            vec!["margin 10%", "margin 15%"],
+            DeriveOp::Difference,
+            "margin decreased 5 pp",
+            Want::Fails("arithmetic_mismatch"),
+        ),
+        // An internally inconsistent claim stays held.
+        (
+            "both directions",
+            vec!["sales 10", "sales 15"],
+            DeriveOp::Difference,
+            "sales rose and fell 5",
+            Want::Held("arithmetic_mismatch"),
+        ),
+        // A subject the operands do not hold stays held.
+        (
+            "another subject",
+            vec!["sales 10", "sales 15"],
+            DeriveOp::Difference,
+            "profit fell 5",
+            Want::Held("subject_not_in_source"),
+        ),
+    ]);
 }
