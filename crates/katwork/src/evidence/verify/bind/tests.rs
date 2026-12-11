@@ -458,7 +458,7 @@ type Shape = (
 
 #[test]
 fn work_is_linear() {
-    let shapes: [Shape; 12] = [
+    let shapes: [Shape; 13] = [
         (
             "P01",
             "margin 2.5 pp.",
@@ -562,6 +562,17 @@ fn work_is_linear() {
             None,
             "Unverified number_ambiguous",
             "Europe cost 1;",
+        ),
+        // Every figure followed by a long gap run, a mark and a minus (the gap run is skipped
+        // once per figure, and a mark no rule classifies holds it).
+        (
+            "P12",
+            "cost 1 \u{3164}\u{3164}\u{2800}\u{200b} \u{2a2b} \u{2212};",
+            ClaimKind::Number,
+            "cost 1",
+            None,
+            "Unverified number_ambiguous",
+            "cost 1;",
         ),
         // One long joined series: every figure shares one group.
         (
