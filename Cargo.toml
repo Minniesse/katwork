@@ -37,7 +37,8 @@ eventsource-stream = "0.2"
 tower = { version = "0.5", features = ["util", "limit", "load-shed", "timeout"] }
 tower-http = { version = "0.6", features = ["fs"] }
 url = "2"
-# Keep accepted name characters within caseless's Unicode 16 repertoire.
+# Keep accepted name characters within caseless's Unicode 16 repertoire (#330); guard test:
+# name_unicode_repertoire_does_not_exceed_case_fold_tables.
 unicode-properties = { version = "=0.1.3", default-features = false, features = ["general-category"] }
 uuid = { version = "1", features = ["v7", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
