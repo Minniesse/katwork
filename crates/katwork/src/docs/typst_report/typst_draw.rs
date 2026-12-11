@@ -134,6 +134,7 @@ impl TypstDrawer<'_> {
         result
     }
 
+    /// The compile, scan, export and read-back of `compile_and_read`; `seen` keeps what the scan found.
     fn compile_scanned(
         &self,
         request: &Request,

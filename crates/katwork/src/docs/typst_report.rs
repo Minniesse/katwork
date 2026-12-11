@@ -872,8 +872,8 @@ fn data(
     data_with(content, sources, &request)
 }
 
-/// `data`, with `whole` the footnote names are cut as main did (`thai_breaks_whole`), `keep` the
-/// `(group, row)` of the table rows the template never breaks across a page, and `tie` the widths
+/// `data` for a whole `request`: with `request.whole` the footnote names are cut as main did (`thai_breaks_whole`), `request.keep` the
+/// `(group, row)` of the table rows the template never breaks across a page, and `request.tie` the widths
 /// main's draw gave the columns of each group, for the draw that ties dates (#280).
 fn data_with(
     content: &DocContent,
