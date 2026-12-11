@@ -39,8 +39,6 @@ pub(super) struct Qty {
     pub per: Per,
     /// Read as a loss on a "profit (loss)" line: its sign was turned.
     pub flipped: bool,
-    /// Written with an explicit minus and with brackets (`−(1,254)`): no label reads its sign.
-    pub doubly_negative: bool,
     /// The explicit sign written before it, past any gap; a lone minus is in the value.
     pub sign: Option<Sign>,
     /// More than one sign, or a sign against the scanner's: no direction to trust.
@@ -65,8 +63,7 @@ impl Qty {
         };
         let decimals = i64::from(v.decimals);
         // The sign is bound here once: the run of signs and gaps before the figure.
-        let paren = n.flags.contains(Flags::PAREN_NEGATIVE);
-        let bound = sign::bind(text, at, (v.value.is_sign_negative(), paren));
+        let bound = sign::bind(text, at, v.value.is_sign_negative());
         let turn = |d: Decimal| if bound.flip { -d } else { d };
         Some(Qty {
             raw: turn(v.value),
@@ -79,7 +76,6 @@ impl Qty {
             index,
             per: per_after(text, n.end as usize + shift),
             flipped: false,
-            doubly_negative: bound.doubly_negative,
             sign: bound.sign,
             sign_held: bound.held,
         })
@@ -205,7 +201,6 @@ pub(super) fn quantities(scan: &Scan, method: CheckMethod) -> Result<Vec<Qty>, S
                 index: None,
                 per,
                 flipped: false,
-                doubly_negative: false,
                 sign: None,
                 sign_held: false,
             };
@@ -956,7 +951,6 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
     let mut labelled = |s: &Qty| {
         // The sign is read before the size is compared, and the size at the claim's precision.
         if !flips
-            || s.doubly_negative
             || header_reversed
             || round_to(s.effective.abs(), mine.exp) != Some(mine.effective.abs())
         {

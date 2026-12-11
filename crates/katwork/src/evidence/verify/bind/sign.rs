@@ -29,20 +29,14 @@ pub(in crate::evidence::verify) struct Bound {
     pub sign: Option<Sign>,
     /// A lone minus the scanner did not read: the value turns.
     pub flip: bool,
-    /// A minus and accounting brackets (`−(1,254)`): no label reads its sign.
-    pub doubly_negative: bool,
     /// More than one sign, or a sign against the one the scanner read: no direction to trust.
     pub held: bool,
 }
 
 /// The sign characters right before `start`, across gaps, bound once: `read_negative` says the
-/// scanner made the value negative (a joined minus, brackets, a sign word), `paren` that
-/// brackets did.
-pub(in crate::evidence::verify) fn bind(
-    text: &[char],
-    start: usize,
-    (read_negative, paren): (bool, bool),
-) -> Bound {
+/// scanner made the value negative (a joined minus, brackets, a sign word), which a sign of the
+/// run states twice (`−(1,254)`, `− -5`).
+pub(in crate::evidence::verify) fn bind(text: &[char], start: usize, read_negative: bool) -> Bound {
     let (mut count, mut sign) = (0, None);
     for c in text.get(..start).unwrap_or_default().iter().rev() {
         match read(*c) {
@@ -51,11 +45,9 @@ pub(in crate::evidence::verify) fn bind(
             None => break,
         }
     }
-    let doubly_negative = paren && matches!(sign, Some(Sign::Minus | Sign::Dash));
     Bound {
         sign,
         flip: count == 1 && sign == Some(Sign::Minus) && !read_negative,
-        doubly_negative,
-        held: count > 1 || (count == 1 && read_negative && !doubly_negative),
+        held: count > 1 || (count == 1 && read_negative),
     }
 }
