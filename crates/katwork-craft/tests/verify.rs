@@ -311,3 +311,37 @@ fn fixture_perms_are_irrelevant_to_the_gate() {
     fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(local(&s), Ok(ImageKind::Local));
 }
+
+#[test]
+fn the_signature_is_checked_before_any_listed_file() {
+    // The list is authenticated first: a bad bundle over a tampered image reports the signature.
+    let s = image();
+    s.put(BINARY, b"changed");
+    let bundle = s.0.join("bundle.json");
+    fs::write(&bundle, b"junk").unwrap();
+    let got = verify_image(&s.root(), &s.list(), Some(&bundle), &no_trust(), true);
+    assert!(matches!(got, Err(VerifyError::Signature(_))), "{got:?}");
+}
+
+#[test]
+fn the_embedded_trusted_root_is_the_reviewed_one() {
+    let root = TrustedRoot::embedded();
+    assert_eq!(
+        digest(&root.root_json),
+        "6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66"
+    );
+}
+
+#[test]
+fn the_binary_serve_command_runs_the_gate_first() {
+    // Nothing in this environment is an image, so the gate refuses before anything is served.
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_katwork-craft"))
+        .arg("serve")
+        .env_remove("KATWORK_CRAFT_ALLOW_LOCAL")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(78));
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(err.lines().count(), 1, "{err:?}");
+    assert!(err.starts_with("craft_image_unverified: "), "{err:?}");
+}
