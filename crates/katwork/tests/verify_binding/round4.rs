@@ -3,7 +3,8 @@
 //! across the whole run of gaps; a matched figure and every operand have compatible entities; a
 //! relative change or share is stated in percent. Controls beside them still pass.
 use super::false_passes::{never_passes, passes};
-use super::harness::{derived, number, q};
+use super::harness::{cell_quoting, claim, derived, number, number_cell, q, row};
+use katwork::evidence::claim::ClaimKind;
 use katwork::evidence::claim::DeriveOp;
 
 fn change(text: &str, from: &str, to: &str) -> katwork::evidence::verify::ClaimInput {
@@ -393,4 +394,55 @@ fn a_sign_after_a_long_unit_and_partial_entities_hold() {
             "Guinea revenue 15",
         ),
     );
+}
+
+#[test]
+fn cells_have_entities_and_a_mark_before_a_qualifier_word_holds() {
+    // Review of e6b1e00: a cell's row header is its entity; a sign or mark across a word.
+    let cell = |shown: &str, header: &str| cell_quoting(shown, row(number_cell(shown), header));
+    never_passes(
+        "cells",
+        &derived(
+            "revenue increased 50%",
+            DeriveOp::PercentChange,
+            vec![cell("10", "France revenue"), cell("15", "Germany revenue")],
+        ),
+    );
+    never_passes(
+        "cells",
+        &derived(
+            "Guinea revenue increased 50%",
+            DeriveOp::PercentChange,
+            vec![
+                cell("10", "Guinea revenue"),
+                cell("15", "Papua New Guinea revenue"),
+            ],
+        ),
+    );
+    never_passes(
+        "cell",
+        &claim(
+            ClaimKind::Number,
+            "Guinea revenue 50",
+            vec![cell("50", "Papua New Guinea revenue")],
+        ),
+    );
+    passes(
+        "control: a cell of the claim's entity",
+        claim(
+            ClaimKind::Number,
+            "Guinea revenue 50",
+            vec![cell("50", "Guinea revenue")],
+        ),
+    );
+    for src in [
+        "sales \u{2212} about 50",
+        "sales \u{2a2b} about 50",
+        "sales \u{2212} at least 50",
+        "sales \u{2a2b} roughly 50",
+        "sales \u{2212} 50 baht",
+    ] {
+        let claim = src.replace(" \u{2212}", "").replace(" \u{2a2b}", "");
+        never_passes(src, &number(&claim, src));
+    }
 }
