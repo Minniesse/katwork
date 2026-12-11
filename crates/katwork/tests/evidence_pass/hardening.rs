@@ -271,7 +271,7 @@ async fn a_cut_off_output_gets_its_reserve_to_record_unavailable(
         // the cluster queue in theirs. A queued transaction is told apart by its pid and start.
         sqlx::query(
             "CREATE FUNCTION pg_temp.lock_waits(stop_key bigint) RETURNS text[] AS $$
-            DECLARE seen text[] := '{}';
+            DECLARE seen text[] := '{}'; began timestamptz := clock_timestamp();
             BEGIN
               LOOP
                 PERFORM pg_stat_clear_snapshot();
@@ -279,7 +279,7 @@ async fn a_cut_off_output_gets_its_reserve_to_record_unavailable(
                   SELECT pid::text || ' ' || xact_start::text FROM pg_stat_activity
                    WHERE datname = current_database() AND wait_event_type = 'Lock'
                      AND query ILIKE '%FOR SHARE%');
-                EXIT WHEN pg_try_advisory_lock(stop_key);
+                EXIT WHEN pg_try_advisory_lock(stop_key) OR clock_timestamp() > began + interval '2 minutes';
                 PERFORM pg_sleep(0.01);
               END LOOP;
               RETURN seen;
@@ -305,8 +305,9 @@ async fn a_cut_off_output_gets_its_reserve_to_record_unavailable(
         lock_timeout: std::time::Duration::from_secs(60),
         ..env.env(&ex)
     };
-    let outcomes = pass::verify_run(&timed, RunId(env.f.run)).await.unwrap();
+    let outcomes = pass::verify_run(&timed, RunId(env.f.run)).await;
     let took = began.elapsed();
+    // Released before the result is checked, so a failed pass cannot leave the loop running.
     sqlx::query("SELECT pg_advisory_unlock($1)")
         .bind(STOP_KEY)
         .execute(&mut stopper)
@@ -314,6 +315,7 @@ async fn a_cut_off_output_gets_its_reserve_to_record_unavailable(
         .unwrap();
     let waits = watcher.await.unwrap();
     stopper.close().await.unwrap();
+    let outcomes = outcomes.unwrap();
     sqlx::query("ROLLBACK").execute(&mut holder).await.unwrap();
     // The lock never came, so the record could not commit: the pass leaves no outcome.
     assert!(outcomes.is_empty(), "{outcomes:?}");
