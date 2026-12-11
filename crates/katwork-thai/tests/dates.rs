@@ -1591,3 +1591,93 @@ fn no_anchor_reads_two_digit_years_nearest_today() {
     }
     assert!(told_apart);
 }
+
+/// The role of each number `find_numbers` reads in `text`.
+fn roles(text: &str) -> Vec<NumberRole> {
+    find_numbers(text, &ctx())
+        .unwrap()
+        .iter()
+        .map(|n| n.value.role)
+        .collect()
+}
+
+fn bare(ce: i32, era: Era) -> DateValue {
+    DateValue::Year {
+        year: ce,
+        era,
+        period: PeriodKind::Unknown,
+    }
+}
+
+/// A bare four-digit year right after in, during, for or ใน, and then the end of the text or a
+/// stop, is a period; anything else after or around it leaves it a quantity.
+#[test]
+fn temporal_year_is_a_period() {
+    let nai = "\u{0E43}\u{0E19}"; // ใน
+    for (text, value, raw) in [
+        ("in 2024", bare(2024, Era::Ce), "2024"),
+        ("revenue was 1,250 in 2024", bare(2024, Era::Ce), "2024"),
+        ("during 2567", bare(2024, Era::Be), "2567"),
+        ("during 2568", bare(2025, Era::Be), "2568"),
+        ("for 2024.", bare(2024, Era::Ce), "2024"),
+        ("In 2024, ok", bare(2024, Era::Ce), "2024"),
+        ("FOR 2024; done", bare(2024, Era::Ce), "2024"),
+        ("revenue 1,250 in 2024)", bare(2024, Era::Ce), "2024"),
+        (&format!("{nai} 2567"), bare(2024, Era::Be), "2567"),
+        (
+            "in \u{0E52}\u{0E50}\u{0E52}\u{0E54}",
+            bare(2024, Era::Ce),
+            "\u{0E52}\u{0E50}\u{0E52}\u{0E54}",
+        ),
+    ] {
+        let found = dates(text);
+        assert_eq!(found.len(), 1, "{text:?}: {found:?}");
+        assert_eq!(found[0].value, value, "{text:?}");
+        assert_eq!(found[0].raw, raw, "{text:?}");
+        assert!(
+            found[0].conf >= 0.8 || text.contains(','),
+            "{text:?}: {found:?}"
+        );
+        assert!(roles(text).contains(&NumberRole::DatePart), "{text:?}");
+        // The year is no quantity: the only quantity is the figure the text writes, if any.
+        let quantities = roles(text)
+            .iter()
+            .filter(|role| **role == NumberRole::Quantity)
+            .count();
+        assert_eq!(quantities, text.matches("1,250").count(), "{text:?}");
+    }
+    // A quantity stays one: another word, a joiner, a separator, a unit, a wrong length or value.
+    for text in [
+        "code 2024",
+        "in 2024 units",
+        "in 2024 print publications",
+        "in 1,999",
+        "in 20245",
+        "in 2023-2024",
+        "in 2024 and 2025",
+        "in 2024, 2025",
+        "in 2024.5",
+        "in 2024%",
+        "in 3000",
+        "in 1850",
+        "during 2700",
+        "within 2024",
+        "income 2024",
+    ] {
+        assert!(dates(text).is_empty(), "{text:?}: {:?}", dates(text));
+        assert!(
+            roles(text).contains(&NumberRole::Quantity),
+            "{text:?}: {:?}",
+            roles(text)
+        );
+    }
+}
+
+/// A BE year before 2484 is capped at 0.7 and flagged, as everywhere.
+#[test]
+fn temporal_year_keeps_the_pre_1941_cap() {
+    let found = only("in 2470");
+    assert_eq!(found.value, bare(1927, Era::Be));
+    assert_eq!(found.conf, 0.7);
+    assert!(found.flags.contains(Flags::PRE_1941));
+}
