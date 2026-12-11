@@ -190,7 +190,7 @@ fn ends_run(c: char) -> bool {
 /// unbreakable run wider than its line runs off the page, where the reader hides it. The
 /// zero-width space is invisible to `match_key`, so a claim still reads back whole.
 fn soften(text: &str, fit: usize) -> String {
-    soften_runs(text, fit, false, false)
+    soften_runs(text, fit, false, Draw::Old)
 }
 
 /// `text` with a zero-width space before a Thai syllable (a consonant or a leading vowel) or a
@@ -427,6 +427,21 @@ thread_local! {
     static UNIT_SCAN_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+#[cfg(test)]
+thread_local! {
+    // Hooks that act only on the tied draw (the draw given widths to tie to): each makes it fail
+    // inside as a compile error would, time out, or panic; `NARROW_TIE` sends every measured
+    // width over 150 pt halved (halving a figure column too makes Typst's own overflow check
+    // refuse the tied draw before the line guard is reached), so that the tied layout is worse
+    // than main's.
+    static FAIL_TIED_DRAW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TIMEOUT_TIED_DRAW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static PANIC_TIED_DRAW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static NARROW_TIE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    // The rows kept whole that each tied draw on this thread was given.
+    static TIED_KEEP: std::cell::RefCell<Vec<BTreeSet<(usize, usize)>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 // Compiles `draw` has made on this thread: a test counts the layouts a report cost.
 #[cfg(test)]
 thread_local! {
@@ -463,25 +478,106 @@ fn join_figure_units(text: &str) -> String {
     out
 }
 
+/// Which text of a table cell a draw of its table uses (`soften_runs`, `cell_figures`): `Old` is
+/// what every draw used before #275, the only one a retry uses; `New` is the first draw of a
+/// table without room (#275): a date range may break after its dash and a Thai digit belongs to
+/// its figure; `Tied` is `New` and also each date range with a Thai month name, as two dates
+/// that never break inside (#280), which the template draws only where their widths fit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Draw {
+    Old,
+    New,
+    Tied,
+}
+
 /// `soften`, but with `keep_figures` a figure is never given a break, however long: a table
 /// cell must not split a number into two. A figure wider than the page then runs off it, and
-/// the overflow check after the export refuses the report. `new` (with `keep_figures`) is the
-/// text of the first draw of a table without room: a date range may break after its dash and a
-/// Thai digit belongs to its figure (#275). Every other draw uses `new` false, the text as it was
-/// before, so that a table which drew then draws still.
-fn soften_runs(text: &str, fit: usize, keep_figures: bool, new: bool) -> String {
+/// the overflow check after the export refuses the report. `draw` says which text of the cell.
+fn soften_runs(text: &str, fit: usize, keep_figures: bool, draw: Draw) -> String {
+    if !keep_figures {
+        return soften_clusters(text, fit, false, Draw::Old);
+    }
+    cell_segments(text, draw)
+        .into_iter()
+        .map(|segment| match segment {
+            Segment::Plain(plain) => soften_clusters(&plain, fit, true, draw),
+            Segment::Range(first, second) => format!("{first}\u{200B}{second}"),
+        })
+        .collect()
+}
+
+/// A stretch of the text of a table cell: text the break rules read run by run, or a date range
+/// with a Thai month name in it, as its two dates (the first ends with the dash).
+enum Segment {
+    Plain(String),
+    Range(String, String),
+}
+
+/// The stretches of a table cell. A zero-width character inside a figure is a place Typst may
+/// break it, and the scanner reads the figure through it (`1<ZWSP>234`): in a cell it is dropped,
+/// which `match_key` ignores. With `Draw::Tied` each date range written with a Thai month name
+/// (`1 \u{0E21}.\u{0E04}. 2569\u{2013}31 \u{0E18}.\u{0E04}. 2569`) is a stretch of its own: its spaces are no-break spaces, so each date
+/// stays on one line.
+fn cell_segments(text: &str, draw: Draw) -> Vec<Segment> {
+    let joined = join_figure_units(&drop_joined_zero_widths(text));
+    let ranges = if draw == Draw::Tied {
+        super::content::month_date_ranges(&joined)
+    } else {
+        Vec::new()
+    };
+    if ranges.is_empty() {
+        return vec![Segment::Plain(joined)];
+    }
+    let chars: Vec<char> = joined.chars().collect();
+    let tie = |part: &[char]| -> String {
+        part.iter()
+            .map(|&c| if c.is_whitespace() { '\u{A0}' } else { c })
+            .collect()
+    };
+    let mut out = Vec::new();
+    let mut from = 0;
+    let limits: Vec<usize> = ranges
+        .iter()
+        .map(|r| r.0)
+        .skip(1)
+        .chain([chars.len()])
+        .collect();
+    for ((start, stop, after), limit) in ranges.into_iter().zip(limits) {
+        // What touches the range (a bracket, a quote, a comma) goes with its date.
+        let mut start = start;
+        while start > from && !chars[start - 1].is_whitespace() {
+            start -= 1;
+        }
+        let mut stop = stop;
+        while stop < limit && !chars[stop].is_whitespace() {
+            stop += 1;
+        }
+        if start > from {
+            out.push(Segment::Plain(chars[from..start].iter().collect()));
+        }
+        // The spaces after the dash stay ordinary spaces, where the line breaks.
+        let dash = (start..after)
+            .rev()
+            .find(|&i| !chars[i].is_whitespace())
+            .map_or(start, |i| i + 1);
+        out.push(Segment::Range(
+            tie(&chars[start..dash]) + &chars[dash..after].iter().collect::<String>(),
+            tie(&chars[after..stop]),
+        ));
+        from = stop;
+    }
+    if from < chars.len() {
+        out.push(Segment::Plain(chars[from..].iter().collect()));
+    }
+    out
+}
+
+/// `soften_runs` over text that `cell_segments` has already prepared.
+fn soften_clusters(text: &str, fit: usize, keep_figures: bool, draw: Draw) -> String {
     use unicode_segmentation::UnicodeSegmentation;
+    let new = draw != Draw::Old;
     let mut out = String::with_capacity(text.len());
     let mut run: Vec<&str> = Vec::new();
-    // A zero-width character inside a figure is a place Typst may break it, and the scanner reads
-    // the figure through it (`1<ZWSP>234`): in a cell it is dropped, which `match_key` ignores.
-    let joined;
-    let text = if keep_figures {
-        joined = join_figure_units(&drop_joined_zero_widths(text));
-        joined.as_str()
-    } else {
-        text
-    };
     let flush = |run: &mut Vec<&str>, out: &mut String| {
         if run.len() > fit && keep_figures && run.iter().any(|c| c.chars().any(|c| c.is_numeric()))
         {
@@ -600,13 +696,13 @@ const CELL_INSET_PT: f64 = 2.0;
 /// Average glyph width of a wide-ish Latin character, in ems.
 const GLYPH_EMS: f64 = 1.0;
 
-fn inlines_value(inlines: &[Inline], fit: usize, keep_figures: bool, new: bool) -> Value {
+fn inlines_value(inlines: &[Inline], fit: usize, keep_figures: bool, draw: Draw) -> Value {
     inlines
         .iter()
         .map(|inline| match inline {
-            Inline::Text(text) => json!(soften_runs(text, fit, keep_figures, new)),
+            Inline::Text(text) => json!(soften_runs(text, fit, keep_figures, draw)),
             Inline::Claim(c) => {
-                json!({"claim": {"text": soften_runs(&c.claim.text, fit, keep_figures, new), "cite": c.claim.cite}})
+                json!({"claim": {"text": soften_runs(&c.claim.text, fit, keep_figures, draw), "cite": c.claim.cite}})
             }
         })
         .collect()
@@ -634,7 +730,7 @@ fn tokens(softened: &str) -> impl Iterator<Item = Vec<String>> + '_ {
 /// widest piece, or of its widest whole token where the table has room for that. `new` is
 /// `soften_runs`'s: the pieces of the first draw of a table without room, else those of every
 /// other draw.
-fn cell_figures(inlines: &[Inline], fit: usize, new: bool) -> Value {
+fn cell_figures(inlines: &[Inline], fit: usize, draw: Draw) -> Value {
     inlines
         .iter()
         .flat_map(|inline| {
@@ -642,13 +738,21 @@ fn cell_figures(inlines: &[Inline], fit: usize, new: bool) -> Value {
                 Inline::Text(text) => (text, false),
                 Inline::Claim(c) => (&c.claim.text, !c.claim.cite.is_empty()),
             };
-            tokens(&soften_runs(text, fit, true, new))
-                // A word with a digit in it, cut at every character, reserves no width: it breaks.
-                .filter(|pieces| {
-                    pieces.iter().any(|p| p.chars().any(char::is_numeric))
-                        && (pieces.len() == 1 || pieces.iter().any(|p| p.chars().count() > 1))
+            cell_segments(text, draw)
+                .into_iter()
+                .flat_map(move |segment| match segment {
+                    // A date range with spaces or Thai letters: its two dates, each whole.
+                    Segment::Range(first, second) => vec![json!([[first, second], cited])],
+                    Segment::Plain(plain) => tokens(&soften_clusters(&plain, fit, true, draw))
+                        // A word with a digit in it, cut at every character, reserves no width: it breaks.
+                        .filter(|pieces| {
+                            pieces.iter().any(|p| p.chars().any(char::is_numeric))
+                                && (pieces.len() == 1
+                                    || pieces.iter().any(|p| p.chars().count() > 1))
+                        })
+                        .map(move |pieces| json!([pieces, cited]))
+                        .collect::<Vec<_>>(),
                 })
-                .map(move |pieces| json!([pieces, cited]))
                 .collect::<Vec<_>>()
         })
         .collect()
@@ -661,6 +765,39 @@ fn claims_in(inlines: &[Inline]) -> usize {
         .count()
 }
 
+/// The most cells of all the tables of a report that are offered a tied draw (shortcut: the extra
+/// draw of a larger report costs a full draw; measured on #285, 2,500 x 8 cells took 2.3 times;
+/// raise when measured).
+const TIE_REPORT_CELLS_MAX: usize = 4_000;
+
+/// Whether the report is drawn once more with its Thai month-name date ranges tied (#280): it
+/// holds at most `TIE_REPORT_CELLS_MAX` table cells, and a table cell holds such a range.
+fn offers_tie(content: &DocContent) -> bool {
+    let tables = || {
+        content.blocks.iter().filter_map(|block| match block {
+            ContentBlock::Table { header, rows } => {
+                Some(std::iter::once(header).chain(rows.iter()))
+            }
+            _ => None,
+        })
+    };
+    // The cap first: a table over it costs no scan.
+    let cells: usize = tables().flatten().map(|row| row.len()).sum();
+    cells <= TIE_REPORT_CELLS_MAX
+        && tables().flatten().flatten().any(|cell| {
+            cell.iter().any(|inline| {
+                let text = match inline {
+                    Inline::Text(text) => text,
+                    Inline::Claim(c) => &c.claim.text,
+                };
+                !super::content::month_date_ranges(&join_figure_units(&drop_joined_zero_widths(
+                    text,
+                )))
+                .is_empty()
+            })
+        })
+}
+
 /// The `(group, row)` each table claim is drawn in, by claim index.
 type Places = HashMap<usize, (usize, usize)>;
 
@@ -669,6 +806,7 @@ type Places = HashMap<usize, (usize, usize)>;
 /// its cells are drawn group by group, not row by row), and the `(group, row)` each table claim
 /// is drawn in (by claim index; a claim outside a table has none).
 fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>, Places) {
+    let tie = offers_tie(content);
     let mut blocks = Vec::with_capacity(content.blocks.len());
     let mut order = Vec::new();
     let mut places = HashMap::new();
@@ -676,17 +814,17 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>, Places) {
     for (index, block) in content.blocks.iter().enumerate() {
         match block {
             ContentBlock::Heading { level, text } => {
-                blocks.push(json!({"type": "heading", "level": level, "text": inlines_value(text, HEADING_FIT, false, false)}));
+                blocks.push(json!({"type": "heading", "level": level, "text": inlines_value(text, HEADING_FIT, false, Draw::Old)}));
             }
             ContentBlock::Paragraph { text } => {
                 blocks.push(
-                    json!({"type": "paragraph", "text": inlines_value(text, BODY_FIT, false, false)}),
+                    json!({"type": "paragraph", "text": inlines_value(text, BODY_FIT, false, Draw::Old)}),
                 );
             }
             ContentBlock::List { ordered, items } => {
                 let items: Vec<Value> = items
                     .iter()
-                    .map(|i| inlines_value(i, BODY_FIT, false, false))
+                    .map(|i| inlines_value(i, BODY_FIT, false, Draw::Old))
                     .collect();
                 blocks.push(json!({"type": "list", "ordered": ordered, "items": items}));
             }
@@ -726,18 +864,44 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>, Places) {
                     let mut figures = Vec::with_capacity(grid.len());
                     let mut shown_new = Vec::with_capacity(grid.len());
                     let mut figures_new = Vec::with_capacity(grid.len());
+                    let mut shown_tied = Vec::with_capacity(grid.len());
+                    let mut figures_tied = Vec::with_capacity(grid.len());
+                    let mut any_tied = false;
                     for (r, row) in grid.iter().enumerate() {
                         let mut cells = Vec::with_capacity(last - first);
                         let mut cell_figs = Vec::with_capacity(last - first);
                         let mut cells_new = Vec::with_capacity(last - first);
                         let mut cell_new = Vec::with_capacity(last - first);
+                        let mut cells_tied = Vec::with_capacity(last - first);
+                        let mut cell_tied = Vec::with_capacity(last - first);
                         for c in first..last {
                             match row.get(c).zip(starts[r].get(c)) {
                                 Some((cell, &at)) => {
-                                    cells.push(inlines_value(cell, fit, true, false));
-                                    cell_figs.push(cell_figures(cell, fit, false));
-                                    cells_new.push(inlines_value(cell, fit, true, true));
-                                    cell_new.push(cell_figures(cell, fit, true));
+                                    cells.push(inlines_value(cell, fit, true, Draw::Old));
+                                    cell_figs.push(cell_figures(cell, fit, Draw::Old));
+                                    cells_new.push(inlines_value(cell, fit, true, Draw::New));
+                                    cell_new.push(cell_figures(cell, fit, Draw::New));
+                                    // A tied cell is one whose dates are tied: null for any other.
+                                    let tied = tie.then(|| {
+                                        (
+                                            inlines_value(cell, fit, true, Draw::Tied),
+                                            cell_figures(cell, fit, Draw::Tied),
+                                        )
+                                    });
+                                    match tied.filter(|(text, figs)| {
+                                        cells_new.last() != Some(text)
+                                            || cell_new.last() != Some(figs)
+                                    }) {
+                                        Some((text, figs)) => {
+                                            any_tied = true;
+                                            cells_tied.push(text);
+                                            cell_tied.push(figs);
+                                        }
+                                        None => {
+                                            cells_tied.push(Value::Null);
+                                            cell_tied.push(Value::Null);
+                                        }
+                                    }
                                     order.extend(at..at + claims_in(cell));
                                     places.extend(
                                         (at..at + claims_in(cell)).map(|k| (k, (group, r))),
@@ -748,9 +912,13 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>, Places) {
                                     cell_figs.push(json!([]));
                                     cells_new.push(json!([]));
                                     cell_new.push(json!([]));
+                                    cells_tied.push(Value::Null);
+                                    cell_tied.push(Value::Null);
                                 }
                             }
                         }
+                        shown_tied.push(Value::Array(cells_tied));
+                        figures_tied.push(Value::Array(cell_tied));
                         shown.push(Value::Array(cells));
                         figures.push(Value::Array(cell_figs));
                         shown_new.push(Value::Array(cells_new));
@@ -766,6 +934,8 @@ fn lay_out(content: &DocContent) -> (Vec<Value>, Vec<usize>, Places) {
                         "figures": figures,
                         "rows_new": shown_new,
                         "figures_new": figures_new,
+                        "rows_tied": any_tied.then_some(shown_tied),
+                        "figures_tied": any_tied.then_some(figures_tied),
                     }));
                 }
                 continue;
@@ -788,11 +958,20 @@ fn data(
     fixed: &[usize],
     need: &BTreeMap<usize, Vec<f64>>,
 ) -> Result<(Vec<u8>, Vec<usize>), DocError> {
-    data_with(content, sources, fixed, need, false, &BTreeSet::new())
+    data_with(
+        content,
+        sources,
+        fixed,
+        need,
+        false,
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+    )
 }
 
-/// `data`, with `whole` the footnote names are cut as main did (`thai_breaks_whole`), and `keep`
-/// the `(group, row)` of the table rows the template never breaks across a page.
+/// `data`, with `whole` the footnote names are cut as main did (`thai_breaks_whole`), `keep` the
+/// `(group, row)` of the table rows the template never breaks across a page, and `tie` the widths
+/// main's draw gave the columns of each group, for the draw that ties dates (#280).
 fn data_with(
     content: &DocContent,
     sources: &[CitationRow],
@@ -800,6 +979,7 @@ fn data_with(
     need: &BTreeMap<usize, Vec<f64>>,
     whole: bool,
     keep: &BTreeSet<(usize, usize)>,
+    tie: &BTreeMap<usize, Vec<f64>>,
 ) -> Result<(Vec<u8>, Vec<usize>), DocError> {
     let by_id: HashMap<CitationId, &CitationRow> =
         sources.iter().map(|row| (row.id, row)).collect();
@@ -819,8 +999,28 @@ fn data_with(
         kept.entry(group.to_string()).or_default().push(*row);
     }
     let title = content.title.as_deref().map(|t| soften(t, HEADING_FIT));
+    #[cfg(test)]
+    let halved: BTreeMap<usize, Vec<f64>>;
+    #[cfg(test)]
+    let tie = if NARROW_TIE.with(|narrow| narrow.get()) {
+        halved = tie
+            .iter()
+            .map(|(group, widths)| {
+                (
+                    *group,
+                    widths
+                        .iter()
+                        .map(|w| if *w > 150.0 { w / 2.0 } else { *w })
+                        .collect(),
+                )
+            })
+            .collect();
+        &halved
+    } else {
+        tie
+    };
     let bytes = serde_json::to_vec(
-        &json!({"title": title, "blocks": blocks, "sources": listed, "fixed": fixed, "need": need, "keep": kept}),
+        &json!({"title": title, "blocks": blocks, "sources": listed, "fixed": fixed, "need": need, "keep": kept, "tie": tie}),
     )
     .map_err(|_| DocError::Internal)?;
     Ok((bytes, order))
@@ -863,7 +1063,7 @@ fn check_cell_figures(content: &DocContent) -> Result<(), DocError> {
             if figure_runs(&text)
                 .iter()
                 .any(|run| run.chars().count() > MAX_CELL_FIGURE_CHARS)
-                || tokens(&soften_runs(&text, 1, true, false))
+                || tokens(&soften_runs(&text, 1, true, Draw::Old))
                     .flatten()
                     .any(|piece| piece.chars().count() > MAX_CELL_FIGURE_CHARS)
             {
@@ -972,6 +1172,8 @@ struct Scan {
     /// across a page so that the PDF writer cannot tag it has none: its cells are in two pieces
     /// that no start tag opens.
     tagged_rows: BTreeSet<(usize, usize)>,
+    /// The width of each column of each group, from the first page that holds its rules (#280).
+    columns: BTreeMap<usize, Vec<f64>>,
 }
 
 impl Scan {
@@ -1318,6 +1520,26 @@ fn measure(
     widths[column] = widths[column].max(ink.1 - left + CELL_INSET_PT + 0.5);
 }
 
+/// The width of each column of each group in `rules` (sorted by x) that is not in `known`: the
+/// differences between the group's distinct rules, 0.01 pt apart at least (#280).
+fn column_widths(
+    rules: &[(f64, f64, f64, f64, Option<usize>)],
+    known: &BTreeMap<usize, Vec<f64>>,
+) -> BTreeMap<usize, Vec<f64>> {
+    let mut xs: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
+    for &(x, _, _, _, group) in rules {
+        if let Some(group) = group.filter(|g| !known.contains_key(g)) {
+            let xs = xs.entry(group).or_default();
+            if xs.last().is_none_or(|last| x - last > 0.01) {
+                xs.push(x);
+            }
+        }
+    }
+    xs.into_iter()
+        .map(|(group, xs)| (group, xs.windows(2).map(|w| w[1] - w[0]).collect()))
+        .collect()
+}
+
 /// Finds the lines of text whose ink crosses a vertical table rule on their page, or leaves the
 /// strokes of the cell that drew it (against the borders of that cell: a figure pushed right by
 /// leading spaces has its advance in its cell and its ink in the next), or ends past
@@ -1354,6 +1576,8 @@ fn scan(document: &PagedDocument) -> Scan {
         seen.differs = std::mem::take(&mut walk.differs);
         let right = page.frame.width().to_pt() - f64::from(PAGE_MARGIN_PT) + 2.0;
         walk.rules.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let found = column_widths(&walk.rules, &seen.columns);
+        seen.columns.extend(found);
         let widest = walk.rules.iter().map(|rule| rule.3).fold(0.0, f64::max);
         for line in lines(&mut walk.runs) {
             let Some(ink) = line.ink else { continue };
@@ -1400,6 +1624,31 @@ fn scan(document: &PagedDocument) -> Scan {
     seen
 }
 
+/// Test hook of the tied draw, keyed by the `max_input_bytes` a test gives its pool (a hook of a
+/// thread would not reach a pool thread): a registered key signals its channel when the tied draw
+/// is entered, then holds the draw until the pool's deadline or a cancel stops it.
+#[cfg(test)]
+static TIED_ENTERED: std::sync::Mutex<Vec<(u64, tokio::sync::mpsc::UnboundedSender<()>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn hold_tied_draw(limits: &DocLimits) -> Result<(), DocError> {
+    let entered = TIED_ENTERED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|(key, _)| *key == limits.max_input_bytes)
+        .map(|(_, tx)| tx.clone());
+    if let Some(tx) = entered {
+        let _ = tx.send(());
+        loop {
+            deadline::check()?;
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    Ok(())
+}
+
 /// The kind of a typst-pdf export error for the log: its internal-error text up to the source
 /// location, which names no content, else `other`.
 fn export_kind(message: Option<&str>) -> &str {
@@ -1416,6 +1665,10 @@ fn export_kind(message: Option<&str>) -> &str {
 /// read back and checked for text off the page or lines on top of each other, which stay as
 /// backstops. `fixed` lists the groups whose tables the template gives every figure column only
 /// its widest piece; `need` the widths it gives the columns of the groups listed (`Scan::need`). Returns the PDF, what the reader found in it and the order the claims are drawn in.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "`tie` is the eighth: the draw parameters stay separate so that #295 merges cleanly"
+)]
 fn draw(
     content: &DocContent,
     sources: &[CitationRow],
@@ -1424,11 +1677,26 @@ fn draw(
     need: &BTreeMap<usize, Vec<f64>>,
     seen: &mut Scan,
     (whole, keep): (bool, &BTreeSet<(usize, usize)>),
+    tie: &BTreeMap<usize, Vec<f64>>,
 ) -> Result<(Vec<u8>, super::Extracted, Vec<usize>), DocError> {
     #[cfg(test)]
     DRAWS.with(|draws| draws.set(draws.get() + 1));
+    #[cfg(test)]
+    if !tie.is_empty() {
+        TIED_KEEP.with(|kept| kept.borrow_mut().push(keep.clone()));
+        hold_tied_draw(limits)?;
+        if FAIL_TIED_DRAW.with(|hook| hook.get()) {
+            return Err(DocError::Internal);
+        }
+        if TIMEOUT_TIED_DRAW.with(|hook| hook.get()) {
+            return Err(DocError::Timeout);
+        }
+        if PANIC_TIED_DRAW.with(|hook| hook.get()) {
+            panic!("a tied draw that panics");
+        }
+    }
     RETRY.with(|retry| *retry.borrow_mut() = Retry::default());
-    let (data, order) = data_with(content, sources, fixed, need, whole, keep)?;
+    let (data, order) = data_with(content, sources, fixed, need, whole, keep, tie)?;
     let world = ReportWorld::new(data);
     let _evict = EvictOnDrop;
     let compiled = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1536,6 +1804,88 @@ pub fn render_pdf_report(
         return Err(DocError::TooComplex("pages"));
     }
     check_cell_figures(content)?;
+    TIED_BASE.with(|base| *base.borrow_mut() = None);
+    let main = render_baseline(content, sources, limits, &specs, &ordinals);
+    tie_dates(content, sources, limits, (&specs, &ordinals), main)
+}
+
+/// Dates tied (#280): one more draw with the widths and kept rows of the last draw of the
+/// baseline, kept only where it is no worse than the baseline's (its text lines and its pages),
+/// or where the baseline is a refused layout. The baseline stays the last fallback: a tied error, timeout
+/// or panic gives it back, and a cancel stays a cancel. Until the tied draw ends, the baseline
+/// (its render, or its error) is what a deadline answers with.
+fn tie_dates(
+    content: &DocContent,
+    sources: &[CitationRow],
+    limits: &DocLimits,
+    (specs, ordinals): (&[&ClaimSpec], &[u32]),
+    main: Result<Rendered, DocError>,
+) -> Result<Rendered, DocError> {
+    // An error the tied widths can cure is a layout the baseline refused. The others (a deadline,
+    // a cancel, a failure the cited-row recovery found no row for) are the baseline's answer, and
+    // no extra draw is made for them.
+    let tieable = matches!(
+        main,
+        Ok(_) | Err(DocError::TooComplex(_) | DocError::TooLarge(_))
+    );
+    let base = TIED_BASE.with(|base| base.borrow_mut().take());
+    let Some(base) = base.filter(|_| tieable && offers_tie(content)) else {
+        return main;
+    };
+    match &main {
+        Ok(rendered) => deadline::offer(rendered.clone()),
+        Err(error) => deadline::offer_error(*error),
+    }
+    let (_, _, places) = lay_out(content);
+    let tied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let (bytes, extracted, order) = draw(
+            content,
+            sources,
+            limits,
+            &base.fixed,
+            &base.need,
+            &mut Scan::default(),
+            (base.whole, &base.keep),
+            &base.columns,
+        )?;
+        let claims = place_claims(&extracted, &order, specs, ordinals, &places)?;
+        Ok::<_, DocError>((
+            bytes,
+            (text_lines(&extracted), extracted.pages.len()),
+            claims,
+        ))
+    }))
+    .ok();
+    let (bytes, size, claims) = match tied {
+        Some(Err(DocError::Cancelled)) => return Err(DocError::Cancelled),
+        Some(Ok(tied)) => tied,
+        _ => return main,
+    };
+    let better = match (&main, base.size) {
+        (Ok(_), Some((lines, pages))) => size.0 <= lines && size.1 <= pages,
+        (Ok(_), None) => false,
+        (Err(_), _) => true,
+    };
+    if !better {
+        return main;
+    }
+    let own_pdf = Some(OwnPdf::of(&bytes));
+    Ok(Rendered {
+        bytes,
+        claims,
+        own_pdf,
+    })
+}
+
+/// The render of `render_pdf_report` before the tied draw: main's layout, then the cited-row
+/// recovery (#295).
+fn render_baseline(
+    content: &DocContent,
+    sources: &[CitationRow],
+    limits: &DocLimits,
+    specs: &[&ClaimSpec],
+    ordinals: &[u32],
+) -> Result<Rendered, DocError> {
     // A row Typst breaks across a page, with a cited cell in each column, ends as `Internal` (the
     // writer cannot tag it) or as a claim that does not read back. Main's layout is tried first.
     // The report is drawn again only when that failure can be put down to such a row: a tagging
@@ -1547,13 +1897,7 @@ pub fn render_pdf_report(
     let (blocks, _, places) = lay_out(content);
     RETRY.with(|retry| *retry.borrow_mut() = Retry::default());
     let none = BTreeSet::new();
-    let first = render_once(
-        content,
-        sources,
-        limits,
-        (&specs, &ordinals, &places),
-        &none,
-    );
+    let first = render_once(content, sources, limits, (specs, ordinals, &places), &none);
     if !matches!(
         first,
         Err(DocError::Internal | DocError::Malformed("claim_unreadable"))
@@ -1609,13 +1953,7 @@ pub fn render_pdf_report(
         tried.clone_from(&keep);
         // The retry is optional: before it, the first error is what a deadline answers with.
         offer_first(&first);
-        match retry_once(
-            content,
-            sources,
-            limits,
-            (&specs, &ordinals, &places),
-            &keep,
-        ) {
+        match retry_once(content, sources, limits, (specs, ordinals, &places), &keep) {
             Err(DocError::Internal | DocError::Malformed(_)) => {
                 let more = implicated(&keep);
                 if more.is_empty() {
@@ -1636,13 +1974,7 @@ pub fn render_pdf_report(
         return first;
     };
     offer_first(&first);
-    let second = retry_once(
-        content,
-        sources,
-        limits,
-        (&specs, &ordinals, &places),
-        &last,
-    );
+    let second = retry_once(content, sources, limits, (specs, ordinals, &places), &last);
     settle(first, second)
 }
 
@@ -1758,22 +2090,43 @@ fn render_once(
             &BTreeMap::new(),
             &mut seen,
             (whole, keep),
+            &BTreeMap::new(),
         );
+        // What the tied draw (#280) starts from: the last draw that has a document to read.
+        let based = |fixed: Vec<usize>, need: BTreeMap<usize, Vec<f64>>, seen: &Scan| {
+            if !seen.columns.is_empty() {
+                TIED_BASE.with(|base| {
+                    *base.borrow_mut() = Some(TiedBase {
+                        fixed,
+                        need,
+                        whole,
+                        keep: keep.clone(),
+                        columns: seen.columns.clone(),
+                        size: None,
+                    });
+                });
+            }
+        };
+        based(vec![], BTreeMap::new(), &seen);
         match first {
             Err(error @ DocError::TooComplex("overflow" | "pages")) => {
                 let (fixed, need) = seen.fallback(&error);
                 if fixed.is_empty() && need.is_empty() {
                     return Err(error);
                 }
-                draw(
+                let mut again = Scan::default();
+                let drawn = draw(
                     content,
                     sources,
                     limits,
                     &fixed,
                     &need,
-                    &mut Scan::default(),
+                    &mut again,
                     (whole, keep),
-                )
+                    &BTreeMap::new(),
+                );
+                based(fixed, need, &again);
+                drawn
             }
             drawn => drawn,
         }
@@ -1796,14 +2149,64 @@ fn render_once(
         }
         drawn => drawn?,
     };
-    let pages = PdfPages::new(&extracted, true)?;
+    TIED_BASE.with(|base| {
+        if let Some(base) = base.borrow_mut().as_mut() {
+            base.size = Some((text_lines(&extracted), extracted.pages.len()));
+        }
+    });
+    let claims = place_claims(&extracted, &order, specs, ordinals, places)?;
+    let own_pdf = Some(OwnPdf::of(&bytes));
+    Ok(Rendered {
+        bytes,
+        claims,
+        own_pdf,
+    })
+}
+
+/// The parameters of the last draw whose document `scan` read (`fixed`, `need`, `whole`, the kept
+/// rows) and the widths of the columns it drew (`Scan::columns`): what the tied draw (#280)
+/// starts from, so that it cannot bring back a row split that the cited-row recovery repaired.
+/// `lines` and `pages` are those of the render that drew them, once it has one.
+struct TiedBase {
+    fixed: Vec<usize>,
+    need: BTreeMap<usize, Vec<f64>>,
+    whole: bool,
+    keep: BTreeSet<(usize, usize)>,
+    columns: BTreeMap<usize, Vec<f64>>,
+    size: Option<(usize, usize)>,
+}
+
+thread_local! {
+    static TIED_BASE: std::cell::RefCell<Option<TiedBase>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The text lines of a read-back PDF, as the parity grids count them.
+fn text_lines(extracted: &super::Extracted) -> usize {
+    extracted
+        .blocks
+        .iter()
+        .map(|block| block.text.split('\n').count())
+        .sum()
+}
+
+/// Each cited claim on the first page, from the previous claim's, that holds its text and
+/// footnote markers, in the order the template draws them. A claim that does not read back names
+/// its row for the retries (`RETRY`).
+fn place_claims(
+    extracted: &super::Extracted,
+    order: &[usize],
+    specs: &[&ClaimSpec],
+    ordinals: &[u32],
+    places: &Places,
+) -> Result<Vec<PlacedClaim>, DocError> {
+    let pages = PdfPages::new(extracted, true)?;
     let last = extracted.pages.len() as u32;
     let mut claims: Vec<Option<PlacedClaim>> = vec![None; specs.len()];
     let mut page = 1u32;
     let mut footnote = 0usize;
     // In the order the template draws the claims: its footnotes are numbered, and its pages
     // run, in that order.
-    for &index in &order {
+    for &index in order {
         deadline::check()?;
         let (spec, ordinal) = (specs[index], ordinals[index]);
         let marks: String = (1..=spec.cite.len())
@@ -1836,12 +2239,7 @@ fn render_once(
         .into_iter()
         .collect::<Option<_>>()
         .ok_or(DocError::Internal)?;
-    let own_pdf = Some(OwnPdf::of(&bytes));
-    Ok(Rendered {
-        bytes,
-        claims,
-        own_pdf,
-    })
+    Ok(claims)
 }
 
 #[cfg(test)]
@@ -2040,7 +2438,7 @@ mod tests {
         // The renderer's retry would hide a missing reservation, so check the template's input:
         // the figure, which the cell's column is made as wide as; the Thai unit word may break.
         for figure in ["1,000บาท", "๑,๒๓๔บาท", "12,345,678บาท"] {
-            let found = cell_figures(&[Inline::Text(figure.to_owned())], 40, false);
+            let found = cell_figures(&[Inline::Text(figure.to_owned())], 40, Draw::Old);
             let pieces: Vec<String> = found
                 .as_array()
                 .unwrap()
@@ -2254,8 +2652,43 @@ mod tests {
         DRAWS.with(|draws| draws.set(0));
         render_pdf_report(&content, &sources, &DocLimits::default()).expect("the report renders");
         // Measured: each render of the table is two draws (its widths, then the old ones), and
-        // the retry is one render: never a third.
-        assert_eq!(DRAWS.with(|draws| draws.get()), 4);
+        // the retry is one render: never a third. The dates of this table are ranges, so the
+        // report also gets the one tied draw (#280), after the recovery: five draws.
+        assert_eq!(DRAWS.with(|draws| draws.get()), 5);
+    }
+
+    #[test]
+    fn a_baseline_that_fails_for_another_reason_than_its_layout_gets_no_tied_draw() {
+        // An unreadable claim is no layout the tied widths could cure: the baseline's one draw is
+        // its answer, though the report holds a date range that offers a tie.
+        let mut sources = Vec::new();
+        let id = CitationId::new();
+        sources.push(cited_row(id));
+        let paragraph = serde_json::json!({"type": "paragraph", "text": [
+            {"claim": {"text": UNREADABLE, "kind": "number", "cite": [id]}}
+        ]});
+        let dates = serde_json::json!({"type": "table", "header": [], "rows": [[
+            ["1 \u{0E21}.\u{0E04}. 2569\u{2013}31 \u{0E18}.\u{0E04}. 2569"], ["x"]
+        ]]});
+        TIED_KEEP.with(|kept| kept.borrow_mut().clear());
+        let (result, draws, _) = render_counted(&report(vec![paragraph, dates]), &sources);
+        assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
+        assert_eq!(draws, 1);
+        assert!(TIED_KEEP.with(|kept| kept.borrow().is_empty()));
+    }
+
+    #[test]
+    fn the_tied_draw_keeps_whole_the_rows_the_recovery_kept() {
+        // The table needs #295's retry (a cited row a page splits) and holds date ranges, so the
+        // tied draw runs after it: with the rows the retry kept whole, never with none.
+        let (content, sources) = cited_table(24);
+        KEPT.with(|kept| kept.borrow_mut().clear());
+        TIED_KEEP.with(|kept| kept.borrow_mut().clear());
+        render_pdf_report(&content, &sources, &DocLimits::default()).expect("the report renders");
+        let retried = KEPT.with(|kept| kept.borrow().clone());
+        let tied = TIED_KEEP.with(|kept| kept.borrow().clone());
+        assert!(!retried.is_empty() && !retried[0].is_empty(), "{retried:?}");
+        assert_eq!(tied, vec![retried.last().unwrap().clone()]);
     }
 
     #[test]
@@ -3062,6 +3495,11 @@ mod tests {
     /// The x of the vertical rules of each row of tables on the first page of `document`, top
     /// to bottom (rules that start at the same y are one row).
     fn rule_rows(document: &PagedDocument) -> Vec<Vec<f64>> {
+        rule_rows_on(document, 0)
+    }
+
+    /// `rule_rows` of page `page` (from 0).
+    fn rule_rows_on(document: &PagedDocument, page: usize) -> Vec<Vec<f64>> {
         fn walk(frame: &Frame, ts: Transform, out: &mut Vec<(f64, f64)>) {
             for (pos, item) in frame.items() {
                 match item {
@@ -3085,7 +3523,7 @@ mod tests {
         }
         let mut found = Vec::new();
         walk(
-            &document.pages()[0].frame,
+            &document.pages()[page].frame,
             Transform::identity(),
             &mut found,
         );
@@ -3389,5 +3827,414 @@ mod tests {
         let refused = render_pdf_report(&c, &[], &DocLimits::default());
         assert_eq!(refused.map(|_| ()), Err(DocError::TooComplex("overflow")));
         assert_eq!(DRAWS.with(|draws| draws.get()), 2);
+    }
+
+    /// The Codex repro: a date range beside an `auto` column that fills the line.
+    fn repro() -> DocContent {
+        let approval = "Regional planning committee review pending";
+        table_with_header(json!([
+            [
+                ["1 ม.ค. 2569\u{2013}31 ธ.ค. 2569"],
+                [approval],
+                [
+                    "The local planning committee reviewed comments from residents and approved a revised construction schedule for the community center"
+                ]
+            ],
+            [["1234567890123456"], [approval], ["Approved"]],
+            [["Current"], [approval], ["Pending"]],
+        ]))
+    }
+
+    fn table_with_header(rows: serde_json::Value) -> DocContent {
+        serde_json::from_value(json!({"blocks": [{"type": "table",
+            "header": [["Period"], ["Approval"], ["Status and notes"]], "rows": rows}]}))
+        .unwrap()
+    }
+
+    /// What `repro` reads back as on main cde1220 (read from a run on main before the tie
+    /// existed): the blocks of the PDF, which hold the text lines of the page.
+    const MAIN_REPRO: [&str; 2] = [
+        "Period Approval Status and notes\n1 ม.ค. 2569–31 ธ.ค.\n2569\nRegional planning committee\nreview pending\nThe local planning committee\nreviewed comments from residents\nand approved a revised construction\nschedule for the community center\n1234567890123456 Regional planning committee\nreview pending\nApproved",
+        "Current Regional planning committee\nreview pending\nPending",
+    ];
+
+    /// The text blocks of `rendered`, as the PDF reader gives them.
+    fn blocks_of(rendered: &Rendered) -> Vec<String> {
+        crate::docs::extract(MediaKind::Pdf, &rendered.bytes, &DocLimits::default())
+            .unwrap()
+            .blocks
+            .into_iter()
+            .map(|b| b.text)
+            .collect()
+    }
+
+    fn text_lines(blocks: &[String]) -> usize {
+        blocks.iter().map(|b| b.split('\n').count()).sum()
+    }
+
+    /// Sets a hook and clears it when the test ends, also when it fails.
+    struct Hook(&'static std::thread::LocalKey<std::cell::Cell<bool>>);
+    impl Hook {
+        fn set(key: &'static std::thread::LocalKey<std::cell::Cell<bool>>) -> Hook {
+            key.with(|k| k.set(true));
+            Hook(key)
+        }
+    }
+    impl Drop for Hook {
+        fn drop(&mut self) {
+            self.0.with(|k| k.set(false));
+        }
+    }
+
+    fn widths_between(xs: &[f64]) -> Vec<f64> {
+        xs.windows(2).map(|w| w[1] - w[0]).collect()
+    }
+
+    fn assert_widths(got: &[f64], want: &[f64], what: &str) {
+        assert_eq!(got.len(), want.len(), "{what}: {got:?} {want:?}");
+        for (g, w) in got.iter().zip(want) {
+            assert!((g - w).abs() < 0.02, "{what}: {got:?} {want:?}");
+        }
+    }
+
+    #[test]
+    fn scan_reads_the_column_widths_typst_drew() {
+        // The Codex repro: its `auto` column is 176.37 pt wide on main.
+        let c = repro();
+        let want = widths_between(&rule_xs(&c, &[], &BTreeMap::new()));
+        let columns = first_scan(&c).columns;
+        assert_widths(&columns[&0], &want, "repro");
+        assert!((columns[&0][1] - 176.37).abs() < 0.05, "{:?}", columns[&0]);
+        // 60 rows over several pages, then a table of four columns that starts on a later page:
+        // its rules are on that page only.
+        let row = json!([
+            ["1 ม.ค. 2569\u{2013}31 ธ.ค. 2569"],
+            ["12,345.67 บาท"],
+            [
+                "รายงานผลการดำเนินงานประจำเดือนสำหรับหน่วยงานในพื้นที่และสรุปค่าใช้จ่ายของโครงการทั้งหมดในปีงบประมาณนี้"
+            ],
+        ]);
+        let c: DocContent = serde_json::from_value(json!({"blocks": [
+            {"type": "table", "header": [], "rows": vec![row; 60]},
+            {"type": "table", "header": [], "rows": [[["a"], ["b"], ["c"], ["d"]]]},
+        ]}))
+        .unwrap();
+        let world = ReportWorld::new(report_data(&c, &[]).unwrap());
+        let document = typst::compile::<PagedDocument>(&world).output.unwrap();
+        let pages = document.pages().len();
+        assert!(pages > 1, "{pages} pages");
+        let columns = scan(&document).columns;
+        assert_eq!(columns.len(), 2, "{columns:?}");
+        let first = &rule_rows_on(&document, 0)[0];
+        assert_widths(&columns[&0], &widths_between(first), "60 rows");
+        assert!(rule_rows_on(&document, 0).iter().all(|xs| xs.len() != 5));
+        let last = rule_rows_on(&document, pages - 1);
+        let second = last
+            .iter()
+            .find(|xs| xs.len() == 5)
+            .expect("the second table");
+        assert_widths(&columns[&1], &widths_between(second), "second table");
+    }
+
+    /// The date `date` is whole on a line of `blocks` this many times.
+    fn dates_whole(blocks: &[String], date: &str) -> usize {
+        let key = |s: &str| -> String {
+            s.chars()
+                .filter(|c| !c.is_whitespace() && !matches!(c, '\u{200B}' | '\u{2060}'))
+                .collect()
+        };
+        blocks
+            .iter()
+            .flat_map(|b| b.split('\n'))
+            .map(|l| key(l).matches(&key(date)).count())
+            .sum()
+    }
+
+    #[test]
+    fn a_tied_table_keeps_every_other_column_at_its_main_width() {
+        let range = "1 ม.ค. 2569\u{2013}31 ธ.ค. 2569";
+        let mut row: Vec<serde_json::Value> = (0..6).map(|_| json!([range])).collect();
+        row.push(json!(["ok"]));
+        let c = table_of(json!([row]));
+        DRAWN.with(|drawn| drawn.borrow_mut().clear());
+        let rendered = render_pdf_report(&c, &[], &DocLimits::default()).expect("renders");
+        let drawn = DRAWN.with(|drawn| drawn.borrow().clone());
+        assert!(drawn.len() >= 2, "{} draws: no tied draw", drawn.len());
+        // The tied draw is the last one, main's returned document the one before it.
+        let main = widths_between(&rule_rows(&drawn[drawn.len() - 2])[0]);
+        let tied = widths_between(&rule_rows(&drawn[drawn.len() - 1])[0]);
+        assert_eq!(main.len(), 7);
+        assert!((tied[6] - main[6]).abs() < 0.01, "{main:?} {tied:?}");
+        for j in 0..6 {
+            assert!(tied[j] >= main[j] - 0.01, "{j}: {main:?} {tied:?}");
+        }
+        let blocks = blocks_of(&rendered);
+        for date in ["1 ม.ค. 2569", "31 ธ.ค. 2569"] {
+            assert_eq!(dates_whole(&blocks, date), 6, "{date}: {blocks:?}");
+        }
+    }
+
+    #[test]
+    fn a_tie_that_adds_text_lines_is_not_used() {
+        // Every measured width halved: the tied layout is worse than main's, which is returned.
+        let rendered = {
+            let _hook = Hook::set(&NARROW_TIE);
+            render_pdf_report(&repro(), &[], &DocLimits::default()).unwrap()
+        };
+        let blocks = blocks_of(&rendered);
+        assert_eq!(text_lines(&blocks), 15, "{blocks:?}");
+        assert_eq!(blocks, MAIN_REPRO);
+    }
+
+    #[test]
+    fn a_refused_tied_draw_gives_main_render() {
+        let rendered = {
+            let _hook = Hook::set(&FAIL_TIED_DRAW);
+            render_pdf_report(&repro(), &[], &DocLimits::default()).unwrap()
+        };
+        assert_eq!(blocks_of(&rendered), MAIN_REPRO);
+    }
+
+    #[test]
+    fn a_timed_out_tied_draw_gives_main_render() {
+        let rendered = {
+            let _hook = Hook::set(&TIMEOUT_TIED_DRAW);
+            render_pdf_report(&repro(), &[], &DocLimits::default()).unwrap()
+        };
+        assert_eq!(blocks_of(&rendered), MAIN_REPRO);
+    }
+
+    #[test]
+    fn a_panicking_tied_draw_gives_main_render() {
+        let rendered = {
+            let _hook = Hook::set(&PANIC_TIED_DRAW);
+            render_pdf_report(&repro(), &[], &DocLimits::default()).unwrap()
+        };
+        assert_eq!(blocks_of(&rendered), MAIN_REPRO);
+    }
+
+    #[test]
+    fn a_report_without_a_tied_cell_draws_as_before() {
+        let draws = |c: &DocContent| {
+            DRAWS.with(|draws| draws.set(0));
+            let _ = render_pdf_report(c, &[], &DocLimits::default());
+            DRAWS.with(|draws| draws.get())
+        };
+        // The counts of main cde1220, read from runs on the structure commit, which draws as main.
+        let ascii: Vec<serde_json::Value> = (0..6)
+            .map(|_| json!(["1 Jan 2569\u{2013}31 Dec 2569"]))
+            .collect();
+        assert_eq!(draws(&table_of(json!([ascii]))), 1, "ASCII month names");
+        let paragraph: DocContent = serde_json::from_value(json!({"blocks": [
+            {"type": "paragraph", "text": ["ช่วง 1 ม.ค. 2569\u{2013}31 ธ.ค. 2569 รวม"]}]}))
+        .unwrap();
+        assert_eq!(draws(&paragraph), 1, "a paragraph");
+        let words = "alpha bravo charlie delta echo foxtrot";
+        let file = table_of(json!([[
+            ["docs/(รอบ 1 ม.ค. 2569\u{2013}31 ธ.ค. 2569 ฉบับร่าง).pdf"],
+            [words],
+            [words]
+        ]]));
+        assert_eq!(draws(&file), 1, "a bracketed file name");
+        // A row of month ranges that main renders (1 draw) costs one more.
+        let row: Vec<serde_json::Value> = (0..6)
+            .map(|_| json!(["1 ม.ค. 2569\u{2013}31 ธ.ค. 2569"]))
+            .collect();
+        assert_eq!(draws(&table_of(json!([row]))), 2, "month ranges");
+    }
+
+    #[test]
+    fn offers_tie_holds_the_cell_cap() {
+        let table = |header: bool, rows: usize, range: bool| -> DocContent {
+            let rows: Vec<serde_json::Value> = (0..rows)
+                .map(|i| match range && i == 0 {
+                    true => json!([["1 ม.ค. 2569\u{2013}31 ธ.ค. 2569"]]),
+                    false => json!([["x"]]),
+                })
+                .collect();
+            let header: Vec<serde_json::Value> = if header { vec![json!(["h"])] } else { vec![] };
+            serde_json::from_value(json!({"blocks": [
+                {"type": "table", "header": header, "rows": rows}]}))
+            .unwrap()
+        };
+        assert!(offers_tie(&table(false, 4_000, true)));
+        assert!(!offers_tie(&table(false, 4_001, true)));
+        // The header cells count.
+        assert!(offers_tie(&table(true, 3_999, true)));
+        assert!(!offers_tie(&table(true, 4_000, true)));
+        assert!(!offers_tie(&table(false, 4_000, false)));
+    }
+
+    /// The text a segment of a tied cell draws, with the no-break spaces as spaces and the places
+    /// a line may break (zero-width spaces, word joiners) removed.
+    fn read_as_written(segments: Vec<Segment>) -> String {
+        segments
+            .into_iter()
+            .flat_map(|segment| match segment {
+                Segment::Plain(text) => vec![text],
+                Segment::Range(first, second) => vec![first, second],
+            })
+            .collect::<String>()
+            .chars()
+            .filter(|c| !matches!(c, '\u{200B}' | '\u{2060}'))
+            .map(|c| if c == '\u{A0}' { ' ' } else { c })
+            .collect()
+    }
+
+    #[test]
+    fn every_tied_cell_reads_as_its_source_text() {
+        // No character of a cell is drawn twice or left out, whatever the shape of its dates: a
+        // chain of dates, a range with spaces around its dash, a bare first day, a year range with
+        // an era, a URL, two ranges in a cell, and words around a range.
+        for text in [
+            "1 ม.ค. 69\u{2013}2 ม.ค. 69\u{2013}3 ม.ค. 69",
+            "1ม.ค.2569\u{2013}31ธ.ค.2569\u{2013}5ม.ค.2570",
+            "1 ม.ค. 2569 \u{2013} 31 ธ.ค. 2569",
+            "1\u{2013}31 ม.ค. 2569",
+            "1 ม.ค.\u{2013}31 ธ.ค. 2569",
+            "พ.ศ. 2567\u{2013}พ.ศ. 2569",
+            "https://example.com/1ม.ค.2569\u{2013}31ธ.ค.2569",
+            "ช่วง 1 ม.ค. 2569\u{2013}31 ธ.ค. 2569 และ 1 ก.พ. 2569\u{2014}28 ก.พ. 2569 รวม",
+            "1 ม.ค. 2569\u{2013}31 ธ.ค. 2569\u{2013}",
+        ] {
+            let source = read_as_written(cell_segments(text, Draw::Old));
+            assert_eq!(
+                read_as_written(cell_segments(text, Draw::Tied)),
+                source,
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn column_widths_ignore_rules_a_hair_apart_and_known_groups() {
+        // Group 0: a rule drawn twice 0.004 pt apart is one rule; group 1 is known already.
+        let rule = |x: f64, group: usize| (x, 0.0, 10.0, 0.5, Some(group));
+        let rules = [
+            rule(10.0, 0),
+            rule(10.004, 0),
+            rule(30.0, 0),
+            rule(10.0, 1),
+            rule(20.0, 1),
+        ];
+        let known = BTreeMap::from([(1usize, vec![5.0])]);
+        let found = column_widths(&rules, &known);
+        assert_eq!(found.keys().copied().collect::<Vec<_>>(), [0]);
+        assert_eq!(found[&0], [20.0]);
+    }
+
+    #[test]
+    fn a_spaced_dash_is_tied_to_its_first_date_and_a_chain_is_not_a_range() {
+        let range = "1 ม.ค. 2569 \u{2013} 31 ธ.ค. 2569";
+        let [Segment::Range(first, second)] = &cell_segments(range, Draw::Tied)[..] else {
+            panic!("one range");
+        };
+        // The spaces before the dash are no-break spaces: it never starts a line; those after it
+        // stay spaces, where the line breaks.
+        assert_eq!(first, "1\u{a0}ม.ค.\u{a0}2569\u{a0}\u{2013} ");
+        assert_eq!(second, "31\u{a0}ธ.ค.\u{a0}2569");
+        let quoted = "\u{201C}1 ม.ค. 2569\u{2013}31 ธ.ค. 2569\u{201D}";
+        let [Segment::Range(first, second)] = &cell_segments(quoted, Draw::Tied)[..] else {
+            panic!("one range");
+        };
+        assert!(first.starts_with('\u{201C}') && second.ends_with('\u{201D}'));
+        // Each side of a dash of a chain holds a range: the cell stays one plain stretch.
+        let chain = "1 ม.ค. 69\u{2013}2 ม.ค. 69\u{2013}3 ม.ค. 69";
+        assert!(matches!(
+            &cell_segments(chain, Draw::Tied)[..],
+            [Segment::Plain(_)]
+        ));
+    }
+
+    #[test]
+    fn a_tied_draw_keeps_the_widths_beside_url_columns() {
+        // The URL row of the integration test: the columns without a tied date keep main's widths.
+        let c = table_of(json!([[
+            ["ok"],
+            ["สรุปผลการประเมิน"],
+            ["งบประมาณ"],
+            ["https://example.com/20กุมภาพันธ์2569~7พฤษภาคม2569,"],
+            ["https://example.com/12 มกราคม 2569\u{2013}23 กันยายน 69/x"],
+            ["\"25 ธ.ค. 2569\u{2013}13 ก.ค. 69,"],
+        ]]));
+        DRAWN.with(|drawn| drawn.borrow_mut().clear());
+        render_pdf_report(&c, &[], &DocLimits::default()).expect("renders");
+        let drawn = DRAWN.with(|drawn| drawn.borrow().clone());
+        assert!(drawn.len() >= 2, "{} draws", drawn.len());
+        let main = widths_between(&rule_rows(&drawn[drawn.len() - 2])[0]);
+        let tied = widths_between(&rule_rows(&drawn[drawn.len() - 1])[0]);
+        for j in 0..5 {
+            assert!((tied[j] - main[j]).abs() < 0.01, "{j}: {main:?} {tied:?}");
+        }
+    }
+
+    /// A one-thread pool whose tied draw signals the returned receiver when it is entered, and
+    /// then holds (`hold_tied_draw`); `key` is unique to the test.
+    fn held_pool(
+        key: u64,
+        call_timeout: std::time::Duration,
+    ) -> (
+        crate::docs::pool::DocPool,
+        tokio::sync::mpsc::UnboundedReceiver<()>,
+    ) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        TIED_ENTERED.lock().unwrap().push((key, tx));
+        let limits = DocLimits {
+            call_timeout,
+            max_input_bytes: key,
+            ..DocLimits::default()
+        };
+        (crate::docs::pool::DocPool::new(1, limits).unwrap(), rx)
+    }
+
+    /// Waits for the signal that the tied draw was entered, bounded only to end a hung test.
+    async fn entered(rx: &mut tokio::sync::mpsc::UnboundedReceiver<()>) {
+        let wait = tokio::time::timeout(std::time::Duration::from_secs(300), rx.recv());
+        wait.await
+            .expect("the tied draw was never entered")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_finished_baseline_is_returned_when_the_tied_draw_outlasts_the_pool_deadline() {
+        let call_timeout = std::time::Duration::from_secs(30);
+        let (pool, mut rx) = held_pool(123_456_789, call_timeout);
+        let c = repro();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let run = pool.run(
+            crate::ids::WorkspaceId::new(),
+            &cancel,
+            None,
+            move |limits| render_pdf_report(&c, &[], limits),
+        );
+        // Once the held tied draw is entered, the clock jumps past the call deadline.
+        let expire = async {
+            entered(&mut rx).await;
+            tokio::time::pause();
+            tokio::time::advance(call_timeout + std::time::Duration::from_secs(1)).await;
+        };
+        let (rendered, ()) = tokio::join!(run, expire);
+        let rendered = rendered.expect("the finished baseline stands");
+        assert_eq!(blocks_of(&rendered), MAIN_REPRO);
+    }
+
+    #[tokio::test]
+    async fn an_explicit_cancel_during_the_tied_draw_is_cancelled() {
+        let (pool, mut rx) = held_pool(123_456_790, std::time::Duration::from_secs(30));
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let c = repro();
+        let run = pool.run(
+            crate::ids::WorkspaceId::new(),
+            &cancel,
+            None,
+            move |limits| render_pdf_report(&c, &[], limits),
+        );
+        // The cancel comes only after the tied draw is entered.
+        let stop = async {
+            entered(&mut rx).await;
+            cancel.cancel();
+        };
+        let (result, ()) = tokio::join!(run, stop);
+        assert_eq!(result, Err(DocError::Cancelled));
     }
 }

@@ -1260,6 +1260,247 @@ fn a_dash_breaks_only_between_two_whole_dates_and_only_in_a_short_span() {
 }
 
 #[test]
+fn a_date_range_with_a_month_name_is_found_whole_with_the_offset_after_its_dash() {
+    let range = |text: &str| {
+        let chars = text.chars().count();
+        let dash = text
+            .chars()
+            .position(|c| matches!(c, '\u{2013}' | '\u{2014}'))
+            .unwrap();
+        (0, chars, dash + 1)
+    };
+    // With spaces, without, with an em dash and in full month names: one range of the whole span.
+    for text in [
+        "1 ม.ค. 2569\u{2013}31 ธ.ค. 2569",
+        "1ม.ค.2569\u{2013}31ธ.ค.2569",
+        "1 ม.ค. 2569\u{2014}31 ธ.ค. 2569",
+        "5 กุมภาพันธ์ 2568\u{2013}28 มีนาคม 2569",
+    ] {
+        assert_eq!(month_date_ranges(text), [range(text)], "{text}");
+    }
+    // A range around which there are words: the offsets are those of the whole text.
+    let text = "ระหว่าง 1 ม.ค. 2569\u{2013}31 ธ.ค. 2569 โดยรวม";
+    let start = "ระหว่าง ".chars().count();
+    let (_, end, dash) = range("1 ม.ค. 2569\u{2013}31 ธ.ค. 2569");
+    assert_eq!(
+        month_date_ranges(text),
+        [(start, start + end, start + dash)]
+    );
+    // Not ranges of a month name: the digits and the dates without letters are `figure_breaks`'s,
+    // a single date and a pair of years have no dash between two dates.
+    for text in [
+        "1/2/2569\u{2013}31/12/2569",
+        "\u{0E51}/\u{0E52}/\u{0E52}\u{0E55}\u{0E56}\u{0E59}\u{2013}\u{0E53}\u{0E51}/\u{0E51}\u{0E52}/\u{0E52}\u{0E55}\u{0E56}\u{0E59}",
+        "1 ม.ค. 2569",
+        "ปี 2019\u{2013}2023",
+        "1 ม.ค.\u{2013}2569",
+    ] {
+        assert_eq!(month_date_ranges(text), [], "{text}");
+    }
+}
+
+#[test]
+fn a_chain_of_month_dates_has_no_range_to_tie() {
+    // Each side of a dash of the chain holds a range itself: no dash has one date on each side.
+    for text in [
+        "1 ม.ค. 69\u{2013}2 ม.ค. 69\u{2013}3 ม.ค. 69",
+        "1ม.ค.2569\u{2013}31ธ.ค.2569\u{2013}5ม.ค.2570",
+    ] {
+        assert_eq!(month_date_ranges(text), [], "{text}");
+    }
+}
+
+#[test]
+fn a_year_range_with_an_era_and_a_url_are_no_month_date_range() {
+    // The Thai letters of the era are no month; the path of a URL is no date.
+    for text in [
+        "พ.ศ. 2567\u{2013}พ.ศ. 2569",
+        "https://example.com/1ม.ค.2569\u{2013}31ธ.ค.2569",
+        "www.example.com/1ม.ค.2569\u{2013}31ธ.ค.2569",
+    ] {
+        assert_eq!(month_date_ranges(text), [], "{text}");
+    }
+}
+
+#[test]
+fn a_range_touching_a_path_a_host_or_a_word_is_no_month_date_range() {
+    // The characters directly outside the span decide: a path, a host, a file name, an
+    // assignment and a word all touch it, and a break inside them is not the table's to make.
+    for text in [
+        "example.com/1ม.ค.2569\u{2013}31ธ.ค.2569",
+        "example.com/1 ม.ค. 2569\u{2013}31 ธ.ค. 2569",
+        "docs/1ม.ค.2569\u{2013}31ธ.ค.2569.pdf",
+        "/srv/data/1ม.ค.2569\u{2013}31ธ.ค.2569.pdf",
+        "/reports/1ม.ค.2569\u{2013}31ธ.ค.2569",
+        "C:\\reports\\1ม.ค.2569\u{2013}31ธ.ค.2569",
+        "file_1ม.ค.2569\u{2013}31ธ.ค.2569",
+        "name=1ม.ค.2569\u{2013}31ธ.ค.2569",
+        "ช่วง1ม.ค.2569\u{2013}31ธ.ค.2569",
+        "1ม.ค.2569\u{2013}31ธ.ค.2569ครับ",
+    ] {
+        assert_eq!(month_date_ranges(text), [], "{text}");
+    }
+    // Spaces, brackets, quotes and the punctuation of a sentence are no part of an address.
+    for text in [
+        "(1 ม.ค. 2569\u{2013}31 ธ.ค. 2569)",
+        "[1ม.ค.2569\u{2013}31ธ.ค.2569]",
+        "\u{201C}1 ม.ค. 2569\u{2013}31 ธ.ค. 2569\u{201D}",
+        "1ม.ค.2569\u{2013}31ธ.ค.2569, 1ม.ค.2570\u{2013}31ธ.ค.2570;",
+    ] {
+        assert!(!month_date_ranges(text).is_empty(), "{text}");
+    }
+}
+
+#[test]
+fn a_chain_with_another_separator_has_no_month_date_range() {
+    // The scanner reads `a~b` and `a ถึง b` as one date hit, so an endpoint that is one hit may
+    // be a range itself.
+    for text in [
+        "1ม.ค.69~2ม.ค.69\u{2013}3ม.ค.69",
+        "1ม.ค.69\u{2013}2ม.ค.69~3ม.ค.69",
+        "1 ม.ค. 69 ถึง 2 ม.ค. 69\u{2013}3 ม.ค. 69",
+        "1 ม.ค. 69\u{2013}2 ม.ค. 69 ถึง 3 ม.ค. 69",
+        "1ม.ค.69-2ม.ค.69\u{2013}3ม.ค.69",
+        "1ม.ค.69\u{2013}2ม.ค.69-3ม.ค.69",
+    ] {
+        assert_eq!(month_date_ranges(text), [], "{text}");
+    }
+}
+
+#[test]
+fn a_range_in_brackets_inside_an_address_is_no_month_date_range() {
+    // The brackets and the `?` next to the range look like punctuation, but the token they are in
+    // is a file name or an address.
+    for text in [
+        "docs/(1ม.ค.2569\u{2013}31ธ.ค.2569).pdf",
+        "/srv/data/[1ม.ค.2569\u{2013}31ธ.ค.2569].pdf",
+        "https://example.com/?1ม.ค.2569\u{2013}31ธ.ค.2569",
+        "a?(1ม.ค.2569\u{2013}31ธ.ค.2569)",
+        "x=(1ม.ค.2569\u{2013}31ธ.ค.2569)",
+        "(1ม.ค.2569\u{2013}31ธ.ค.2569).pdf",
+        "\\\\server\\(1ม.ค.2569\u{2013}31ธ.ค.2569)",
+    ] {
+        assert_eq!(month_date_ranges(text), [], "{text}");
+    }
+    // A standalone bracket, quote or sentence end is none.
+    for text in [
+        "(1 ม.ค. 2569\u{2013}31 ธ.ค. 2569).",
+        "[1ม.ค.2569\u{2013}31ธ.ค.2569];",
+        "\u{201C}1ม.ค.2569\u{2013}31ธ.ค.2569\u{201D}.",
+    ] {
+        assert!(!month_date_ranges(text).is_empty(), "{text}");
+    }
+}
+
+#[test]
+fn spaces_inside_brackets_do_not_hide_the_address_around_them() {
+    for text in [
+        "docs/(รอบ 1 ม.ค. 2569\u{2013}31 ธ.ค. 2569 ฉบับร่าง).pdf",
+        "(รอบ 1 ม.ค. 2569\u{2013}31 ธ.ค. 2569 ฉบับร่าง).docx",
+        "/srv/data/[1 ม.ค. 2569\u{2013}31 ธ.ค. 2569]",
+    ] {
+        assert_eq!(month_date_ranges(text), [], "{text}");
+    }
+    // A bracketed span of prose is none, nor is an abbreviation with dots inside it.
+    for text in [
+        "(รอบ 1 ม.ค. 2569\u{2013}31 ธ.ค. 2569 ฉบับร่าง)",
+        "(รอบ 1 ม.ค. 2569\u{2013}31 ธ.ค. 2569 ก.ค.)",
+        "รอบ (1 ม.ค. 2569\u{2013}31 ธ.ค. 2569).",
+    ] {
+        assert!(!month_date_ranges(text).is_empty(), "{text}");
+    }
+}
+
+#[test]
+fn every_enclosing_bracket_pair_counts_for_an_address() {
+    // The innermost pair holds only prose; the pair around it is the file name.
+    for text in [
+        "docs/(รอบ [1 ม.ค. 2569\u{2013}31 ธ.ค. 2569] ฉบับร่าง).pdf",
+        "(รอบ [1 ม.ค. 2569\u{2013}31 ธ.ค. 2569] ฉบับร่าง).docx",
+        "/srv/data/{รอบ (1 ม.ค. 2569\u{2013}31 ธ.ค. 2569)}",
+    ] {
+        assert_eq!(month_date_ranges(text), [], "{text}");
+    }
+    // Nested prose with no address around it is still a range.
+    for text in [
+        "(รอบ [1 ม.ค. 2569\u{2013}31 ธ.ค. 2569] ฉบับร่าง)",
+        "รอบ ([1 ม.ค. 2569\u{2013}31 ธ.ค. 2569]).",
+    ] {
+        assert!(!month_date_ranges(text).is_empty(), "{text}");
+    }
+}
+
+#[test]
+fn a_long_bracketed_file_name_and_a_nested_question_are_judged_by_their_own_tokens() {
+    // The outer pair opens more than 200 code points before the range: still its file name.
+    let long = format!(
+        "docs/({} [1 ม.ค. 2569\u{2013}31 ธ.ค. 2569] ฉบับร่าง).pdf",
+        "ร่าง ".repeat(45)
+    );
+    assert_eq!(month_date_ranges(&long), [], "{long}");
+    // A question mark that ends a token of nested prose is not a URL query.
+    for text in [
+        "(รอบ [1 ม.ค. 2569\u{2013}31 ธ.ค. 2569 ภาพรวม]? ฉบับร่าง)",
+        "(รอบ [1 ม.ค. 2569\u{2013}31 ธ.ค. 2569]?)",
+    ] {
+        assert!(!month_date_ranges(text).is_empty(), "{text}");
+    }
+    // A `?` inside a token is a query, with or without a mark of an address beside it.
+    for text in [
+        "(รอบ [1 ม.ค. 2569\u{2013}31 ธ.ค. 2569]?a=1)",
+        "(รอบ [1 ม.ค. 2569\u{2013}31 ธ.ค. 2569]?flag)",
+    ] {
+        assert_eq!(month_date_ranges(text), [], "{text}");
+    }
+}
+
+#[test]
+fn a_chain_joined_by_a_slash_has_no_month_date_range() {
+    // The scanner reads `1ม.ค.69/2ม.ค.69` as an interval: two dates, not one endpoint.
+    for text in [
+        "1ม.ค.69/2ม.ค.69\u{2013}3ม.ค.69",
+        "1ม.ค.69\u{2013}2ม.ค.69/3ม.ค.69",
+    ] {
+        assert_eq!(month_date_ranges(text), [], "{text}");
+    }
+}
+
+#[test]
+fn a_chain_joined_by_an_arrow_or_a_range_word_has_no_month_date_range() {
+    let dates = |between: &str| format!("1 ม.ค. 69{between}2 ม.ค. 69\u{2013}3 ม.ค. 69");
+    for between in [
+        "->",
+        "\u{2192}",
+        " จนถึง ",
+        " จนกระทั่ง ",
+        " ไปจนถึง ",
+        " to ",
+        " through ",
+        " thru ",
+        " till ",
+        " until ",
+        " up to ",
+        " TO ",
+    ] {
+        assert_eq!(month_date_ranges(&dates(between)), [], "{between:?}");
+    }
+}
+
+#[test]
+fn spaces_around_the_dash_and_a_bare_first_day_are_a_month_date_range() {
+    // The offset is after the dash and the spaces that follow it: the first piece ends with the
+    // dash, the second starts at its date.
+    let text = "1 ม.ค. 2569 \u{2013} 31 ธ.ค. 2569";
+    let dash = text.chars().position(|c| c == '\u{2013}').unwrap();
+    assert_eq!(
+        month_date_ranges(text),
+        [(0, text.chars().count(), dash + 2)]
+    );
+    let text = "1\u{2013}31 ม.ค. 2569";
+    assert_eq!(month_date_ranges(text), [(0, text.chars().count(), 2)]);
+}
+
+#[test]
 fn the_parts_of_a_date_are_no_figures_of_their_own_where_letters_touch_it() {
     // Without the filter the day of the date is a figure too, `-9` stays together and the dash
     // no longer breaks from the day; with it only the date is.

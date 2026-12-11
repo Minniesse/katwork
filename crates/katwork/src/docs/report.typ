@@ -89,8 +89,47 @@
       } else { columns }
       // The marker tells the renderer which table the text after it belongs to, and whether the
       // old widths would lay it out differently: not the fresh draw, whose retry is the old one.
-      { [#metadata((group: b.group, differs: not fresh and columns != pick(false))) <kw-table>]; table(columns: columns, inset: 2pt,
-        ..rows.enumerate().map(((i, r)) => r.map(c => if data.keep.at(str(b.group), default: ()).contains(i) { table.cell(breakable: false, cell(i, c)) } else { cell(i, c) })).flatten()) }
+      let differs = not fresh and columns != pick(false)
+      // Tied dates (#280): in the last draw of the report, the renderer gives each group the
+      // widths Typst drew it with (`data.tie`, read from the document), and the cells of a Thai
+      // month-name date range (`rows_tied`) are drawn as two dates that never break inside. Every
+      // column keeps exactly its width there, never `auto`, which would resolve again against the
+      // new text and take room from the columns beside it; only a date column grows, to its
+      // widest piece, from the room the line has left. Where that is more than the line, the
+      // table is drawn as before.
+      let tie = data.tie.at(str(b.group), default: none)
+      let tied = tie != none and tie.len() == n and b.rows_tied != none
+      let dates(j) = {
+        let w = 0pt
+        for (i, r) in b.figures_tied.enumerate() {
+          if r.at(j) != none {
+            for (pieces, cited) in r.at(j) {
+              for piece in pieces {
+                let shown = if b.head and i == 0 { strong[#piece] } else { piece }
+                w = calc.max(w, measure(shown).width + mark(cited))
+              }
+            }
+          }
+        }
+        w
+      }
+      let widths = if tied { range(n).map(j => {
+        let date = dates(j)
+        if date > 0pt { calc.max(tie.at(j) * 1pt, date + 4pt) } else { tie.at(j) * 1pt }
+      }) } else { none }
+      // The sum is compared with a rounding margin: main's own columns may fill the line exactly.
+      let tied = tied and widths.sum() <= size.width + 0.01pt
+      let columns = if tied { widths } else { columns }
+      let rows = if tied {
+        rows.enumerate().map(((i, r)) => r.enumerate().map(((j, c)) => {
+          let t = b.rows_tied.at(i).at(j)
+          if t == none { c } else { t }
+        }))
+      } else { rows }
+      // The rows #295 kept whole (`data.keep`) stay whole in the tied draw too.
+      let keep = data.keep.at(str(b.group), default: ())
+      { [#metadata((group: b.group, differs: differs)) <kw-table>]; table(columns: columns, inset: 2pt,
+        ..rows.enumerate().map(((i, r)) => r.map(c => if keep.contains(i) { table.cell(breakable: false, cell(i, c)) } else { cell(i, c) })).flatten()) }
     }))
   }
 }
