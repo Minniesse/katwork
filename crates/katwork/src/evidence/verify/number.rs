@@ -74,7 +74,7 @@ impl Qty {
             per: per_after(text, n.end as usize + shift),
             flipped: false,
             doubly_negative: n.flags.contains(Flags::PAREN_NEGATIVE)
-                && sign::minus_adjacent(text, at),
+                && sign::negative_adjacent(text, at),
             sign: sign::before(text, at),
         })
     }

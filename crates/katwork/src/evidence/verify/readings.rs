@@ -13,6 +13,38 @@ use super::number::{ClaimSide, Qty, Stop, by_side};
 use super::scan::{Scan, Sides};
 use super::{CheckMethod, CheckVerdict, subject};
 
+/// Capitalised words that qualify a figure and name no entity: a status, a period kind or a
+/// measure (`Original revenue`, `Net revenue`). Past participles, `-ing` forms and adverbs
+/// (`Reported`, `Restating`, `Originally`) are read the same way. A longer list only holds
+/// more claims.
+const MODIFIERS: &[&str] = &[
+    "original",
+    "final",
+    "actual",
+    "net",
+    "gross",
+    "total",
+    "annual",
+    "interim",
+    "preliminary",
+    "prior",
+    "previous",
+    "current",
+    "adjusted",
+    "audited",
+    "unaudited",
+    "estimated",
+    "pro",
+    "forma",
+    "consolidated",
+    "combined",
+    "operating",
+];
+
+fn modifier(word: &str) -> bool {
+    MODIFIERS.contains(&word) || ["ed", "ing", "ly"].iter().any(|end| word.ends_with(end))
+}
+
 /// The capitalised words of a reading's own label and post that the claim does not hold
 /// (`Europe`, `Asia`): the entity a reading names. Readings that each name an entity, and no
 /// entity in common, are other facts; a reading that names none (`Announced revenue` is a
@@ -28,7 +60,10 @@ fn entities(scan: &Scan, sides: &Sides, claimed: &impl Fn(&str) -> bool) -> BTre
         let text = scan.text(span);
         for word in text.split(|c: char| !c.is_alphanumeric()) {
             let lower = word.to_lowercase();
-            if word.chars().next().is_some_and(char::is_uppercase) && !claimed(&lower) {
+            if word.chars().next().is_some_and(char::is_uppercase)
+                && !claimed(&lower)
+                && !modifier(&lower)
+            {
                 found.insert(lower);
             }
         }

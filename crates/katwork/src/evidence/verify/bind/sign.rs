@@ -14,8 +14,8 @@ pub(in crate::evidence::verify) enum Sign {
 fn read(c: char) -> Option<Sign> {
     match c {
         '+' | '\u{ff0b}' => Some(Sign::Plus),
-        '\u{2212}' | '\u{ff0d}' => Some(Sign::Minus),
-        '-' | '\u{2013}' | '\u{2012}' | '\u{fe63}' => Some(Sign::Dash),
+        '\u{2212}' | '\u{ff0d}' | '\u{2796}' | '\u{2d7}' => Some(Sign::Minus),
+        '-' | '\u{2013}' | '\u{2012}' | '\u{2010}' | '\u{2011}' | '\u{fe63}' => Some(Sign::Dash),
         _ => None,
     }
 }
@@ -29,8 +29,8 @@ pub(in crate::evidence::verify) fn before(text: &[char], start: usize) -> Option
         .and_then(|c| read(*c))
 }
 
-/// Whether a minus or a dash stands right before `start`, with no gap.
-pub(in crate::evidence::verify) fn minus_adjacent(text: &[char], start: usize) -> bool {
+/// Whether a minus sign or a dash stands right before `start`, with no gap.
+pub(in crate::evidence::verify) fn negative_adjacent(text: &[char], start: usize) -> bool {
     start
         .checked_sub(1)
         .and_then(|before| text.get(before))

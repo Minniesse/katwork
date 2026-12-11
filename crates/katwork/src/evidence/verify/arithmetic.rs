@@ -180,11 +180,8 @@ pub(super) fn check(
         DeriveOp::Ratio => None,
     };
     let claim_unit_differs = value.unit.as_ref().is_some_and(|u| Some(u) != expected);
-    // A sum or a difference keeps its operands' unit: one operand's unit is never lent to another.
-    if matches!(derive.op, DeriveOp::Sum | DeriveOp::Difference)
-        && !units.is_empty()
-        && operands.iter().any(|q| q.unit.is_none())
-    {
+    // One operand's unit is never lent to another, whatever the operation.
+    if !units.is_empty() && operands.iter().any(|q| q.unit.is_none()) {
         let code = if mixed_scales(derive.op, value, &operands) {
             "scale_unstated"
         } else {

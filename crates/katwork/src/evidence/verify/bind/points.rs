@@ -88,7 +88,8 @@ pub(in crate::evidence::verify) fn suffix(text: &[char], from: usize) -> Option<
             c.is_alphanumeric()
         }
     };
-    text.get(end)
-        .is_none_or(|c| !letter(c))
-        .then_some((*dimension, end))
+    // A hyphen and a letter go on with the word too (`point-of-sale`).
+    let compound = text.get(end) == Some(&'-') && text.get(end + 1).is_some_and(letter);
+    let ends = text.get(end).is_none_or(|c| !letter(c));
+    (ends && !compound).then_some((*dimension, end))
 }

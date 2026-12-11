@@ -4,8 +4,7 @@ use chrono::NaiveDate;
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde_json::{Value, json};
 
-use super::bind::points::Per;
-use super::number::per_after;
+use super::bind::points::{Per, suffix};
 
 use crate::docs::numfmt::{self, decimal, is_date_format, scaling, serial_to_date};
 use crate::docs::{CellFacts, CellKind};
@@ -88,6 +87,11 @@ pub(super) fn value(cell: &CellFacts) -> CellValue {
     }
 }
 
+/// What follows the figure ending at `end` in `text`, as a points word says.
+fn per_at(text: &[char], end: usize) -> Per {
+    suffix(text, end).map_or(Per::Unit, |(per, _)| per)
+}
+
 /// What a number cell counts, from its two witnesses: the text it displays after the number and
 /// the literal its active format section shows after it. A missing witness says nothing; one
 /// that names points or basis points decides, and two that name different ones conflict.
@@ -110,14 +114,14 @@ pub(super) fn cell_per(cell: Option<&CellFacts>) -> Result<Per, Value> {
             .iter()
             .take_while(|c| matches!(c, ')' | ']'))
             .count();
-        per_after(&chars, end + closing)
+        per_at(&chars, end + closing)
     });
     let layout = cell.cached.as_deref().zip(cell.number_format.as_deref());
     let format = layout
         .and_then(|(cached, format)| numfmt::suffix(cached, format))
         .map(|suffix| {
             let chars: Vec<char> = suffix.trim_start_matches([')', ']']).chars().collect();
-            per_after(&chars, 0)
+            per_at(&chars, 0)
         });
     // A layout KatWork cannot read, with a literal that could state the unit, is no scalar: the
     // unit stays unresolved unless the display already names points or basis points.

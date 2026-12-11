@@ -272,6 +272,13 @@ thread_local! {
 }
 
 impl Scan<'_> {
+    /// Whether the quote differs from the block's code points where it stands (a quote
+    /// relocated by its match key).
+    fn relocated(&self) -> bool {
+        let from = self.layout.quote_start;
+        self.layout.block.get(from..from + self.quote_chars.len()) != Some(&self.quote_chars[..])
+    }
+
     /// The text the quote's figures are read in and the offset of the quote in it: the block when
     /// it holds the quote as written (a figure then keeps the suffix and sign the block gives
     /// it), else the quote alone (a quote relocated by its match key differs from the block in
@@ -288,8 +295,7 @@ impl Scan<'_> {
     /// A relocated quote may cut a points word its block completes or breaks: no figure of it
     /// then counts points. `Err` is the detail of the hold.
     pub fn points_held(&self, found: &[Qty]) -> Result<(), Value> {
-        let relocated = std::ptr::eq(self.reading().0, self.quote_chars.as_slice());
-        if relocated && found.iter().any(|q| q.per != number::Per::Unit) {
+        if self.relocated() && found.iter().any(|q| q.per != number::Per::Unit) {
             return Err(json!({"reason": "quote_not_in_block"}));
         }
         Ok(())
