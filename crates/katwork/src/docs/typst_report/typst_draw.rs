@@ -195,6 +195,8 @@ impl TypstDrawer<'_> {
             return Err(DocError::TooComplex("overflow"));
         }
         let size = (text_lines(&extracted), extracted.pages.len());
+        #[cfg(test)]
+        super::EVICTS_AT_CLAIMS.with(|c| c.borrow_mut().push(super::EVICTS.with(|e| e.get())));
         let claims = place_claims(
             &extracted,
             &order,

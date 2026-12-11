@@ -563,7 +563,16 @@ struct EvictOnDrop;
 impl Drop for EvictOnDrop {
     fn drop(&mut self) {
         comemo::evict(0);
+        #[cfg(test)]
+        EVICTS.with(|evicts| evicts.set(evicts.get() + 1));
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Cache evictions on this thread, and how many had happened when the claims were placed.
+    static EVICTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static EVICTS_AT_CLAIMS: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// The wall clock in UTC, as the PDF/A creation date (the standard requires one).
@@ -2390,6 +2399,19 @@ mod tests {
     }
 
     #[test]
+    fn the_cache_is_evicted_before_the_claims_are_placed() {
+        let (content, sources) = cited_grid(2, 2, true);
+        EVICTS.with(|e| e.set(0));
+        EVICTS_AT_CLAIMS.with(|c| c.borrow_mut().clear());
+        render_pdf_report(&content, &sources, &DocLimits::default()).unwrap();
+        // Each draw's claims are placed after that draw's eviction and before the next draw's.
+        let at_claims = EVICTS_AT_CLAIMS.with(|c| c.borrow().clone());
+        assert!(!at_claims.is_empty());
+        let expected: Vec<usize> = (1..=at_claims.len()).collect();
+        assert_eq!(at_claims, expected);
+    }
+
+    #[test]
     fn a_panic_in_a_retry_returns_the_first_error() {
         // A retry compiles a layout main never draws: a panic there must not replace main's error
         // (the pool would map it to `Internal`).
@@ -2425,6 +2447,8 @@ mod tests {
         let cancel = CancellationToken::new();
         let (release, release_rx) = std::sync::mpsc::channel::<()>();
         let job_clock = clock.clone();
+        let retried = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let job_retried = retried.clone();
         // The bound fails the test on a hang; no assertion depends on it.
         let bound = Duration::from_secs(600);
         let call = pool.run(
@@ -2436,6 +2460,7 @@ mod tests {
                 render_spied(&content, &sources, limits, |request| {
                     if !fired && !request.keep.is_empty() && request.tie.is_empty() {
                         fired = true;
+                        job_retried.store(true, std::sync::atomic::Ordering::SeqCst);
                         job_clock.advance(Duration::from_secs(3601));
                         let _ = release_rx.recv();
                     }
@@ -2449,6 +2474,12 @@ mod tests {
             .await
             .expect("the call did not return");
         assert_eq!(result, Err(DocError::Malformed("claim_unreadable")));
+        // Without a retry the first error returns directly and the assertion above passes too:
+        // the retry hook ran, and moved the clock, before the pool returned.
+        assert!(
+            retried.load(std::sync::atomic::Ordering::SeqCst),
+            "no retry ran"
+        );
         // Letting the held retry go: it stops at its first check (the call returned, so its token
         // is cancelled, and its scope reads the moved clock), and the next job gets the worker.
         drop(release);

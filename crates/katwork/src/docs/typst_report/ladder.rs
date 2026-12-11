@@ -694,6 +694,7 @@ mod tests {
     #[test]
     fn a_retry_draw_that_panics_leaves_no_stale_sight() {
         let log = new_log();
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
         let drawer = Scripted::new(&log)
             .cited(&[(0, 0), (1, 0)])
             .step(|_, _| claim_failure((0, 0)))
@@ -712,11 +713,16 @@ mod tests {
                     },
                 )
             })
-            .step(|request, _| {
-                assert_eq!(request.fixed, [0]);
-                panic!("a draw that panics")
+            .step({
+                let seen = seen.clone();
+                move |request, _| {
+                    // Recorded, not asserted: a panic here would be the ladder's caught one.
+                    *seen.borrow_mut() = Some(request.fixed.clone());
+                    panic!("a draw that panics")
+                }
             });
         let (result, events) = climbed(drawer, &log, None);
+        assert_eq!(*seen.borrow(), Some(vec![0]));
         assert_eq!(result, Err(M));
         assert_eq!(
             events,
