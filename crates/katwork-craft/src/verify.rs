@@ -33,8 +33,8 @@ pub enum VerifyError {
 impl fmt::Display for VerifyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::HashMismatch { path } => write!(f, "hash mismatch: {path}"),
-            Self::Unlisted { path } => write!(f, "unlisted file: {path}"),
+            Self::HashMismatch { path } => write!(f, "hash mismatch: {path:?}"),
+            Self::Unlisted { path } => write!(f, "unlisted file: {path:?}"),
             Self::Malformed(why) => write!(f, "malformed inventory: {why}"),
             Self::Unsigned => write!(f, "no signature bundle and local builds are not allowed"),
             Self::Signature(why) => write!(f, "signature: {why}"),
@@ -154,7 +154,7 @@ fn hash_listed(root_dir: &Path, path: &str) -> Option<String> {
     full.push(comps[comps.len() - 1]);
     let mut file = File::options()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
         .open(&full)
         .ok()?;
     if !file.metadata().ok()?.is_file() {
@@ -182,7 +182,7 @@ fn find_unlisted(
     if depth > MAX_DEPTH {
         return Err(VerifyError::Malformed("tree is too deep".into()));
     }
-    let io = |e: std::io::Error| VerifyError::Malformed(format!("cannot read {rel}/: {e}"));
+    let io = |e: std::io::Error| VerifyError::Malformed(format!("cannot read {rel:?}: {e}"));
     let mut names: Vec<_> = fs::read_dir(dir)
         .map_err(io)?
         .collect::<Result<Vec<_>, _>>()
