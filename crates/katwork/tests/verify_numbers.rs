@@ -2349,13 +2349,13 @@ fn more_joiners_and_date_breaks() {
     );
 }
 
-/// Known gap: Thai has no clause mark before a date's label, so a word earlier in the same
-/// spaced run of Thai (`สัมมนาเลื่อน`) is in the date's label reading. Pinned so a fix shows.
+/// A space between Thai words bounds a date's near label, so a word earlier in the same spaced
+/// run of Thai (`สัมมนาเลื่อน`) is not in the date's label reading.
 #[test]
 fn known_gaps_thai_date_label() {
     assert_figure(
         &date("สัมมนา 1 ต.ค. 2568", q("สัมมนาเลื่อน ประชุม 1 ต.ค. 2568")),
-        OK,
+        (Inconclusive, "subject_not_in_source"),
     );
 }
 

@@ -202,8 +202,13 @@ fn coordinator_after_a_figure_is_not_joint() {
 #[test]
 fn unseparated_gap_is_disputed_on_the_far_side() {
     let (block, bindings) = read("Global revenue 1,250 baht Europe revenue 900 baht in FY2026");
-    let [first, second] = &bindings.anchors[..] else {
-        panic!("two anchors");
+    let figures: Vec<&Anchor> = bindings
+        .anchors
+        .iter()
+        .filter(|a| matches!(a.kind, Kind::Figure { .. }))
+        .collect();
+    let [first, second] = &figures[..] else {
+        panic!("two figures");
     };
     assert_eq!(
         side_text(&block, first.label).as_deref(),
@@ -214,8 +219,13 @@ fn unseparated_gap_is_disputed_on_the_far_side() {
     assert_eq!(side_text(&block, second.post).as_deref(), Some("in FY2026"));
     // A layout with words only before the figures settles the gap on the label side.
     let (block, bindings) = read("revenue 1,250 baht cost 900 baht");
-    let [first, second] = &bindings.anchors[..] else {
-        panic!("two anchors");
+    let figures: Vec<&Anchor> = bindings
+        .anchors
+        .iter()
+        .filter(|a| matches!(a.kind, Kind::Figure { .. }))
+        .collect();
+    let [first, second] = &figures[..] else {
+        panic!("two figures");
     };
     assert_eq!(side_text(&block, second.label).as_deref(), Some("cost"));
     assert!(matches!(first.post, Side::Disputed(_)));

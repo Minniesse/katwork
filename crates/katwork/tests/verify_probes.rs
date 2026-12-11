@@ -601,13 +601,31 @@ const CHANGED_PROBES: &[(&str, &str)] = &[
         "X-J8",
         "a `+` between figures is an operator join, so each figure carries the join qualifier",
     ),
+    (
+        "X-T3",
+        "a space between Thai words bounds the date's near label, so an earlier word of the run is not its label",
+    ),
+    (
+        "Z-S12",
+        "a space between Thai words bounds the figure's near label, so an earlier word of the run is not its label",
+    ),
+    (
+        "Z-S24",
+        "a coordinator inside one gap makes a joint label, met only by reproducing it",
+    ),
+    (
+        "R6-5",
+        "a claim's words must start right after the figure when the source's words follow it",
+    ),
+    (
+        "R6-6",
+        "a coordinator inside one gap makes a joint post, met only by reproducing it",
+    ),
 ];
 
 /// False probes that pass at the baseline and are not yet fixed. Each fix commit removes the ids
 /// it fixes, so the list shrinks to empty at merge.
-const PENDING_PROBES: &[&str] = &[
-    "CX1a", "CX1b", "CX2c", "CX3a", "CX3b", "X-T3", "Z-S12", "Z-S24", "R6-5", "R6-6",
-];
+const PENDING_PROBES: &[&str] = &["CX1a", "CX1b", "CX2c", "CX3a", "CX3b"];
 
 /// False probes that still pass on purpose: the first is the issue's keep case for a label
 /// modifier (`seminar meeting`), the second two labels across a hard boundary (`profit; loss`).

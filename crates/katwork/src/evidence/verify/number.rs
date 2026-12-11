@@ -529,26 +529,66 @@ pub(super) fn by_side(
     // A claim whose words all stand after its figure does not meet a source figure that has a
     // label side: the label is the source's subject, and the claim names none.
     let unlabelled = claim.before.is_empty() && !claim.after.is_empty() && label.is_some();
-    // A claim that holds a weak separator reads a label across it only as the source has the
-    // words: its text before the figure ends the source's label before the figure.
-    let crossed = claim.before_key.as_ref().is_some_and(|key| {
-        sides.label.is_some_and(|(from, _)| {
-            let head = scan.text((from, sides.own.0.min(scan.text_len())));
-            !trim_signs(&match_key(&head).text).ends_with(key.as_str())
-        })
-    });
-    let met = if unlabelled || crossed {
-        Err(miss(
-            "subject_not_in_source",
-            json!({"reason": "claim_has_no_label_for_a_labelled_figure"}),
-        ))
-    } else {
-        read(&before_side)
+    // A claim that holds a weak separator reads a side across it only as the source has the
+    // words: its words before the figure end the source's label before the figure, its words
+    // after the figure start the source's text after it.
+    let key = |from: usize, to: usize| subject::word_key(&scan.text((from, to)), ctx);
+    let crossed = claim.through.label()
+        && sides
+            .label
+            .is_some_and(|(from, _)| !key(from, sides.own.0).ends_with(&claim.before_key))
+        || claim.through.post()
+            && sides
+                .figure
+                .is_some_and(|(_, to)| !key(sides.own.1, to).starts_with(&claim.after_key));
+    // A joint label or post is met only by reproducing it whole.
+    let joint = !claim.before.is_empty()
+        && sides
+            .joint_label
+            .is_some_and(|(from, to)| !claim.before_key.ends_with(&key(from, to)))
+        || !claim.after.is_empty()
+            && sides
+                .joint_post
+                .is_some_and(|(from, to)| !claim.after_key.starts_with(&key(from, to)));
+    // The words read in the text after the figure start right after it.
+    let post_text = sides.figure.map(|(_, to)| scan.text((sides.own.1, to)));
+    let starts = |words: &[subject::Term]| {
+        post_text
+            .as_deref()
+            .is_none_or(|t| subject::starts_at(words, t, ctx))
+    };
+    let held = |reason: &'static str| miss("subject_not_in_source", json!({ "reason": reason }));
+    let words_met = |before_side: &str, nearby: bool| {
+        if !nearby {
+            return Err(held("words_not_next_to_figure"));
+        }
+        read(before_side)
             .and_then(|s| subject::check(&claim.before, &[], &s, false))
             .and_then(|()| read(&after_side))
             .and_then(|s| subject::check(&claim.after, &[], &s, false))
             .and_then(|()| both())
             .and_then(|s| subject::check(&[], periods, &s, false))
+    };
+    let met = if unlabelled || crossed || joint {
+        Err(held("claim_has_no_label_for_a_labelled_figure"))
+    } else {
+        words_met(
+            &before_side,
+            (label.is_some() || starts(&claim.before)) && starts(&claim.after),
+        )
+    };
+    // A sign pair is classified before any boundary: a claim word that names the line's other
+    // sign is read in the whole label (the caller then reports `sign_differs`).
+    let met = match (met, sides.wide_label) {
+        (Err(_), Some(wide))
+            if !unlabelled
+                && !joint
+                && !claim.before.is_empty()
+                && only_alternative(&claim.subject.words, &texts, ctx) =>
+        {
+            words_met(&scan.text(wide), true)
+        }
+        (met, _) => met,
     };
     (met, texts)
 }
@@ -826,15 +866,6 @@ pub(super) fn field_qualifiers(
         )
     })
 }
-
-/// `key` with only its letters and digits: brackets and signs do not change which words follow
-/// which.
-fn trim_signs(key: &str) -> String {
-    key.chars()
-        .filter(|c| c.is_alphanumeric() || subject::is_thai(*c))
-        .collect()
-}
-
 /// What every ref of one claim is compared with, read once per claim.
 pub(super) struct ClaimSide<'a> {
     pub subject: &'a Subject,
@@ -849,11 +880,11 @@ pub(super) struct ClaimSide<'a> {
     /// The comparators that belong to the claim's figure.
     pub comparators: Vec<Meaning>,
     pub sign_words: bool,
-    /// The weak separators the claim's words before its figure hold.
+    /// The weak separators the claim's words before and after its figure hold.
     pub through: Through,
-    /// The claim's text before its figure, as a key of letters and digits only; set only
-    /// when it holds a weak separator.
-    pub before_key: Option<String>,
+    /// The claim's text before its figure and after it, as keys of letters and digits only.
+    pub before_key: String,
+    pub after_key: String,
     /// A loss word and no gain word.
     pub loss: bool,
 }
@@ -880,22 +911,29 @@ impl<'a> ClaimSide<'a> {
             (None, [date]) => (date.start as usize, date.end as usize),
             _ => (usize::MAX, usize::MAX),
         };
-        let before = subject
+        let before: Vec<subject::Term> = subject
             .words
             .iter()
             .filter(|w| w.at < from)
             .cloned()
             .collect();
-        let after = subject
+        let after: Vec<subject::Term> = subject
             .words
             .iter()
             .filter(|w| w.at >= to && to != usize::MAX)
             .cloned()
             .collect();
-        let before_text: String = text.chars().take(from).collect();
-        let through = Through::of(&before_text);
-        let before_key =
-            (through != Through::default()).then(|| trim_signs(&match_key(&before_text).text));
+        // The text after the figure starts past its unit word; after a date, past the date.
+        let chars: Vec<char> = text.chars().collect();
+        let after_from = match &figure {
+            Some((i, _)) => bind::reach(&chars, &numbers[*i]),
+            None => to,
+        };
+        let before_text: String = chars.iter().take(from).collect();
+        let after_text: String = chars.iter().skip(after_from).collect();
+        let through = Through::of(&before_text, &after_text);
+        let joined = |words: &[subject::Term]| words.iter().map(|w| w.text.as_str()).collect();
+        let (before_key, after_key) = (joined(&before), joined(&after));
         ClaimSide {
             subject,
             before,
@@ -906,6 +944,7 @@ impl<'a> ClaimSide<'a> {
             sign_words: has_word(text, SIGN_WORDS),
             through,
             before_key,
+            after_key,
             loss: has_word(text, LOSS_WORDS) && !has_word(text, GAIN_WORDS),
         }
     }

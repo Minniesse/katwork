@@ -11,7 +11,7 @@ use katwork_thai::{DateValue, Flags, Found, Number, NumberRole, Unit};
 use super::subject::{UNIT_WORDS, with_unit_words};
 
 mod gaps;
-pub(super) use gaps::{THROUGH_ALL, Through};
+pub(super) use gaps::{Reading, THROUGH_ALL, Through};
 
 /// Words that end a clause wherever they stand.
 const STRONG_WORDS: &[&str] = &["แต่", "while", "whereas", "but"];
@@ -31,7 +31,7 @@ pub(super) struct Bindings {
     figure_anchor: Vec<usize>,
     /// Clause separators for each set of weak separators a claim's label holds (see
     /// [`Through`]), by start.
-    separators: [Vec<(usize, usize)>; 8],
+    separators: [Vec<(usize, usize)>; 16],
 }
 
 /// What an anchor is: the index of its scanner reading in `numbers` or `dates`.
@@ -41,9 +41,9 @@ pub(super) enum Kind {
     Date { found: usize },
 }
 
-/// Who owns a span next to an anchor. Gap ownership is filled in by a later step.
+/// Who owns a span next to an anchor: the anchor (`Owned`), or no one because the layout leaves
+/// the gap to a neighbour as well (`Disputed`); a disputed span never satisfies a claim word.
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[expect(dead_code, reason = "filled by the gap-ownership step")]
 pub(super) enum Side {
     Owned((usize, usize)),
     Disputed((usize, usize)),
@@ -60,8 +60,12 @@ pub(super) enum Group {
 }
 
 /// One figure or date and what the block says about it, from the block alone.
-// shortcut: the side, reach and flag fields are filled by the gap-ownership step; until it
-// lands only `kind`, `value`, `segment` and `group` carry data.
+///
+/// The label and the post are the words before and after the value up to the nearest weak
+/// boundary (a comma, `and`, `และ`, a Thai space); the reach is where the side would start (end)
+/// if a claim reproduced every such boundary contiguously. A side is joint when one coordinator
+/// (`and`, `or`, `&`, `/`, `และ`, `หรือ`) with words on both sides stands inside it, unless the two
+/// sides name the two signs of one line (a sign pair).
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Anchor {
     pub kind: Kind,
@@ -70,14 +74,22 @@ pub(super) struct Anchor {
     /// Index into `Bindings::segments`.
     pub segment: usize,
     pub label: Side,
+    /// Where the label starts when every weak boundary is crossed, if that is before `label`.
     pub label_reach: Option<usize>,
     pub joint_label: bool,
+    /// Where the joint run starts: the word before the coordinator nearest the figure.
+    pub joint_from: Option<usize>,
     pub post: Side,
+    /// Where the post ends when every weak boundary is crossed, if that is after `post`.
     pub post_reach: Option<usize>,
     pub joint_post: bool,
+    /// Where the joint run ends: the word after the first coordinator after the figure.
+    pub joint_to: Option<usize>,
     pub group: Group,
     /// How the figure joins the next one, if it does.
     pub joins_next: Option<Group>,
+    /// The figure comes before its words (no words before the clause's first figure, words after
+    /// the last).
     pub value_first: bool,
 }
 
@@ -91,7 +103,51 @@ struct Figure {
     pub end: usize,
     /// The end with the unit word beside it.
     pub reach: usize,
+    /// The start with the unit word before it (a currency prefix), else `start`.
+    pub lead: usize,
     pub percent: bool,
+    /// A bare four-digit year after `in`, `during`, `for` or `ใน` (`in 2024`): a period, whose
+    /// following words are the next figure's, not its own.
+    pub year: bool,
+}
+
+/// The end of the figure `n` of `block` with its unit word and points suffix.
+pub(super) fn reach(block: &[char], n: &Found<Number>) -> usize {
+    let (start, end) = (
+        (n.start as usize).min(block.len()),
+        (n.end as usize).min(block.len()),
+    );
+    let end = if n.value.unit.is_some() {
+        with_unit_words(block, start, end).1
+    } else {
+        end
+    };
+    past_points(block, end)
+}
+
+/// Whether `n` is a bare year opening a period: four digits, no unit, in the range of a CE or BE
+/// year, right after `in`, `during`, `for` or `ใน`.
+fn is_year(block: &[char], n: &Found<Number>, start: usize) -> bool {
+    let year = n.raw.len() == 4
+        && n.raw.chars().all(|c| c.is_ascii_digit())
+        && n.value.unit.is_none()
+        && n.raw
+            .parse::<u32>()
+            .is_ok_and(|y| (1900..=2100).contains(&y) || (2443..=2643).contains(&y));
+    let before: String = block[..start]
+        .iter()
+        .collect::<String>()
+        .trim_end()
+        .to_lowercase();
+    let word = |w: &str| {
+        before.ends_with(w)
+            && (w == "ใน"
+                || before[..before.len() - w.len()]
+                    .chars()
+                    .next_back()
+                    .is_none_or(|c| !c.is_alphanumeric()))
+    };
+    year && ["in", "during", "for", "ใน"].iter().any(|w| word(w))
 }
 
 /// The block's figures, by start.
@@ -109,18 +165,19 @@ fn figures(block: &[char], numbers: &[Found<Number>]) -> Vec<Figure> {
         })
         .map(|(found, n)| {
             let (start, end) = ((n.start as usize).min(len), (n.end as usize).min(len));
-            let reach = if n.value.unit.is_some() {
-                with_unit_words(block, start, end).1
+            let lead = if n.value.unit.is_some() {
+                with_unit_words(block, start, end).0
             } else {
-                end
+                start
             };
-            let reach = past_points(block, reach);
             Figure {
                 found,
                 start,
                 end,
-                reach,
+                reach: reach(block, n),
+                lead,
                 percent: n.value.unit == Some(Unit::Percent),
+                year: is_year(block, n, start),
             }
         })
         .collect();
@@ -197,15 +254,35 @@ fn abbreviation_dot(block: &[char], i: usize) -> bool {
 }
 
 /// The strong separators of `block`, sorted by start.
-fn strong_separators(block: &[char], covered: &[bool], lower: &[char]) -> Vec<(usize, usize)> {
+fn strong_separators(
+    block: &[char],
+    covered: &[bool],
+    lower: &[char],
+    values: &[usize],
+) -> Vec<(usize, usize)> {
     let stop = |i: usize| block.get(i + 1).is_none_or(|c| c.is_whitespace());
     // A colon ends a clause when words follow it (`seminar: meeting 1 October`), not when a
-    // figure does (`revenue: 1,250`).
-    let word_follows = |i: usize| {
-        block[i + 1..]
+    // figure does (`revenue: 1,250`) or when the first thing after it is a value the scanner
+    // read (`total revenue: THB 1,250`, `meeting: October 1, 2025`): the text before it labels
+    // that value. A raw month or currency word that starts no reading does not count.
+    let next_word = |from: usize| {
+        block[from..]
             .iter()
-            .find(|c| !c.is_whitespace())
-            .is_some_and(|c| c.is_alphabetic())
+            .position(|c| !c.is_whitespace())
+            .map(|n| from + n)
+    };
+    let word_follows = |i: usize| {
+        let Some(at) = next_word(i + 1) else {
+            return false;
+        };
+        // The Thai date marker `วันที่` is part of the date it opens.
+        let marker: Vec<char> = "วันที่".chars().collect();
+        let value = if block[at..].starts_with(&marker) {
+            next_word(at + marker.len()).unwrap_or(at)
+        } else {
+            at
+        };
+        block[at].is_alphabetic() && values.binary_search(&value).is_err()
     };
     // `ฯ` ends a clause only on its own (`รายได้เติบโต ฯ ค่าใช้จ่าย`); attached to a word it
     // abbreviates (`กรุงเทพฯ`), and `ฯลฯ` is one mark.
@@ -363,7 +440,21 @@ pub(super) fn bind(
 ) -> Bindings {
     let covered = covered(block.len(), numbers, dates);
     let lower = lowered(block);
-    let strong = strong_separators(block, &covered, &lower);
+    // Where a value the scanner read starts (a quantity with its currency prefix, or a date).
+    let mut values: Vec<usize> = numbers
+        .iter()
+        .filter(|n| n.value.role == NumberRole::Quantity)
+        .map(|n| {
+            let (start, end) = (n.start as usize, (n.end as usize).min(block.len()));
+            match n.value.unit {
+                Some(_) => with_unit_words(block, start.min(end), end).0,
+                None => start,
+            }
+        })
+        .chain(dates.iter().map(|d| d.start as usize))
+        .collect();
+    values.sort_unstable();
+    let strong = strong_separators(block, &covered, &lower, &values);
     let mut segments = Vec::with_capacity(strong.len() + 1);
     let mut from = 0;
     for (s, e) in &strong {
@@ -410,9 +501,11 @@ pub(super) fn bind(
             label: Side::Empty,
             label_reach: None,
             joint_label: false,
+            joint_from: None,
             post: Side::Empty,
             post_reach: None,
             joint_post: false,
+            joint_to: None,
             group,
             joins_next,
             value_first: false,
@@ -429,12 +522,105 @@ pub(super) fn bind(
         })
         .collect();
     let separators = gaps::separator_sets(block, &covered, &lower, strong, &figs, &links);
-    Bindings {
+    let mut bindings = Bindings {
         segments,
         anchors,
         figures: figs,
         figure_anchor,
         separators,
+    };
+    for i in 0..bindings.anchors.len() {
+        let filled = bindings.own(block, &lower, &bindings.anchors[i]);
+        bindings.anchors[i] = filled;
+    }
+    bindings
+}
+
+/// A side's owned span, else the disputed one, else nothing.
+fn side(owned: Option<(usize, usize)>, disputed: Option<(usize, usize)>) -> Side {
+    match (owned, disputed) {
+        (Some(span), _) => Side::Owned(span),
+        (None, Some(span)) => Side::Disputed(span),
+        (None, None) => Side::Empty,
+    }
+}
+
+impl Bindings {
+    /// `anchor` with its label and post: the words up to the nearest weak boundary, the reach
+    /// across all of them, and whether a coordinator makes the side joint.
+    fn own(&self, block: &[char], lower: &[char], anchor: &Anchor) -> Anchor {
+        let (near, all) = match anchor.kind {
+            Kind::Figure { .. } => {
+                let read = |through| self.reading(block, anchor.value.0, through);
+                let (Some(near), Some(all)) = (read(Through::default()), read(THROUGH_ALL)) else {
+                    return anchor.clone();
+                };
+                (near, all)
+            }
+            Kind::Date { .. } => {
+                let read = |through| self.date_reading(block, anchor.value, through);
+                let to_reading = |(label, figure): (Option<_>, Option<_>)| Reading {
+                    label,
+                    figure,
+                    own: anchor.value,
+                    group: Group::Standalone,
+                    label_disputed: None,
+                    figure_disputed: None,
+                    value_first: false,
+                };
+                (
+                    to_reading(read(Through::default())),
+                    to_reading(read(THROUGH_ALL)),
+                )
+            }
+        };
+        let (own_start, own_end) = near.own;
+        let before = |span: Option<(usize, usize)>| span.map(|(from, _)| (from, own_start));
+        let after = |span: Option<(usize, usize)>| span.map(|(_, to)| (own_end.min(to), to));
+        let is_figure = matches!(anchor.kind, Kind::Figure { .. });
+        let joint_label = all
+            .label
+            .filter(|_| is_figure)
+            .and_then(|(from, _)| gaps::joint(block, lower, (from, own_start), true));
+        let joint_post = all
+            .figure
+            .filter(|_| is_figure)
+            .and_then(|(_, to)| gaps::joint(block, lower, (own_end, to), false));
+        Anchor {
+            label: side(before(near.label), near.label_disputed),
+            label_reach: all
+                .label
+                .map(|(from, _)| from)
+                .filter(|from| near.label.is_none_or(|(near, _)| from < &near)),
+            joint_label: joint_label.is_some(),
+            joint_from: joint_label.map(|(from, _)| from),
+            post: side(after(near.figure), near.figure_disputed),
+            post_reach: all
+                .figure
+                .map(|(_, to)| to)
+                .filter(|to| near.figure.is_none_or(|(_, near)| to > &near)),
+            joint_post: joint_post.is_some(),
+            joint_to: joint_post.map(|(_, to)| to),
+            value_first: near.value_first,
+            ..anchor.clone()
+        }
+    }
+
+    /// The anchor of the figure that starts at `start`.
+    pub(super) fn figure_at(&self, start: usize) -> Option<&Anchor> {
+        let k = self
+            .figures
+            .binary_search_by_key(&start, |f| f.start)
+            .ok()?;
+        self.anchors.get(self.figure_anchor[k])
+    }
+
+    /// Whether `start..end` cuts a figure's value expression (its currency prefix, unit, scale
+    /// or points suffix) that starts inside it.
+    pub(super) fn cuts_value(&self, start: usize, end: usize) -> bool {
+        self.figures
+            .iter()
+            .any(|f| f.start >= start && f.start < end && (f.lead < start || f.reach > end))
     }
 }
 

@@ -80,9 +80,19 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                     .collect();
                 for d in scan.dates.iter().filter(|d| same(d)) {
                     let (from, to) = (d.start as usize, d.end as usize);
-                    let Some(sides) = scan.date_sides(from, to - from) else {
+                    let Some(sides) = scan.date_sides(from, to - from, claim.through) else {
                         continue;
                     };
+                    // A claim that holds a weak separator reaches a label across it only as the
+                    // source has the words (as a figure's label is read).
+                    if claim.through.label()
+                        && sides.label.is_some_and(|(from, _)| {
+                            !subject::word_key(&scan.text((from, sides.own.0)), ctx)
+                                .ends_with(&claim.before_key)
+                        })
+                    {
+                        continue;
+                    }
                     // By side, as a figure is read: the claim's words before its date in the
                     // date's label side, its words after in its date side.
                     let text = |span: Option<(usize, usize)>| span.map(|s| scan.text(s));

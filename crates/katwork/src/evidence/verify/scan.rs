@@ -45,8 +45,6 @@ struct Layout {
     bindings: bind::Bindings,
 }
 
-/// The set a source's own clause reading uses (dates, the source's other labels): every weak
-/// separator ends a clause only between two figures.
 pub(super) use super::bind::THROUGH_ALL;
 pub(super) use super::bind::Through;
 
@@ -92,6 +90,12 @@ pub(super) fn read<'a>(
         let dates = find_dates(exact, ctx).map_err(&too_long)?;
         (numbers, dates, block_numbers, block_dates)
     };
+    let bindings = bind::bind(&block, &block_numbers, &block_dates);
+    // A narrowed quote holds the whole value it reads: a unit, a currency prefix or a points
+    // suffix the quote leaves out would change what the figure says.
+    if !whole && bindings.cuts_value(*quote_start as usize, *quote_end as usize) {
+        return Err(cut());
+    }
     let fields = subject::fields(r);
     let source = Source::read_with(&fields, Some((&numbers, &dates)), ctx).map_err(&too_long)?;
     let headers = Source::read(&fields[1..], ctx).map_err(&too_long)?;
@@ -107,7 +111,6 @@ pub(super) fn read<'a>(
         }
     }
     let context = number::context(r, ctx);
-    let bindings = bind::bind(&block, &block_numbers, &block_dates);
     let layout = Layout {
         quote_start: *quote_start as usize,
         quote_end: *quote_end as usize,
@@ -144,7 +147,17 @@ impl Layout {
     fn sides(&self, start: usize, through: Through) -> Option<Sides> {
         let read = self.bindings.reading(&self.block, start, through)?;
         let wide = self.bindings.reading(&self.block, start, THROUGH_ALL);
+        let anchor = self.bindings.figure_at(start);
+        // A joint label (post) is the run of words around its coordinator.
+        let joint_label = anchor
+            .and_then(|a| a.joint_from)
+            .map(|from| self.cut((from, read.own.0)));
+        let joint_post = anchor
+            .and_then(|a| a.joint_to)
+            .map(|to| self.cut((read.own.1, to)));
         Some(Sides {
+            joint_label,
+            joint_post,
             label: read.label.map(|s| self.cut(s)),
             figure: read.figure.map(|s| self.cut(s)),
             own: self.cut(read.own),
@@ -168,6 +181,11 @@ pub(super) struct Sides {
     /// for the sign-pair and label searches: `profit and loss` is one label there.
     pub wide_label: Option<(usize, usize)>,
     pub wide_figure: Option<(usize, usize)>,
+    /// The words before the figure when a coordinator joins them (`revenue and cost`): a claim
+    /// meets them only by reproducing them.
+    pub joint_label: Option<(usize, usize)>,
+    /// The same for the words after the figure (`managers or staff`).
+    pub joint_post: Option<(usize, usize)>,
 }
 
 impl Scan<'_> {
@@ -189,11 +207,6 @@ impl Scan<'_> {
         self.layout.sides(at, through)
     }
 
-    /// The block's length in code points.
-    pub fn text_len(&self) -> usize {
-        self.layout.block.len()
-    }
-
     /// The block's text over a span.
     pub fn text(&self, (from, to): (usize, usize)) -> String {
         self.layout.block[from.min(to)..to.min(self.layout.block.len())]
@@ -205,7 +218,7 @@ impl Scan<'_> {
     /// back to its clause's start, and its date side, on to its clause's end, each `None` when
     /// it holds no words, cut to the quote. `None` when the block's text there is not the
     /// quote's.
-    pub fn date_sides(&self, at: usize, len: usize) -> Option<Sides> {
+    pub fn date_sides(&self, at: usize, len: usize, through: Through) -> Option<Sides> {
         let pos = self.layout.quote_start + at;
         let same = self
             .quote_chars
@@ -214,21 +227,20 @@ impl Scan<'_> {
         if !same {
             return None;
         }
-        let (from, to) = self
-            .layout
-            .bindings
-            .clause(self.layout.block.len(), pos, THROUGH_ALL);
+        let (label, figure) =
+            self.layout
+                .bindings
+                .date_reading(&self.layout.block, (pos, pos + len), through);
         let cut = |span| self.layout.cut(span);
-        let has_words = |from, to| bind::Bindings::has_words(&self.layout.block, from, to);
-        let label = has_words(from, pos).then(|| cut((from, pos + len)));
-        let figure = has_words(pos + len, to).then(|| cut((pos, to)));
         Some(Sides {
-            label,
-            figure,
+            label: label.map(cut),
+            figure: figure.map(cut),
             own: cut((pos, pos + len)),
             group: bind::Group::Standalone,
             wide_label: None,
             wide_figure: None,
+            joint_label: None,
+            joint_post: None,
         })
     }
 }

@@ -174,6 +174,31 @@ pub fn terms(claim_text: &str, ctx: &Ctx) -> Result<Subject, TooLong> {
     Ok(Subject { words, periods })
 }
 
+/// The words of `text` (see [`terms`]) run together: what two spans are compared on, whatever
+/// separates the words and whatever dates, figures and stop words stand between them.
+pub(super) fn word_key(text: &str, ctx: &Ctx) -> String {
+    // A figure at the end cuts a unit word before it, as the claim's own words were cut.
+    terms(&format!("{text} 1"), ctx).map_or_else(
+        |_| String::new(),
+        |s| s.words.iter().map(|w| w.text.as_str()).collect(),
+    )
+}
+
+/// Whether the first of `words` (if any) starts the first word of `text`, once its quantities
+/// and dates are cut and its stop words dropped: a claim's words after a figure start right
+/// after it. A text with no word holds none.
+pub(super) fn starts_at(words: &[Term], text: &str, ctx: &Ctx) -> bool {
+    let Some(first) = words.first() else {
+        return true;
+    };
+    let Ok(read) = terms(text, ctx) else {
+        return false;
+    };
+    read.words
+        .first()
+        .is_some_and(|w| w.text.starts_with(&first.text))
+}
+
 /// `start..end` widened over one unit word right after it (or, failing that, right before it),
 /// across whitespace.
 pub(super) fn with_unit_words(chars: &[char], start: usize, end: usize) -> (usize, usize) {
