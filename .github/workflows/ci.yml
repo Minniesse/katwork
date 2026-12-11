@@ -88,20 +88,34 @@ jobs:
           tool: cargo-nextest@0.9.152
           fallback: none
       - name: Workspace tests (nextest runs test binaries at the same time)
-        # nextest hides a passing test's stderr, so the long-test probe (#257) also appends its
-        # lines to this file and `tail` shows them in the job log while the run goes on.
-        # RAYON_NUM_THREADS: every Typst render starts a rayon pool as wide as the machine, and
-        # nextest runs one test per core at once. A runner has about 8 cores to itself (32 vCPU,
-        # 4 runners), so each render gets 2 threads: four renders at once fill that share.
+        # nextest hides a passing test's stderr, so the long-test probe (#257) and sqlx's
+        # slow-acquire warning also append their lines to this file. `tail` shows them live while
+        # the run goes on; the whole file is printed once after the run, so no line is lost to the
+        # follower's start or stop. The step's exit status is nextest's own.
+        # RAYON_NUM_THREADS: Typst renders on rayon's process-wide pool, as wide as the machine,
+        # and nextest runs one test per core at once. Two threads cap the oversubscription inside
+        # each test process. A runner has about 8 cores to itself (32 vCPU, 4 runners); that share
+        # is an estimate, not a limit this step enforces.
         # `--retries 0` stays explicit: NEXTEST_RETRIES in a runner's environment must not hide a
         # flaky test.
         run: |
-          probe_log="$RUNNER_TEMP/katwork-probe.log"
+          set -euo pipefail
+          probe_log="$KATWORK_PROBE_LOG"
           : > "$probe_log"
-          tail -n 0 -F "$probe_log" &
+          tail -n +1 -F "$probe_log" &
           tail_pid=$!
-          trap 'sleep 2; kill "$tail_pid" 2>/dev/null || true' EXIT
+          stop_tail() { kill "$tail_pid" 2>/dev/null || true; wait "$tail_pid" 2>/dev/null || true; }
+          trap stop_tail EXIT
+          trap 'exit 143' TERM
+          trap 'exit 130' INT
+          set +e
           cargo nextest run --workspace --locked --profile ci --retries 0
+          rc=$?
+          set -e
+          stop_tail
+          echo '--- probe log, complete ---'
+          cat "$probe_log"
+          exit "$rc"
         env:
           DATABASE_URL: ${{ steps.postgres.outputs.database_url }}
           KATWORK_PROBE_LOG: ${{ runner.temp }}/katwork-probe.log
