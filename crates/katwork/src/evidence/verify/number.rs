@@ -1188,3 +1188,6 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
     out.extend(field_qualifiers(&claim.counts, scan));
     out
 }
+
+#[cfg(test)]
+mod tests;

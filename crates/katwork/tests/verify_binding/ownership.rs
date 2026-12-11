@@ -357,3 +357,91 @@ fn post_words_start_at_the_figure_in_both_layouts() {
         ),
     ]);
 }
+
+#[test]
+fn explicit_minus_on_a_profit_loss_label_is_the_loss() {
+    run(vec![
+        // T09a, T09b: the sign is read first, the rounding at the claim's precision after.
+        (
+            "T09a",
+            number(
+                "net loss 1.25 billion baht",
+                "net profit (loss) \u{2212}1,254 million baht",
+            ),
+            NUM,
+        ),
+        (
+            "T09b",
+            number(
+                "ขาดทุนสุทธิ 1.25 พันล้านบาท",
+                "กำไร (ขาดทุน) สุทธิ \u{2212}1,254 ล้านบาท",
+            ),
+            NUM,
+        ),
+        // The same size, no rounding.
+        (
+            "exact",
+            number("net loss 1,254", "net profit (loss) \u{2212}1,254"),
+            NUM,
+        ),
+        // A figure that is no loss at the claim's precision stays different.
+        (
+            "other size",
+            number(
+                "net loss 1.30 billion baht",
+                "net profit (loss) \u{2212}1,254 million baht",
+            ),
+            Want::Fails("number_mismatch"),
+        ),
+    ]);
+}
+
+#[test]
+fn minus_and_brackets_together_stay_open() {
+    run(vec![(
+        "minus and brackets",
+        number("net loss 1,254", "net profit (loss) \u{2212}(1,254)"),
+        Want::Held("sign_differs"),
+    )]);
+}
+
+#[test]
+fn same_fact_conflict_holds_open() {
+    run(vec![
+        // F30: one label, one (absent) period, two values.
+        (
+            "F30",
+            number("revenue 1,250", "revenue 1,250; revenue 1,300"),
+            Want::Held("number_ambiguous"),
+        ),
+        // Another label is another fact.
+        (
+            "other label",
+            number("revenue 1,250", "revenue 1,250; cost 1,300"),
+            NUM,
+        ),
+    ]);
+}
+
+#[test]
+fn distinguishing_period_picks_one() {
+    run(vec![
+        // T29
+        (
+            "T29",
+            number(
+                "revenue 1,250 in FY2025",
+                "revenue 1,250 in FY2025; revenue 1,300 in FY2026",
+            ),
+            NUM,
+        ),
+        (
+            "T29 other year",
+            number(
+                "revenue 1,300 in FY2026",
+                "revenue 1,250 in FY2025; revenue 1,300 in FY2026",
+            ),
+            NUM,
+        ),
+    ]);
+}
