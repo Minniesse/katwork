@@ -172,7 +172,8 @@ pub struct Term {
     /// For a slot noun and its letter read as one word (`entity a`), the two as written.
     pub parts: Vec<String>,
     /// Only spaces and brackets, with at least one bracket, stand between this word and the one
-    /// before it (`กำไร (ขาดทุน) สุทธิ`): a source reads such words as one run too.
+    /// before it, and the two are a sign pair or follow one (`กำไร (ขาดทุน) สุทธิ`): a source reads
+    /// such words as one run too.
     pub bridged: bool,
 }
 
@@ -421,11 +422,24 @@ pub(super) fn runs(text: &str) -> Vec<Term> {
             text = "A".into();
         }
         let between = &chars[shape.last().map_or(start, |p| p.end)..start];
+        let pair = |a: &str, b: &str| {
+            let (a, b) = (match_key(a).text, match_key(b).text);
+            super::bind::SIGN_PAIRS
+                .iter()
+                .any(|(x, y)| (a == *x && b == *y) || (a == *y && b == *x))
+        };
+        // Only a sign pair written with brackets bridges (`กำไร (ขาดทุน) สุทธิ`): the word after
+        // the pair's second word joins it too.
         let bridged = !shape.is_empty()
             && between.iter().any(|c| matches!(c, '(' | ')' | '[' | ']'))
             && between
                 .iter()
-                .all(|c| c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']'));
+                .all(|c| c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']'))
+            && match out.as_slice() {
+                [.., first, last] if last.bridged && pair(&first.text, &last.text) => true,
+                [.., last] => pair(&last.text, &text),
+                [] => false,
+            };
         shape.push(Shape {
             end: i,
             capital,
