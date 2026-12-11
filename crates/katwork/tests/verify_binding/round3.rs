@@ -439,3 +439,40 @@ fn a_minus_between_two_figures_is_no_sign() {
         number("revenue 1,250", "revenue \u{2014} 1,250"),
     );
 }
+
+#[test]
+fn a_period_code_is_no_figure_before_a_minus() {
+    for code in ["Q3", "H1", "FY2026", "Q3-24"] {
+        let src = format!("sales {code} \u{2212} 50 baht");
+        never_passes(&src, &number(&format!("sales {code} 50 baht"), &src));
+        let text = format!("sales {code} \u{2212} 50%");
+        never_passes(&text, &rise(&text.replace(code, "")));
+        let op = derived(
+            &text,
+            DeriveOp::PercentChange,
+            vec![
+                q(&format!("sales {code} 10")),
+                q(&format!("sales {code} 15")),
+            ],
+        );
+        never_passes(&text, &op);
+    }
+    never_passes(
+        "thai",
+        &number("รายได้ Q3 50 บาท", "รายได้ Q3 \u{2212} \u{0e55}\u{0e50} บาท"),
+    );
+}
+
+#[test]
+fn more_minus_and_plus_characters_are_read() {
+    for sign in ["\u{2d6}", "\u{2a2a}", "\u{2238}", "\u{2a29}", "\u{2a2c}"] {
+        let plus = sign == "\u{2d6}";
+        let text = format!("sales decreased {sign}50%");
+        if plus {
+            never_passes(&text, &fall(&text));
+        } else {
+            let text = text.replace("decreased", "increased");
+            never_passes(&text, &rise(&text));
+        }
+    }
+}
