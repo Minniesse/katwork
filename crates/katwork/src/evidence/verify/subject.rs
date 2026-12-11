@@ -424,9 +424,7 @@ pub(super) fn runs(text: &str) -> Vec<Term> {
         let between = &chars[shape.last().map_or(start, |p| p.end)..start];
         let pair = |a: &str, b: &str| {
             let (a, b) = (match_key(a).text, match_key(b).text);
-            super::bind::SIGN_PAIRS
-                .iter()
-                .any(|(x, y)| (a == *x && b == *y) || (a == *y && b == *x))
+            super::bind::is_sign_pair(&a, &b, |text, word| text == word)
         };
         // Only a sign pair written with brackets bridges (`กำไร (ขาดทุน) สุทธิ`): the word after
         // the pair's second word joins it too.

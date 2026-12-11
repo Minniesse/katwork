@@ -1,6 +1,6 @@
 //! Gaps and weak separators: where a clause ends between two figures, and which words each
 //! figure's label side and figure side hold.
-use super::{Bindings, COORDINATORS, Figure, Group, SIGN_PAIRS, find_words};
+use super::{Bindings, COORDINATORS, Figure, Group, find_words, is_sign_pair};
 use crate::evidence::verify::subject;
 
 /// Which weak separators (a comma, `and`, `และ`, a space between Thai words) the claim's own words
@@ -239,9 +239,7 @@ fn edge_words(text: &str) -> (&str, &str) {
 fn sign_pair(left: &str, right: &str) -> bool {
     let (left, _) = edge_words(left);
     let (_, right) = edge_words(right);
-    SIGN_PAIRS.iter().any(|(a, b)| {
-        (left.contains(a) && right.contains(b)) || (left.contains(b) && right.contains(a))
-    })
+    is_sign_pair(left, right, |text, word| text.contains(word))
 }
 
 /// The joint run in the gap `(from, to)` of `block`: a coordinator with words on both sides that is

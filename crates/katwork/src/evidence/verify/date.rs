@@ -51,12 +51,12 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
         // side, its words after in its date side.
         let text = |span: Option<(usize, usize)>| span.map(|s| scan.text(s));
         let (label, after) = (text(sides.label), text(sides.figure));
-        let own = scan.text(sides.own);
+        let own_text = scan.text(sides.own);
         let before_side = label
             .clone()
             .or_else(|| after.clone())
-            .unwrap_or_else(|| own.clone());
-        let after_side = after.or(label).unwrap_or(own);
+            .unwrap_or_else(|| own_text.clone());
+        let after_side = after.or(label).unwrap_or(own_text);
         let read = |t: &str| {
             let mut fields = vec![(t, true)];
             fields.extend(lent.iter().copied());
@@ -77,16 +77,32 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
             _ => None,
         }
     };
+    // Each field's own dates.
+    let field_dates: Vec<Vec<Found<DateValue>>> = scan
+        .fields
+        .iter()
+        .enumerate()
+        .map(|(k, (text, _))| {
+            if k == 0 {
+                scan.dates.clone()
+            } else {
+                find_dates(text, ctx).unwrap_or_default()
+            }
+        })
+        .collect();
     // The cell facts that carry no date but those `keep` accepts lend the quote their words.
-    let lent = |keep: &dyn Fn(&Found<DateValue>) -> bool,
-                field_dates: &[Vec<Found<DateValue>>]|
-     -> Vec<(&str, bool)> {
+    let lending = |keep: &dyn Fn(&Found<DateValue>) -> bool| -> Vec<(&str, bool)> {
         scan.fields
             .iter()
             .enumerate()
             .filter(|(j, _)| *j > 0 && field_dates[*j].iter().all(keep))
             .map(|(_, f)| *f)
             .collect()
+    };
+    // The words of one field alone against the claim's subject.
+    let field_meets = |text: &str, strong: bool| -> Option<Result<(), Miss>> {
+        let field = Source::read(&[(text, strong)], ctx).ok()?;
+        Some(subject::check_date(&subject.words, &[], &field, true))
     };
     let bound = || -> Result<(), Miss> {
         let mut result = Err(Miss {
@@ -97,20 +113,6 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
         if serial.as_ref().is_some_and(same) {
             result = met();
         }
-        // Each field's own dates; a cell fact with a date of its own that is not the claim's
-        // lends the quote no words.
-        let field_dates: Vec<Vec<Found<DateValue>>> = scan
-            .fields
-            .iter()
-            .enumerate()
-            .map(|(k, (text, _))| {
-                if k == 0 {
-                    scan.dates.clone()
-                } else {
-                    find_dates(text, ctx).unwrap_or_default()
-                }
-            })
-            .collect();
         for (k, (text, strong)) in scan.fields.iter().enumerate() {
             if result.is_ok() {
                 break;
@@ -121,7 +123,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
             if k == 0 {
                 // A date in the quote takes the words of its own clause of the block, and of
                 // every cell fact that carries no other date.
-                let lent = lent(&same, &field_dates);
+                let lent = lending(&same);
                 for d in scan.dates.iter().filter(|d| same(d)) {
                     if let Some(read) = owned(d, &lent) {
                         result = read;
@@ -130,8 +132,8 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                         break;
                     }
                 }
-            } else if let Ok(own) = Source::read(&[(text, *strong)], ctx) {
-                result = subject::check_date(&subject.words, &[], &own, true);
+            } else if let Some(read) = field_meets(text, *strong) {
+                result = read;
             }
         }
         result
@@ -152,13 +154,14 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                 detail: json!({"reason": "claim_has_no_subject"}),
             });
         }
-        let own: Vec<&Found<DateValue>> = scan.dates.iter().filter(|d| differs(d)).collect();
+        let quote_diffs: Vec<&Found<DateValue>> =
+            scan.dates.iter().filter(|d| differs(d)).collect();
         let not_bound = || Miss {
             verdict: CheckVerdict::Inconclusive,
             code: "subject_not_in_source",
             detail: json!({"reason": "date_not_bound"}),
         };
-        if own.is_empty() {
+        if quote_diffs.is_empty() {
             // A cell's serial is a fact about the whole cell; a date in a header fact is a fact
             // about that header only.
             if serial.as_ref().is_some_and(differs) {
@@ -183,25 +186,13 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
             }
             return result;
         }
-        let field_dates: Vec<Vec<Found<DateValue>>> = scan
-            .fields
-            .iter()
-            .enumerate()
-            .map(|(k, (text, _))| {
-                if k == 0 {
-                    scan.dates.clone()
-                } else {
-                    find_dates(text, ctx).unwrap_or_default()
-                }
-            })
-            .collect();
-        let lent = lent(&differs, &field_dates);
+        let lent = lending(&differs);
         let mut result = Err(Miss {
             verdict: CheckVerdict::Inconclusive,
             code: "subject_not_in_source",
             detail: json!({"reason": "date_not_bound"}),
         });
-        for d in own {
+        for d in quote_diffs {
             if let Some(read) = owned(d, &lent) {
                 result = read;
             }

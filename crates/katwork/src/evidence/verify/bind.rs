@@ -335,6 +335,14 @@ pub(super) const SIGN_PAIRS: &[(&str, &str)] = &[
     ("เพิ่มขึ้น", "ลดลง"),
 ];
 
+/// Whether `a` and `b` name the two signs of one line, in either order; `hit(text, word)` says
+/// whether a text holds a pair word (equal for one word, contained for a phrase).
+pub(super) fn is_sign_pair(a: &str, b: &str, hit: impl Fn(&str, &str) -> bool) -> bool {
+    SIGN_PAIRS
+        .iter()
+        .any(|(x, y)| (hit(a, x) && hit(b, y)) || (hit(a, y) && hit(b, x)))
+}
+
 /// Text between two figures that joins them into one range, product or alternative
 /// (`1,250 to 1,300`, `1,250–1,300`, `ถึง`, `between ... and`, `1,250 x 2`, `1,250 or 1,300`),
 /// with how it joins them.
