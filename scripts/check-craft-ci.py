@@ -13,11 +13,17 @@ read, resolve or classify is a violation. Rules:
 3. A job with `id-token: write`, `packages: write` or `write-all` (its own or inherited, also through
    a reusable workflow it calls) runs on a statically known runner of an approved pool: GitHub-hosted,
    or the publisher on its own pool. Never on a shared `agentos` runner or an unknown selector.
-   A job that can write `packages` has the push-to-main `if`.
-4. When craft-image.yml (or .yaml) has jobs it has a `publish` job, and no other job there has signing or
-   package authority.
-5. A job has permissions set, on itself or its workflow. A concurrency group is a literal.
+   `id-token` is for the publisher and the hosted craft-fixture.yml signer (events pull_request,
+   workflow_dispatch and an exact push to main) only. A job that can write `packages`, and the
+   publisher, has the push-to-main `if` and its workflow has `on.push.branches: [main]` exactly
+   (the ref comparison in an if is case-insensitive).
+4. When craft-image.yml has jobs it has a plain `publish` job (not a reusable call), and no other job
+   there has signing or package authority. craft-image.yaml is reserved and rejected.
+5. A job has permissions set, on itself or its workflow. A concurrency group is a literal, and a job
+   never requests the group its workflow already holds.
 6. A runs-on expression is accepted only in the one fixed fork-routing form ci.yml uses.
+7. Every reusable-workflow call names a local workflow in this directory; it is checked under the
+   caller's permissions. A bare `on` and a quoted "on" are one key (a duplicate is an error).
 """
 import json
 from pathlib import Path
@@ -32,6 +38,7 @@ CRAFT_GROUP = "katwork-craft-build"
 CRAFT_JOBS = {"craft-image", "craft-sandbox", "xlsx-check"}
 SHARED_LABELS = {"self-hosted", "linux", "x64", "agentos"}
 PUBLISH_LABELS = {"self-hosted", "linux", "x64", "agentos-publish"}
+FIXTURE_EVENTS = {"pull_request", "workflow_dispatch", "push"}
 FORK_ROUTING = (
     "${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name"
     " == github.repository) && fromJSON('[\"self-hosted\",\"agentos\"]') || 'ubuntu-latest' }}"
@@ -47,14 +54,27 @@ class Strict(yaml.SafeLoader):
     """SafeLoader that rejects a duplicate mapping key instead of keeping the last one."""
 
 
+def _key(loader, node):
+    """A mapping key as GitHub reads it: a bare on/yes/true is its text, not a YAML 1.1 boolean."""
+    if isinstance(node, yaml.ScalarNode) and node.tag == "tag:yaml.org,2002:bool":
+        return node.value
+    return loader.construct_object(node, deep=True)
+
+
 def _mapping(loader, node, deep=False):
     seen = set()
     for key_node, _ in node.value:
-        key = loader.construct_object(key_node, deep=True)
+        key = _key(loader, key_node)
         if key in seen:
             raise yaml.YAMLError(f"duplicate key {key!r}")
         seen.add(key)
-    return loader.construct_mapping(node, deep)
+    result = loader.construct_mapping(node, deep)
+    if True in result and "on" not in result and any(
+        isinstance(k, yaml.ScalarNode) and k.tag == "tag:yaml.org,2002:bool" and k.value.lower() == "on"
+        for k, _ in node.value
+    ):
+        result["on"] = result.pop(True)
+    return result
 
 
 Strict.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping)
@@ -89,6 +109,26 @@ def runner_pools(runs_on):
     if labels <= PUBLISH_LABELS or "agentos-publish" in labels:
         pools.add("publish")
     return pools or {"other"}
+
+
+def events(doc):
+    """The workflow's trigger events as a mapping event -> config, or None if the `on` value is not readable."""
+    on = doc.get("on")
+    if isinstance(on, str):
+        return {on: None}
+    if isinstance(on, list) and all(isinstance(x, str) for x in on):
+        return dict.fromkeys(on)
+    return on if isinstance(on, dict) else None
+
+
+def push_main_only(ev):
+    """True if the only push filter is the exact branch list [main] (the ref test in an if is case-insensitive)."""
+    cfg = (ev or {}).get("push")
+    return isinstance(cfg, dict) and cfg.get("branches") == ["main"] and set(cfg) <= {"branches", "paths", "paths-ignore"}
+
+
+def fixture_events_ok(ev):
+    return ev is not None and set(ev) <= FIXTURE_EVENTS and ("push" not in ev or push_main_only(ev))
 
 
 def check_concurrency(where, conc, out):
@@ -128,7 +168,9 @@ def load(path, out):
 
 def check_workflow(doc, name, root, out, inherited=None, stack=()):
     jobs = doc.get("jobs") or {}
-    is_image = name in ("craft-image.yml", "craft-image.yaml")
+    is_image = name == "craft-image.yml"
+    if name == "craft-image.yaml":
+        out.append(f"{name}: craft-image.yaml is reserved: the publisher lives in craft-image.yml alone")
     group = check_concurrency(name, doc.get("concurrency"), out)
     if is_image and jobs:
         if group != CRAFT_GROUP:
@@ -141,8 +183,8 @@ def check_workflow(doc, name, root, out, inherited=None, stack=()):
             out.append(f"{where}: not a mapping")
             continue
         job_group = check_concurrency(where, body.get("concurrency"), out)
-        if body.get("concurrency") is not None and (is_image or job in CRAFT_JOBS) and job_group != CRAFT_GROUP:
-            out.append(f"{where}: a craft job's concurrency group must be {CRAFT_GROUP}")
+        if job_group is not None and job_group == group:
+            out.append(f"{where}: requests the concurrency group its workflow already holds, so it would wait on its own slot")
         if job in CRAFT_JOBS and not is_image and job_group != CRAFT_GROUP:
             out.append(f"{where}: needs a job concurrency block with group {CRAFT_GROUP}")
         if "permissions" in body:
@@ -161,14 +203,21 @@ def check_workflow(doc, name, root, out, inherited=None, stack=()):
             out.append(f"{where}: only the publish job of craft-image.yml may write id-token or packages")
         if "packages" in writes and str(body.get("if", "")).strip() != PUBLISH_IF:
             out.append(f"{where}: a job that can write packages needs the if: {PUBLISH_IF}")
+        ev = events(doc)
+        if (is_publish or "packages" in writes) and not push_main_only(ev):
+            out.append(f"{where}: needs on.push.branches: [main] exactly (no glob, no other push filter) in its workflow")
+        if "id-token" in writes and not is_publish:
+            if name != "craft-fixture.yml":
+                out.append(f"{where}: id-token authority is for the publisher and the craft-fixture.yml signer only")
+            elif not fixture_events_ok(ev):
+                out.append(f"{where}: craft-fixture.yml may run only on pull_request, workflow_dispatch and a push to main")
         if set(SIGNING) <= writes and not is_publish:
             out.append(f"{where}: only the publisher may hold both packages and id-token authority")
         if is_publish and "uses" in body:
             out.append(f"{where}: the publish job must be a plain job, not a reusable workflow call")
             continue
         if "uses" in body:
-            if writes:
-                check_call(where, body["uses"], root, perms, out, stack)
+            check_call(where, body["uses"], root, perms, out, stack)
             continue
         runs_on = body.get("runs-on")
         approved = isinstance(runs_on, str) and runs_on.strip() == FORK_ROUTING
@@ -191,15 +240,15 @@ def check_workflow(doc, name, root, out, inherited=None, stack=()):
 
 
 def check_call(where, uses, root, perms, out, stack):
-    """A job that calls a reusable workflow with signing authority: check the callee under that authority."""
+    """A job that calls a reusable workflow: the callee must be readable here, and runs under the caller's authority."""
     prefix = "./.github/workflows/"
     callee = str(uses)[len(prefix):] if str(uses).startswith(prefix) else ""
     path = root / callee
     if not callee or "/" in callee or "@" in callee or not path.is_file():
-        out.append(f"{where}: a privileged call must name a local workflow in {prefix} that can be checked")
+        out.append(f"{where}: a reusable workflow call must name a local workflow in {prefix} that can be checked")
         return
     if callee in stack or len(stack) > 4:
-        out.append(f"{where}: a privileged call chain loops or is too deep")
+        out.append(f"{where}: a reusable workflow call chain loops or is too deep")
         return
     doc = load(path, out)
     if doc is not None:
