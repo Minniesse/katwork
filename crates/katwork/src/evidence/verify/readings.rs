@@ -13,123 +13,31 @@ use super::number::{ClaimSide, Qty, Stop, by_side};
 use super::scan::{Scan, Sides};
 use super::{CheckMethod, CheckVerdict, subject};
 
-/// Capitalised words that name no entity: a status, a period kind or a measure (`Original
-/// revenue`, `Net revenue`, `Old revenue`), or a word that only opens a sentence (`The`, `Our`,
-/// `However`). Past participles, `-ing` forms and adverbs (`Reported`, `Restating`, `Originally`)
-/// are read the same way. A word the list lacks reads as an entity, so the list is a known gap: a
-/// claim can pass over a status word it does not hold.
-const MODIFIERS: &[&str] = &[
-    "original",
-    "final",
-    "actual",
-    "net",
-    "gross",
-    "total",
-    "annual",
-    "interim",
-    "preliminary",
-    "prior",
-    "previous",
-    "current",
-    "adjusted",
-    "audited",
-    "unaudited",
-    "estimated",
-    "pro",
-    "forma",
-    "consolidated",
-    "combined",
-    "operating",
-    "old",
-    "new",
-    "initial",
-    "latest",
-    "draft",
-    "budget",
-    "forecast",
-    "plan",
-    "target",
-    "base",
-    "baseline",
-    "first",
-    "second",
-    "third",
-    "last",
-    "full",
-    "half",
-    "year",
-    "month",
-    "quarter",
-    "reported",
-    "projected",
-    "expected",
-    "updated",
-    "revised",
-    "recurring",
-    "one",
-    "off",
-    "core",
-    "underlying",
-    "headline",
-    "basic",
-    "diluted",
-    "the",
-    "a",
-    "an",
-    "our",
-    "its",
-    "their",
-    "his",
-    "her",
-    "we",
-    "they",
-    "it",
-    "this",
-    "that",
-    "these",
-    "those",
-    "then",
-    "there",
-    "here",
-    "also",
-    "however",
-    "while",
-    "whereas",
-    "with",
-    "and",
-    "but",
-    "or",
-    "in",
-    "on",
-    "for",
-    "of",
-    "at",
-    "by",
-    "from",
-    "to",
-    "as",
-    "if",
-    "so",
-    "thus",
-    "hence",
-    "still",
-    "now",
-    "today",
-    "yesterday",
-    "later",
-    "earlier",
+/// Words that name an entity by themselves: a region of the world. Only a reading whose every
+/// capitalised word is listed here, and that is not the claim's own word, names an entity that
+/// tells it from another reading; any other capitalised word (`Provisional`, `Pilot`, `FY2026`)
+/// leaves who or what the reading is about unresolved. The list grows only where a row pins it.
+const PLACES: &[&str] = &[
+    "europe",
+    "asia",
+    "africa",
+    "america",
+    "americas",
+    "oceania",
+    "emea",
+    "apac",
+    "latam",
+    "antarctica",
 ];
 
-fn modifier(word: &str) -> bool {
-    MODIFIERS.contains(&word) || ["ed", "ing", "ly"].iter().any(|end| word.ends_with(end))
-}
-
-/// The capitalised words of a reading's own label and post that the claim does not hold
-/// (`Europe`, `Asia`): the entity a reading names. Readings that each name an entity, and no
-/// entity in common, are other facts; a reading that names none (`Announced revenue` is a
-/// modifier, not an entity, to a reader without a lexicon) stays one fact with every other.
-/// Without capitals (Thai text) no entity is told apart.
-fn entities(scan: &Scan, sides: &Sides, claimed: &impl Fn(&str) -> bool) -> BTreeSet<String> {
+/// The capitalised words of a reading's own label and post that the claim does not hold, as the
+/// entity the reading names: `None` when one of them is no listed place (the identity is
+/// unresolved), else the places named, possibly none. Without capitals (Thai text) none is named.
+fn entities(
+    scan: &Scan,
+    sides: &Sides,
+    claimed: &impl Fn(&str) -> bool,
+) -> Option<BTreeSet<String>> {
     let mut found = BTreeSet::new();
     for span in [sides.label_span(), sides.post_span()]
         .into_iter()
@@ -139,15 +47,15 @@ fn entities(scan: &Scan, sides: &Sides, claimed: &impl Fn(&str) -> bool) -> BTre
         let text = scan.text(span);
         for word in text.split(|c: char| !c.is_alphanumeric()) {
             let lower = word.to_lowercase();
-            if word.chars().next().is_some_and(char::is_uppercase)
-                && !claimed(&lower)
-                && !modifier(&lower)
-            {
+            if word.chars().next().is_some_and(char::is_uppercase) && !claimed(&lower) {
+                if !PLACES.contains(&lower.as_str()) {
+                    return None;
+                }
                 found.insert(lower);
             }
         }
     }
-    found
+    Some(found)
 }
 
 /// Why another reading of the claim's fact holds the match at `chosen` (an index of the quote's
@@ -185,9 +93,13 @@ pub(super) fn other(
             _ => {}
         }
     }
-    // Another entity is another fact only when both readings name one and the two differ.
-    let same_entity = |theirs: &BTreeSet<String>| {
-        mine.is_empty() || theirs.is_empty() || !mine.is_disjoint(theirs)
+    // Another entity is another fact only when both readings name a place and the two differ;
+    // a reading whose identity is unresolved stays a reading of this fact.
+    let same_entity = |theirs: &Option<BTreeSet<String>>| match (&mine, theirs) {
+        (Some(mine), Some(theirs)) => {
+            mine.is_empty() || theirs.is_empty() || !mine.is_disjoint(theirs)
+        }
+        _ => true,
     };
     candidates
         .into_iter()
