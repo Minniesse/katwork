@@ -60,10 +60,12 @@ pid=$!
 for _ in $(seq 100); do [ -e "$d/ready" ] && break; sleep 0.1; done
 [ -e "$d/ready" ] || bad "outer: stand-in never ready"
 # $pid is the subshell; the step's bash (exec'd into the wrapper) is its only child.
-outer=$(pgrep -P "$pid" | head -n1)
-kill -TERM "${outer:-$pid}" 2>/dev/null
+outer=$pid
+for c in $(pgrep -P "$pid"); do tr '\0' ' ' < "/proc/$c/cmdline" 2>/dev/null | grep -q "scripts/ci-nextest-probe.sh" && outer=$c; done
+tr '\0' ' ' < "/proc/$outer/cmdline" | grep -q "scripts/ci-nextest-probe.sh" || bad "outer: step shell not found"
+kill -TERM "$outer" 2>/dev/null
 for _ in $(seq 100); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
-if kill -0 "$pid" 2>/dev/null; then bad "outer: still running 10s after SIGTERM"; kill -KILL "$pid" "${outer:-$pid}" 2>/dev/null; fi
+if kill -0 "$pid" 2>/dev/null; then bad "outer: still running 10s after SIGTERM"; kill -KILL "$pid" "$outer" 2>/dev/null; fi
 wait "$pid"; rc=$?
 out=$d/out
 for _ in $(seq 100); do [ "$(lines 2>/dev/null)" = 120 ] && break; sleep 0.1; done
