@@ -4,7 +4,7 @@ use katwork_thai::{Ctx, DateValue, Era, Flags, Found, PeriodCmp, find_dates};
 use serde_json::json;
 
 use super::cell::{self, CellValue};
-use super::number::{self, ClaimSide, Compared, field_qualifiers, settle, stopped};
+use super::number::{ClaimSide, Compared, field_qualifiers, settle, stopped};
 use super::reproduce;
 use super::scan::Scan;
 use super::subject::{self, Against, MIN_CONF, Miss, Source};
@@ -202,7 +202,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                 .find_map(|d| scan.date_sides(d.start as usize, (d.end - d.start) as usize));
             let mut detail = detail;
             match sides {
-                Some(sides) => detail["owner"] = number::owner_of(&sides),
+                Some(sides) => detail["owner"] = sides.owner(),
                 None => {
                     detail["owner"] = serde_json::Value::Null;
                     detail["origin"] = json!(if serial.is_some() { "cell" } else { "header" });

@@ -18,6 +18,7 @@ mod date;
 mod number;
 pub mod qualifier;
 mod quote;
+mod readings;
 mod reproduce;
 mod resolve;
 mod rollup;

@@ -7,6 +7,7 @@ use rust_decimal::Decimal;
 use serde_json::json;
 
 use super::bind::Group;
+use super::bind::sign::Sign;
 use super::number::{self, ClaimSide, Compared, Per, Qty, round_to, settle, stopped};
 use super::scan::{self, Scan};
 use super::subject::{self, OP_WORDS, Source};
@@ -81,6 +82,13 @@ pub(super) fn check(
     let Some((_, value)) = &side.figure else {
         return vec![];
     };
+    // A minus sign with a gap (`− 50%`) is the claim's own sign, as a joined one is.
+    let mut signed = value.clone();
+    if signed.sign == Some(Sign::Minus) && signed.effective.is_sign_positive() {
+        signed.raw = -signed.raw;
+        signed.effective = -signed.effective;
+    }
+    let value = &signed;
     let distinct: BTreeSet<u8> = derive.args.iter().copied().collect();
     if distinct.len() != derive.args.len() {
         return open("operand_missing", json!({"reason": "repeated_operand"}));
@@ -238,8 +246,8 @@ pub(super) fn check(
     // The claim's direction words must agree with each other and with its own sign
     // (`increased -50%`, `decreased +50%`): an inconsistent claim is held before comparing.
     if (increase && decrease)
-        || (increase && (value.effective.is_sign_negative() || value.minus))
-        || (decrease && value.plus)
+        || (increase && (value.effective.is_sign_negative() || value.sign == Some(Sign::Dash)))
+        || (decrease && value.sign == Some(Sign::Plus))
     {
         return open("arithmetic_mismatch", json!({"reason": "direction"}));
     }
@@ -282,7 +290,7 @@ pub(super) fn check(
         "operand_owners": scans
             .iter()
             .zip(&operands)
-            .map(|(scan, qty)| number::owner(scan, qty))
+            .map(|(scan, qty)| scan.owner(qty))
             .collect::<Vec<_>>(),
     });
     // The figure's own points word (`5 pp`) is its unit, not a word the operands must hold.

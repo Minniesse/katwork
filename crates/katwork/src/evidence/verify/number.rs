@@ -1,24 +1,23 @@
 //! The number check: a claim's single quantity against a ref's quantities, its scale and unit
 //! read from the figure, the cell's format, its header unit or the block's unit context.
-use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
-use katwork_thai::{Ctx, Flags, Found, Number, NumberRole, TooLong, Unit, match_key};
+use katwork_thai::{Ctx, Flags, Found, Number, NumberRole, TooLong, Unit, find_numbers, match_key};
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde_json::{Value, json};
 
 pub(super) use super::bind::points::Per;
 use super::bind::points::{self, WINDOW};
-pub(super) use super::bind::readings::{owner, owner_of};
 use super::bind::sign::{self, Sign};
-pub(super) use super::bind::unit::{Context, context, scale_unread};
 use super::bind::{self, steps};
 use super::cell::{self, CellValue, cell_per};
 use super::qualifier::{self, Meaning, Qualifier};
+use super::readings;
 use super::reproduce;
 use super::scan::{Scan, Sides, Through};
 use super::subject::{self, MIN_CONF, RunEnd, Source, Subject};
-use super::{Basis, CheckMethod, CheckOutcome, CheckVerdict};
+use super::{Basis, CheckMethod, CheckOutcome, CheckVerdict, ResolvedRef};
+use crate::evidence::instruction::instruction_like;
 
 /// A quantity as the comparisons read it.
 #[derive(Debug, Clone, PartialEq)]
@@ -42,10 +41,8 @@ pub(super) struct Qty {
     pub flipped: bool,
     /// Written with an explicit minus and with brackets (`−(1,254)`): no label reads its sign.
     pub doubly_negative: bool,
-    /// Written with an explicit plus (`+50%`).
-    pub plus: bool,
-    /// Written with an explicit minus the scanner left out of the value (`- 50%`).
-    pub minus: bool,
+    /// The explicit sign written before it, past any gap (`+50%`, `− 50%`).
+    pub sign: Option<Sign>,
 }
 
 impl Qty {
@@ -78,8 +75,7 @@ impl Qty {
             flipped: false,
             doubly_negative: n.flags.contains(Flags::PAREN_NEGATIVE)
                 && sign::minus_adjacent(text, at),
-            plus: sign::before(text, at) == Some(Sign::Plus),
-            minus: sign::before(text, at) == Some(Sign::Minus),
+            sign: sign::before(text, at),
         })
     }
 }
@@ -94,6 +90,79 @@ pub(super) fn per_after(text: &[char], end: usize) -> Per {
 /// `value` × 10^`scale`.
 fn scaled(value: Decimal, scale: u8) -> Option<Decimal> {
     (0..scale).try_fold(value, |v, _| v.checked_mul(Decimal::TEN))
+}
+
+/// The scale and unit a cell's header unit (else the block's unit context) states, read as
+/// the XLSX reader read it: the text after `1 ` gives `1` a scale or a unit. A text that
+/// `instruction_like` flags states nothing.
+pub(super) type Context = Option<(u8, Option<Unit>)>;
+
+pub(super) fn context(r: &ResolvedRef, ctx: &Ctx) -> Context {
+    let ResolvedRef::Ok {
+        unit_context, cell, ..
+    } = r
+    else {
+        return None;
+    };
+    let read = |text: &str| -> Context {
+        if instruction_like(text).is_some() {
+            return None;
+        }
+        let found = find_numbers(&format!("1 {}", text.trim()), ctx).ok()?;
+        found
+            .iter()
+            .find(|n| n.start == 0 && (n.value.scale.0 > 0 || n.value.unit.is_some()))
+            .map(|n| (n.value.scale.0, n.value.unit.clone()))
+    };
+    let header = cell
+        .as_ref()
+        .and_then(|c| c.header_unit.as_deref())
+        .and_then(read);
+    header.or_else(|| {
+        unit_context.as_deref().and_then(|text| {
+            let after = text.split_once(':').map_or(text, |(_, after)| after);
+            read(after)
+        })
+    })
+}
+
+/// Scale words a unit text may state that `find_numbers` does not read after `1` ("in
+/// thousands", "(Millions of Baht)", "THB thousands", "Unit: millions").
+const SCALE_WORDS: &[&str] = &[
+    "thousand",
+    "thousands",
+    "million",
+    "millions",
+    "billion",
+    "billions",
+    "mn",
+    "bn",
+    "000",
+];
+
+/// Whether the ref states a scale that no reading could read: its context read nothing, and its
+/// header unit, unit context or row or column header (each not instruction-like) holds a scale
+/// word. Its figures are then held open (`scale_unstated`).
+pub(super) fn scale_unread(r: &ResolvedRef, context: &Context) -> bool {
+    let ResolvedRef::Ok {
+        unit_context, cell, ..
+    } = r
+    else {
+        return false;
+    };
+    if context.is_some() {
+        return false;
+    }
+    let mut texts: Vec<&str> = unit_context.iter().map(String::as_str).collect();
+    if let Some(cell) = cell {
+        for text in [&cell.header_unit, &cell.row_header, &cell.col_header] {
+            texts.extend(text.as_deref());
+        }
+    }
+    texts
+        .into_iter()
+        .filter(|t| instruction_like(t).is_none())
+        .any(|t| has_word(t, SCALE_WORDS))
 }
 
 /// Why a ref yields no quantities to compare, as a check code.
@@ -131,8 +200,7 @@ pub(super) fn quantities(scan: &Scan, method: CheckMethod) -> Result<Vec<Qty>, S
                 per,
                 flipped: false,
                 doubly_negative: false,
-                plus: false,
-                minus: false,
+                sign: None,
             };
             let qty = if thousands > 0 {
                 // The format shows the value in thousands, millions...: that is its stated scale.
@@ -160,9 +228,12 @@ pub(super) fn quantities(scan: &Scan, method: CheckMethod) -> Result<Vec<Qty>, S
         return Err((method, "amount_words_mismatch", words));
     }
     steps(scan.numbers.len());
-    Ok(counted(&scan.numbers)
+    let found: Vec<Qty> = counted(&scan.numbers)
         .filter_map(|(i, n)| Qty::read(n, Some(i), context, scan.reading()))
-        .collect())
+        .collect();
+    scan.points_held(&found)
+        .map_err(|detail| (method, "scale_unstated", detail))?;
+    Ok(found)
 }
 
 pub(super) fn too_long(method: CheckMethod) -> impl Fn(TooLong) -> Stop {
@@ -926,65 +997,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
             s
         })
         .collect();
-    // The subject rule over a source figure's own part (a cell's value: the whole ref), and
-    // whether a range, product or alternative joins it to another figure. Each distinct part is
-    // read once (a joined group's figures share theirs); distinct parts cover the quote at most
-    // twice, so a ref's parts are read in at most twice its quote's length.
-    type Met = (Result<(), subject::Miss>, Vec<String>);
-    let read_parts: RefCell<HashMap<Sides, Met>> = RefCell::default();
-    let part_met = |s: &Qty| -> (Result<(), subject::Miss>, Option<bind::Group>, Vec<String>) {
-        let miss = |code: &'static str, detail| subject::Miss {
-            verdict: CheckVerdict::Inconclusive,
-            code,
-            detail,
-        };
-        match s.index.map(|i| scan.part(i)) {
-            None => (
-                subject::check(
-                    &claim.subject.words,
-                    &claim.subject.periods,
-                    &scan.source,
-                    true,
-                ),
-                None,
-                std::iter::once(scan.exact.to_owned())
-                    .chain(std::iter::once(headers.clone()))
-                    .collect(),
-            ),
-            Some(None) => (
-                Err(miss(
-                    "subject_not_in_source",
-                    json!({"reason": "figure_not_located"}),
-                )),
-                None,
-                vec![],
-            ),
-            Some(Some(sides)) => {
-                let sides = sides.under(claim.through);
-                let (met, mut texts) = read_parts
-                    .borrow_mut()
-                    .entry(sides)
-                    .or_insert_with(|| by_side(claim, scan, &sides, &claim.subject.periods, ctx))
-                    .clone();
-                texts.push(headers.clone());
-                (
-                    met,
-                    (sides.group != bind::Group::Standalone).then_some(sides.group),
-                    texts,
-                )
-            }
-        }
-    };
-    // Whether a reading's own part meets the claim's words and periods, read once per part.
-    let fits = |sides: &Sides| {
-        let sides = sides.under(claim.through);
-        read_parts
-            .borrow_mut()
-            .entry(sides)
-            .or_insert_with(|| by_side(claim, scan, &sides, &claim.subject.periods, ctx))
-            .0
-            .is_ok()
-    };
+    let parts = readings::Parts::new(claim, scan, ctx, &headers);
     let value = mine.clone();
     let detail = json!({
         "claim": value.effective.to_string(),
@@ -1014,7 +1027,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
             let mut tried = Vec::new();
             let mut eligible = false;
             for s in candidates.iter().take(MAX_EQUAL_TRIED) {
-                let (met, joined, texts) = part_met(s);
+                let (met, joined, texts) = parts.of(s);
                 eligible = met.is_ok()
                     && joined.is_none()
                     && !names_other_sign(s, &met, &texts)
@@ -1054,23 +1067,12 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
             let (s, joined, met, texts) = tried.swap_remove(found);
             // Another reading of the claim's fact with another value holds the claim open.
             if eligible && let Some(i) = s.index {
-                let other = bind::readings::other(
-                    scan,
-                    &sources,
-                    i,
-                    |t| relate(&value, t) != Rel::Equal,
-                    |sides| fits(sides),
-                    |word| claim.subject.words.iter().any(|w| w.text == word),
-                );
-                if let Some(reason) = other {
-                    return vec![stopped(
-                        (
-                            CheckMethod::Number,
-                            "number_ambiguous",
-                            json!({ "reason": reason }),
-                        ),
-                        at,
-                    )];
+                let different = |t: &Qty| relate(&value, t) != Rel::Equal;
+                let claimed = |word: &str| claim.subject.words.iter().any(|w| w.text == word);
+                if let Some(stop) =
+                    readings::other(scan, &sources, i, different, |s| parts.fits(s), claimed)
+                {
+                    return vec![stopped(stop, at)];
                 }
             }
             // A word found only in a bracketed alternative names the line's other sign.
@@ -1086,7 +1088,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
             }
             let mut detail = detail;
             if met.is_ok() && eligible {
-                detail["owner"] = owner(scan, s);
+                detail["owner"] = scan.owner(s);
                 if s.index.is_none() {
                     detail["origin"] = json!("cell");
                 }
@@ -1128,7 +1130,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
         Decision::Contradicts(code) => {
             // The one source figure contradicts only through its own part.
             let met = match sources.as_slice() {
-                [s] => part_met(s).0,
+                [s] => parts.of(s).0,
                 _ => subject::check(
                     &claim.subject.words,
                     &claim.subject.periods,

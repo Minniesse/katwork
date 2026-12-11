@@ -5,13 +5,17 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::evidence::verify) enum Sign {
     Plus,
+    /// A minus sign (`−`, `－`): never a dash.
     Minus,
+    /// A hyphen or a dash (`-`, `–`, `‒`, `﹣`): a minus or a separator.
+    Dash,
 }
 
 fn read(c: char) -> Option<Sign> {
     match c {
         '+' | '\u{ff0b}' => Some(Sign::Plus),
-        '-' | '\u{2212}' | '\u{2013}' | '\u{ff0d}' => Some(Sign::Minus),
+        '\u{2212}' | '\u{ff0d}' => Some(Sign::Minus),
+        '-' | '\u{2013}' | '\u{2012}' | '\u{fe63}' => Some(Sign::Dash),
         _ => None,
     }
 }
@@ -25,10 +29,10 @@ pub(in crate::evidence::verify) fn before(text: &[char], start: usize) -> Option
         .and_then(|c| read(*c))
 }
 
-/// Whether a minus stands right before `start`, with no gap.
+/// Whether a minus or a dash stands right before `start`, with no gap.
 pub(in crate::evidence::verify) fn minus_adjacent(text: &[char], start: usize) -> bool {
     start
         .checked_sub(1)
         .and_then(|before| text.get(before))
-        .is_some_and(|c| read(*c) == Some(Sign::Minus))
+        .is_some_and(|c| matches!(read(*c), Some(Sign::Minus | Sign::Dash)))
 }

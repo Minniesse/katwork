@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use katwork_thai::{Ctx, DateValue, Found, Number, find_dates, find_numbers};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::bind;
 use super::number::{self, Context, Qty, Stop};
@@ -223,6 +223,27 @@ pub(super) struct Sides {
 }
 
 impl Sides {
+    /// The words the figure has before it: from the start of its label to the figure.
+    pub fn label_span(&self) -> Option<(usize, usize)> {
+        self.label.map(|(from, _)| (from, self.own.0))
+    }
+
+    /// The words the figure has after it: from the figure to the end of its post.
+    pub fn post_span(&self) -> Option<(usize, usize)> {
+        self.figure.map(|(_, to)| (self.own.1, to))
+    }
+
+    /// The owner detail of these sides: the figure, the words before it and the words after it,
+    /// as offsets in the block clipped to the quote.
+    pub fn owner(&self) -> Value {
+        let span = |span: Option<(usize, usize)>| span.map_or(Value::Null, |(a, b)| json!([a, b]));
+        json!({
+            "value": [self.own.0, self.own.1],
+            "label": span(self.label_span()),
+            "post": span(self.post_span()),
+        })
+    }
+
     /// These sides as a claim that holds weak separators reads them: a side runs past every weak
     /// separator only for a claim whose own words hold one there (see [`Scan::unreproduced`]).
     /// This is matching; who owns a span never depends on the claim.
@@ -251,9 +272,10 @@ thread_local! {
 }
 
 impl Scan<'_> {
-    /// The text the quote's figures are read in, and the offset of the quote in it: the block
-    /// when it holds the quote (a figure keeps the suffix and sign the block gives it), else the
-    /// quote alone.
+    /// The text the quote's figures are read in and the offset of the quote in it: the block when
+    /// it holds the quote as written (a figure then keeps the suffix and sign the block gives
+    /// it), else the quote alone (a quote relocated by its match key differs from the block in
+    /// its code points).
     pub fn reading(&self) -> (&[char], usize) {
         let from = self.layout.quote_start;
         let block = &self.layout.block;
@@ -263,19 +285,40 @@ impl Scan<'_> {
         }
     }
 
-    /// The quantities of the block outside the quote, each with its sides read from the block
-    /// and not cut to the quote: other readings the quote leaves out.
-    pub fn outside(&self) -> Vec<(Qty, Sides)> {
+    /// A relocated quote may cut a points word its block completes or breaks: no figure of it
+    /// then counts points. `Err` is the detail of the hold.
+    pub fn points_held(&self, found: &[Qty]) -> Result<(), Value> {
+        let relocated = std::ptr::eq(self.reading().0, self.quote_chars.as_slice());
+        if relocated && found.iter().any(|q| q.per != number::Per::Unit) {
+            return Err(json!({"reason": "quote_not_in_block"}));
+        }
+        Ok(())
+    }
+
+    /// The figures of the block outside the quote, each with its sides read from the block and
+    /// not cut to the quote: other readings the quote leaves out.
+    pub fn outside(&self) -> Vec<(&Found<Number>, Sides)> {
         let l = &self.layout;
         let outside = |at: usize| at < l.quote_start || at >= l.quote_end;
         number::counted(&l.numbers)
             .filter(|(_, n)| outside(n.start as usize))
             .filter_map(|(_, n)| {
-                let qty = Qty::read(n, None, &self.context, (&l.block, 0))?;
                 let anchor = l.bindings.figure_at(n.start as usize)?;
-                Some((qty, l.adapt(anchor, false)))
+                Some((n, l.adapt(anchor, false)))
             })
             .collect()
+    }
+
+    /// The owner detail of the figure `s` matched; `null` for a cell's value.
+    pub fn owner(&self, s: &Qty) -> Value {
+        s.index
+            .and_then(|i| self.part(i))
+            .map_or(Value::Null, |sides| sides.owner())
+    }
+
+    /// The block's text.
+    pub fn block(&self) -> &[char] {
+        &self.layout.block
     }
 
     /// The sides of the quote figure at `index` of [`Scan::numbers`], read from the block around
