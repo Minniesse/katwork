@@ -109,39 +109,10 @@ impl Per {
 /// stand between it and the word (`2.5%-pts`, `2.5 percent points`).
 fn per_after(text: &[char], end: usize) -> Per {
     steps(48);
-    let mut rest: String = text
-        .get(end..)
-        .unwrap_or_default()
-        .iter()
-        .take(48)
-        .collect::<String>()
-        .to_lowercase();
-    let trim = |r: &str| {
-        r.trim_start_matches(|c: char| c.is_whitespace() || c == '-')
-            .to_owned()
-    };
-    rest = trim(&rest);
-    for unit in ["%", "percent", "per cent", "pct", "เปอร์เซ็นต์", "เปอร์เซนต์"]
-    {
-        if let Some(after) = rest.strip_prefix(unit) {
-            rest = trim(after);
-            break;
-        }
-    }
-    let word = |w: &str| {
-        rest.strip_prefix(w)
-            .is_some_and(|after| after.chars().next().is_none_or(|c| !c.is_alphanumeric()))
-    };
-    if word("bp") || word("bps") || rest.starts_with("basis point") {
-        Per::Basis
-    } else if rest.starts_with("จุด")
-        || rest.starts_with("point")
-        || rest.starts_with("percentage point")
-        || ["pp", "ppt", "pt", "pts"].iter().any(|w| word(w))
-    {
-        Per::Points
-    } else {
-        Per::Unit
+    match bind::points::suffix(text, end) {
+        Some((bind::points::Dimension::Points, _)) => Per::Points,
+        Some((bind::points::Dimension::Basis, _)) => Per::Basis,
+        None => Per::Unit,
     }
 }
 

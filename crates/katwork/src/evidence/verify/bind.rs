@@ -32,6 +32,7 @@ pub(super) fn step() {
 }
 
 mod gaps;
+pub(super) mod points;
 pub(super) use gaps::Through;
 use gaps::{Reading, THROUGH_ALL};
 
@@ -702,38 +703,7 @@ fn without_unit_words(text: &str) -> String {
 /// `reach` moved past a points word right after it (`2.5% points`, `25 bps`, `2.5 จุด`), which
 /// belongs to the figure as its unit does.
 fn past_points(block: &[char], reach: usize) -> usize {
-    const POINTS: &[&str] = &[
-        "percentage points",
-        "percentage point",
-        "basis points",
-        "basis point",
-        "points",
-        "point",
-        "pts",
-        "ppt",
-        "pt",
-        "pp",
-        "bps",
-        "bp",
-        "จุด",
-    ];
-    let mut at = reach;
-    while block.get(at).is_some_and(|c| *c == ' ' || *c == '-') {
-        at += 1;
-    }
-    let rest: Vec<char> = block[at.min(block.len())..]
-        .iter()
-        .take(20)
-        .map(|c| c.to_lowercase().next().unwrap_or(*c))
-        .collect();
-    for word in POINTS {
-        let w: Vec<char> = word.chars().collect();
-        let edge = rest.get(w.len()).is_none_or(|c| !c.is_alphanumeric());
-        if rest.starts_with(&w) && (edge || !w[0].is_ascii_alphabetic()) {
-            return at + w.len();
-        }
-    }
-    reach
+    points::suffix(block, reach).map_or(reach, |(_, end)| end)
 }
 
 #[cfg(test)]
