@@ -80,9 +80,10 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                     .collect();
                 for d in scan.dates.iter().filter(|d| same(d)) {
                     let (from, to) = (d.start as usize, d.end as usize);
-                    let Some(sides) = scan.date_sides(from, to - from, claim.through) else {
+                    let Some(sides) = scan.date_sides(from, to - from) else {
                         continue;
                     };
+                    let sides = sides.under(claim.through);
                     if scan.unreproduced(claim, &sides, ctx) != (false, false) {
                         continue;
                     }

@@ -11,8 +11,8 @@ use katwork_thai::{DateValue, Flags, Found, Number, NumberRole, Unit};
 use super::subject::{UNIT_WORDS, with_unit_words};
 
 mod gaps;
-use gaps::Reading;
-pub(super) use gaps::{THROUGH_ALL, Through};
+pub(super) use gaps::Through;
+use gaps::{Reading, THROUGH_ALL};
 
 /// Words that end a clause wherever they stand.
 const STRONG_WORDS: &[&str] = &["แต่", "while", "whereas", "but"];
@@ -72,6 +72,9 @@ pub(super) struct Anchor {
     pub kind: Kind,
     /// The token with its unit, in block code points.
     pub value: (usize, usize),
+    /// The figures joined with this one into a range, product or alternative, as one span
+    /// (`value` when none joins it).
+    pub span: (usize, usize),
     /// Index into `Bindings::segments`.
     pub segment: usize,
     pub label: Side,
@@ -498,6 +501,7 @@ pub(super) fn bind(
         .map(|(kind, value, group, joins_next)| Anchor {
             kind,
             value,
+            span: value,
             segment: segment_of(value.0),
             label: Side::Empty,
             label_reach: None,
@@ -602,6 +606,7 @@ impl Bindings {
                 .filter(|to| near.figure.is_none_or(|(_, near)| to > &near)),
             joint_post: joint_post.is_some(),
             joint_to: joint_post.map(|(_, to)| to),
+            span: near.own,
             value_first: near.value_first,
             ..anchor.clone()
         }
@@ -614,6 +619,13 @@ impl Bindings {
             .binary_search_by_key(&start, |f| f.start)
             .ok()?;
         self.anchors.get(self.figure_anchor[k])
+    }
+
+    /// The anchor of the date that starts at `start`.
+    pub(super) fn date_at(&self, start: usize) -> Option<&Anchor> {
+        self.anchors
+            .iter()
+            .find(|a| matches!(a.kind, Kind::Date { .. }) && a.value.0 == start)
     }
 
     /// Whether `start..end` cuts a figure's value expression (its currency prefix, unit, scale

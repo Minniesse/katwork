@@ -20,7 +20,7 @@ const THAI_SPACE: u8 = 8;
 const ALL: u8 = 15;
 /// The set a source's own clause reading uses (dates, the source's other labels): every weak
 /// separator ends a clause only between two figures.
-pub(in crate::evidence::verify) const THROUGH_ALL: Through = Through {
+pub(super) const THROUGH_ALL: Through = Through {
     label: ALL,
     post: ALL,
 };
@@ -79,7 +79,7 @@ type Span = (usize, usize);
 
 /// The two sides of a figure as the layout reads them (see [`Bindings::reading`]), uncut.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::evidence::verify) struct Reading {
+pub(super) struct Reading {
     pub label: Option<(usize, usize)>,
     pub figure: Option<(usize, usize)>,
     pub own: (usize, usize),
@@ -323,7 +323,7 @@ impl Bindings {
     /// figures (no separator in it) belongs to neither side: it is disputed. A side with no words
     /// is `None`. A range, product or alternative joins its figures into one part. `None` when no
     /// figure starts there.
-    pub(in crate::evidence::verify) fn reading(
+    pub(super) fn reading(
         &self,
         block: &[char],
         start: usize,
@@ -405,7 +405,7 @@ impl Bindings {
 
     /// A date's label side (back to its clause's start) and date side (on to its clause's end)
     /// under the weak separators `through` holds, each `None` when it holds no words.
-    pub(in crate::evidence::verify) fn date_reading(
+    pub(super) fn date_reading(
         &self,
         block: &[char],
         (pos, end): (usize, usize),

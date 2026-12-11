@@ -45,7 +45,6 @@ struct Layout {
     bindings: bind::Bindings,
 }
 
-pub(super) use super::bind::THROUGH_ALL;
 pub(super) use super::bind::Through;
 
 /// A ref read for comparison, or why its figures cannot be compared, first match: a cell fact
@@ -142,33 +141,43 @@ impl Layout {
         (from.min(to), to)
     }
 
-    /// The two sides of the figure that starts at `start` in the block, as code-point spans cut
-    /// to the quote (see `Bindings::reading`). `None` when no figure starts there.
-    fn sides(&self, start: usize, through: Through) -> Option<Sides> {
-        let read = self.bindings.reading(&self.block, start, through)?;
-        let wide = self.bindings.reading(&self.block, start, THROUGH_ALL);
-        let anchor = self.bindings.figure_at(start);
-        // A joint label (post) is the run of words around its coordinator.
-        let joint_label = anchor
-            .and_then(|a| a.joint_from)
-            .map(|from| self.cut((from, read.own.0)));
-        let joint_post = anchor
-            .and_then(|a| a.joint_to)
-            .map(|to| self.cut((read.own.1, to)));
-        Some(Sides {
-            joint_label,
-            joint_post,
-            label: read.label.map(|s| self.cut(s)),
-            figure: read.figure.map(|s| self.cut(s)),
-            own: self.cut(read.own),
-            group: read.group,
-            wide_label: wide.and_then(|w| w.label).map(|s| self.cut(s)),
-            wide_figure: wide.and_then(|w| w.figure).map(|s| self.cut(s)),
-        })
+    /// The sides of the figure that starts at `start` in the block, as its anchor holds them,
+    /// cut to the quote. `None` when no figure starts there.
+    fn sides(&self, start: usize) -> Option<Sides> {
+        Some(self.adapt(self.bindings.figure_at(start)?))
+    }
+
+    /// `anchor` as [`Sides`]: the owned spans only (a disputed span belongs to no one), each
+    /// from the near end through the figure, and the reach the contiguity rule allows. Reads the
+    /// block's bindings and nothing of a claim.
+    fn adapt(&self, anchor: &bind::Anchor) -> Sides {
+        let (from, to) = anchor.span;
+        let owned = |side| match side {
+            bind::Side::Owned(span) => Some(span),
+            _ => None,
+        };
+        let label = owned(anchor.label).map(|(start, _)| self.cut((start, to)));
+        let figure = owned(anchor.post).map(|(_, end)| self.cut((from, end)));
+        Sides {
+            joint_label: anchor.joint_from.map(|start| self.cut((start, from))),
+            joint_post: anchor.joint_to.map(|end| self.cut((to, end))),
+            label,
+            figure,
+            own: self.cut(anchor.span),
+            group: anchor.group,
+            wide_label: anchor
+                .label_reach
+                .map(|start| self.cut((start, to)))
+                .or(label),
+            wide_figure: anchor
+                .post_reach
+                .map(|end| self.cut((from, end)))
+                .or(figure),
+        }
     }
 }
 
-/// A figure's two sides (see `Layout::sides`): its label side, its figure side, the figure
+/// A figure's two sides (see `Layout::adapt`): its label side, its figure side, the figure
 /// itself, and how a joiner groups it with another figure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct Sides {
@@ -177,8 +186,8 @@ pub(super) struct Sides {
     pub own: (usize, usize),
     /// How the joiner groups it (`Standalone` when none does).
     pub group: bind::Group,
-    /// The label and figure sides when no weak separator ends a clause (see [`THROUGH_ALL`]),
-    /// for the sign-pair and label searches: `profit and loss` is one label there.
+    /// The label and figure sides when no weak separator ends a clause, for the sign-pair and
+    /// label searches: `profit and loss` is one label there.
     pub wide_label: Option<(usize, usize)>,
     pub wide_figure: Option<(usize, usize)>,
     /// The words before the figure when a coordinator joins them (`revenue and cost`): a claim
@@ -188,12 +197,40 @@ pub(super) struct Sides {
     pub joint_post: Option<(usize, usize)>,
 }
 
+impl Sides {
+    /// These sides as a claim that holds weak separators reads them: a side runs past every weak
+    /// separator only for a claim whose own words hold one there (see [`Scan::unreproduced`]).
+    /// This is matching; who owns a span never depends on the claim.
+    pub fn under(self, through: Through) -> Sides {
+        Sides {
+            label: if through.label() {
+                self.wide_label
+            } else {
+                self.label
+            },
+            figure: if through.post() {
+                self.wide_figure
+            } else {
+                self.figure
+            },
+            ..self
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Every `Sides` that [`Scan::part`] returned on this thread, for the test that ownership
+    /// does not depend on the claim.
+    pub(super) static PARTS: std::cell::RefCell<Vec<Sides>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 impl Scan<'_> {
-    /// The readings of the quote figure at `index` of [`Scan::numbers`] (see
-    /// [`Layout::readings`]), read from the block around the quote and cut to the quote.
-    /// `None` too when the block's text there is not the quote's (a quote relocated by its
-    /// match key may differ from the block in its code points).
-    pub fn part(&self, index: usize, through: Through) -> Option<Sides> {
+    /// The sides of the quote figure at `index` of [`Scan::numbers`], read from the block around
+    /// the quote and cut to the quote. `None` too when the block's text there is not the
+    /// quote's (a quote relocated by its match key may differ from the block in its code
+    /// points).
+    pub fn part(&self, index: usize) -> Option<Sides> {
         let n = self.numbers.get(index)?;
         let (start, end) = (n.start as usize, n.end as usize);
         let at = self.layout.quote_start + start;
@@ -204,7 +241,10 @@ impl Scan<'_> {
         if !same {
             return None;
         }
-        self.layout.sides(at, through)
+        let sides = self.layout.sides(at);
+        #[cfg(test)]
+        PARTS.with(|parts| parts.borrow_mut().extend(sides));
+        sides
     }
 
     /// Whether the claim fails to reproduce what the source's words around a figure need. A claim
@@ -252,11 +292,9 @@ impl Scan<'_> {
             .collect()
     }
 
-    /// The two sides of a date at the quote position `at` (`len` code points): its label side,
-    /// back to its clause's start, and its date side, on to its clause's end, each `None` when
-    /// it holds no words, cut to the quote. `None` when the block's text there is not the
-    /// quote's.
-    pub fn date_sides(&self, at: usize, len: usize, through: Through) -> Option<Sides> {
+    /// The sides of a date at the quote position `at` (`len` code points), as its anchor holds
+    /// them, cut to the quote. `None` when the block's text there is not the quote's.
+    pub fn date_sides(&self, at: usize, len: usize) -> Option<Sides> {
         let pos = self.layout.quote_start + at;
         let same = self
             .quote_chars
@@ -265,20 +303,6 @@ impl Scan<'_> {
         if !same {
             return None;
         }
-        let (label, figure) =
-            self.layout
-                .bindings
-                .date_reading(&self.layout.block, (pos, pos + len), through);
-        let cut = |span| self.layout.cut(span);
-        Some(Sides {
-            label: label.map(cut),
-            figure: figure.map(cut),
-            own: cut((pos, pos + len)),
-            group: bind::Group::Standalone,
-            wide_label: None,
-            wide_figure: None,
-            joint_label: None,
-            joint_post: None,
-        })
+        Some(self.layout.adapt(self.layout.bindings.date_at(pos)?))
     }
 }

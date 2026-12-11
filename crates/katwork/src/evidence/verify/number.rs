@@ -980,7 +980,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
         if looked > MAX_EQUAL_TRIED {
             return false;
         }
-        let Some(sides) = scan.part(i, claim.through) else {
+        let Some(sides) = scan.part(i) else {
             return false;
         };
         *label_of.entry(sides).or_insert_with_key(|sides| {
@@ -1013,7 +1013,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
             code,
             detail,
         };
-        match s.index.map(|i| scan.part(i, claim.through)) {
+        match s.index.map(|i| scan.part(i)) {
             None => (
                 subject::check(
                     &claim.subject.words,
@@ -1035,6 +1035,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                 vec![],
             ),
             Some(Some(sides)) => {
+                let sides = sides.under(claim.through);
                 let (met, mut texts) = read_parts
                     .entry(sides)
                     .or_insert_with(|| by_side(claim, scan, &sides, &claim.subject.periods, ctx))
