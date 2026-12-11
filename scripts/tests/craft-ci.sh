@@ -822,6 +822,24 @@ case_ 1 "a job id no that a later job id off would hide" boolids "b.yml:no:"
 sed -i 's/^  no:/  yes:/;s/^  off:/  true:/' "$tmp/boolids/b.yml"
 case_ 1 "a job id yes that a later job id true would hide" boolids "b.yml:yes:"
 
+good | tree duptrue
+put duptrue d.yml <<'YML'
+name: d
+on: push
+permissions:
+  contents: read
+jobs:
+  true:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo
+  "true":
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo
+YML
+case_ 1 "a bare true job id and a quoted \"true\" job id" duptrue "duplicate key"
+
 # Shapes the checker cannot read are violations.
 good | tree shapeconc
 put shapeconc s.yml <<'YML'
