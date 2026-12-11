@@ -149,6 +149,11 @@ fn an_unreadable_active_layout_is_no_scalar() {
             claimed("margin change 2.5", cell(Some("2.5E+00 pp"), Some(sci))),
             OPEN,
         ),
+        (
+            "a currency-bracket literal is a literal too",
+            claimed("margin change 2.5", cell(None, Some("0.0[$pp]"))),
+            OPEN,
+        ),
         // A format with no literal that could be a unit is still a scalar.
         (
             "General is a scalar",

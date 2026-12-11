@@ -210,3 +210,14 @@ fn an_unlisted_direction_word_never_passes_a_wrong_change() {
         );
     }
 }
+
+#[test]
+fn a_thai_points_word_joined_to_a_percent_word_is_points() {
+    for word in ["จุดเปอร์เซ็นต์", "จุดร้อยละ"] {
+        let src = format!("margin 5 {word}");
+        never_passes(
+            word,
+            &derived("margin total 10", DeriveOp::Sum, vec![q(&src), q(&src)]),
+        );
+    }
+}
