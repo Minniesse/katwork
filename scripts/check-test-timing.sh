@@ -12,6 +12,20 @@
 #     assert macro, or through a name bound from elapsed() and compared later.
 #   - a SQL `+ interval '<n> seconds'` (or milliseconds) of 2 s or less: a lease or deadline set that
 #     close fails when the test is delayed past it before it reaches the check.
+#   - a real-time wait of ANY length: tokio::time::sleep/sleep_until/timeout/timeout_at (also renamed by
+#     `use ... as`, bare, or with a turbofish), thread::sleep, thread::park_timeout, .recv_timeout /
+#     .wait_timeout / .wait_timeout_while / .park_timeout, or a deadline built from Instant::now()
+#     (`+`, `.checked_add(`, one pair of parentheses, or through a `let` binding of the clock). A long
+#     deadline that "only bounds a hang" is a wait too: it fails when startup or a worker is slow under
+#     load (#315, #328, #329). A Tokio wait or Tokio Instant deadline is excused in a fn with
+#     `start_paused = true` in its own attributes, or with tokio's pause() before it in its own body
+#     (outside an async block or closure, not undone by resume()). std waits and std Instant deadlines
+#     are never excused: a paused Tokio clock does not move them. Nested fns are judged on their own.
+#     A call that holds a short Duration as an argument is reported under that Duration's entry.
+#   Known limits: a helper fn that only paused tests call (tests/common) is flagged: list it with a
+#   reason saying so. Not seen: a runtime built inside a start_paused test, a pause()/Instant behind
+#   a macro or a returned value, arithmetic on an Instant through more than one binding or two
+#   parentheses, waits in macro_rules bodies are reported only where the macro is defined.
 # Operands of advance( are skipped: they move a paused virtual clock and wait for nothing.
 #
 # Test code is every file under a tests/ directory of crates/, and every item gated by
@@ -51,6 +65,16 @@ DUR = re.compile(r'\bDuration::(from_millis|from_secs_f32|from_secs_f64|from_sec
                  r'|from_nanos|new)\s*\(')
 ZERO = re.compile(r'\bDuration::ZERO\b')
 AHEAD = re.compile(r"\+\s*interval\s*'\s*(\d+(?:\.\d+)?)\s*(milliseconds?|ms|seconds?|secs?|s)\s*'", re.I)
+# A real-time wait: a clock-bound call that only a paused Tokio clock (or the allow list) excuses.
+RT_TOKIO = {'sleep', 'sleep_until', 'timeout', 'timeout_at'}
+VALID = {'tokio': RT_TOKIO | {'pause', 'resume'}, 'std': {'sleep', 'park_timeout'}}
+CALL = re.compile(r'(?<![\w.:])((?:[A-Za-z_]\w*::)*)([A-Za-z_]\w*)\s*(?:::\s*<[^()]*>\s*)?\(')
+METHOD = re.compile(r'\.\s*(?:recv_timeout|wait_timeout|wait_timeout_while|park_timeout)\s*(?:::\s*<[^()]*>\s*)?\(')
+INSTANT = re.compile(r'(?<![\w.:])((?:[A-Za-z_]\w*::)*)([A-Za-z_]\w*)::now\s*\(\s*\)')
+DEADLINE = re.compile(r'\s*\)?\s*(?:\+(?!=)|\.\s*checked_add\s*\()')
+IMPORTED = re.compile(r'\b(sleep_until|sleep|timeout_at|timeout|park_timeout|pause|resume|Instant)\b(?:\s+as\s+(\w+))?')
+PAUSED_ATTR = re.compile(r'start_paused\s*=\s*true')
+ASYNC_BLOCK = re.compile(r'\basync\s+(?:move\s+)?\{')
 ADVANCE = re.compile(r'\badvance(?:_by)?\s*\(')
 CMP = r'(?:<=|>=|==|!=|<|>)'
 E_DIRECT = re.compile(r'\belapsed\(\)(?:\s*\.\s*(?:as_\w+|subsec_\w+)\(\s*\))?\s*' + CMP + r'(?![>=])')
@@ -189,6 +213,130 @@ def call_name(code, pos):
     return ''
 
 
+def imports(code):
+    """name in scope -> (canonical name, clock) for the timer names a `use` brings in, with
+    `as` renames. The clock is tokio, std, or other (not a timer: never a hit)."""
+    out = {}
+    for m in USE.finditer(code):
+        stmt = m.group(0)
+        clock = 'tokio' if re.search(r'\btokio\b', stmt) else 'std' if re.search(r'\bstd\b', stmt) else 'other'
+        for t in IMPORTED.finditer(stmt):
+            out[t.group(2) or t.group(1)] = (t.group(1), clock)
+    return out
+
+
+def resolve(path, name, bare, local):
+    """(canonical name, clock) for a call to a timer, or None. A path other than tokio::time::,
+    time::, thread:: and std::thread:: is not a timer; a bare name is one when a `use` brought it
+    in from tokio or std, or it is a Tokio wait that no fn of the file shadows."""
+    if path == '':
+        if name in bare:
+            canon, clock = bare[name]
+        elif name in RT_TOKIO and name not in local:
+            canon, clock = name, 'tokio'
+        else:
+            return None
+    elif path in ('tokio::time::', 'time::'):
+        canon, clock = name, 'tokio'
+    elif path in ('thread::', 'std::thread::'):
+        canon, clock = name, 'std'
+    else:
+        return None
+    return (canon, clock) if canon in VALID.get(clock, ()) else None
+
+
+def attributes(code, start, ends):
+    """The text of the attributes written directly before the fn item that starts at `start`."""
+    j = start
+    text = []
+    first = True
+    while True:
+        j = len(code[:j].rstrip())
+        if first:
+            quals = re.search(r'(?:\b(?:pub(?:\s*\([^)]*\))?|async|const|unsafe|extern)\s+)+\Z', code[max(0, j - 80):j] + ' ')
+            if quals:
+                j = len(code[:max(0, j - 80) + quals.start()].rstrip())
+            first = False
+        if j - 1 in ends:
+            text.append(code[ends[j - 1]:j])
+            j = ends[j - 1]
+        else:
+            return ' '.join(text)
+
+
+def real_time_hits(code, found, owner):
+    """Real-time waits: (position, 'realtime', text, span). A Tokio wait or a Tokio Instant deadline
+    is excused in a fn that has `start_paused = true` or calls tokio's pause() (not undone by a
+    resume()) before it, outside any async block or closure; std waits never are. Nested fns are
+    judged on their own attributes and body."""
+    bare = imports(code)
+    local = {m.group(1) for m in FN.finditer(code)}
+    ends = {}
+    for m in re.finditer(r'#\s*!?\s*\[', code):
+        ends[match_close(code, m.end() - 1, '[', ']')] = m.start()
+    waits, events = [], []  # (pos, clock, end, args start or None); (pos, 'pause' | 'resume')
+    for m in CALL.finditer(code):
+        if re.search(r'\bfn\s+\Z', code[max(0, m.start() - 8):m.start()]):
+            continue
+        r = resolve(m.group(1), m.group(2), bare, local)
+        if not r:
+            continue
+        if r[0] in ('pause', 'resume'):
+            events.append((m.start(), r[0]))
+        else:
+            waits.append((m.start(), r[1], match_close(code, m.end() - 1, '(', ')'), m.end()))
+    for m in METHOD.finditer(code):
+        waits.append((m.start(), 'std', match_close(code, m.end() - 1, '(', ')'), m.end()))
+    for m in INSTANT.finditer(code):
+        name = m.group(2)
+        if name != 'Instant' and bare.get(name, ('',))[0] != 'Instant':
+            continue
+        path = m.group(1)
+        clock = 'tokio' if 'tokio' in path else 'std' if 'std' in path else bare.get(name, ('', 'std'))[1]
+        if clock == 'other':
+            continue
+        before = code[:m.start()].rstrip()
+        grouped = before.endswith('(') and not re.search(r'[\w>]\s*\Z', before[:-1])
+        a, end = statement(code, m.start())
+        if DEADLINE.match(code, m.end()) and (not code[m.end():].lstrip().startswith(')') or grouped):
+            waits.append((m.start(), clock, end, None))
+            continue
+        bind = re.match(r'\s*let\s+(?:mut\s+)?(\w+)\s*(?::[^=]+)?=', code[a:end])
+        if bind:
+            fn = owner(m.start())
+            stop = fn[1] if fn else len(code)
+            use = re.compile(r'(?<![\w.])' + bind.group(1) + r'\s*\)?\s*(?:\+(?!=)|\.\s*checked_add\s*\()')
+            for u in use.finditer(code, end, stop):
+                waits.append((u.start(), clock, statement(code, u.start())[1], None))
+    deferred = [(m.start(), match_close(code, m.end() - 1, '{', '}')) for m in ASYNC_BLOCK.finditer(code)]
+    deferred += [(m.start(), closure_end(code, m.end())) for m in CLOSURE.finditer(code)]
+
+    def paused(fn, pos):
+        if PAUSED_ATTR.search(attributes(code, fn[0], ends)):
+            return True
+        state = False
+        for p, kind in sorted(events):
+            if p < pos and owner(p) == fn and not any(a <= p <= b and not (a <= pos <= b) for a, b in deferred):
+                state = kind == 'pause'
+        return state
+
+    def direct(args, pos):  # `pos` is an argument of the call, not nested in another bracket
+        depth = 0
+        for ch in code[args:pos]:
+            depth += (ch in '([{') - (ch in ')]}')
+        return depth == 0
+    out = []
+    for pos, clock, end, args in waits:
+        fn = owner(pos)
+        if clock == 'tokio' and fn and paused(fn, pos):
+            continue
+        # a short Duration that is an argument of this very call has its own entry and covers it
+        if args is not None and any(h[1] == 'duration' and args <= h[0] <= end and direct(args, h[0]) for h in found):
+            continue
+        out.append((pos, 'realtime', collapse(code[pos:end + 1])[:160], (pos, end)))
+    return out
+
+
 def hits_in(rel, raw):
     """(position, kind, key text, span) for every hit of this file's code, test-gated or not."""
     code = strip(raw)
@@ -291,6 +439,8 @@ def hits_in(rel, raw):
         stmts[a] = (a, b)
     for a, b in stmts.values():
         found.append((a, 'elapsed', collapse(code[a:b + 1] if code[b] == ';' else code[a:b])[:160], (a, b)))
+    if os.environ.get('TIMING_REALTIME', '1') != '0':
+        found += real_time_hits(code, found, owner)
     # An elapsed statement already holds the Durations inside it.
     keep = [h for h in found if h[1] == 'elapsed' or not any(
         e[1] == 'elapsed' and e[3][0] <= h[0] <= e[3][1] for e in found)]
@@ -369,6 +519,8 @@ def check(root, allow):
 
 def reason(h):
     rel, line, fn, kind, text, call = h
+    if kind == 'realtime':
+        return 'real-time wait without a paused clock (#334 baseline), not yet shown to be load-independent; stays in the load job'
     if kind == 'elapsed':
         if re.search(r'assert_eq', text):
             return 'elapsed time on a paused tokio clock, exact by construction'
