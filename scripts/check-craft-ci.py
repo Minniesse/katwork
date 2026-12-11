@@ -16,7 +16,8 @@ read, resolve or classify is a violation. Rules:
    A job that can write `packages` has the push-to-main `if`.
 4. When craft-image.yml has jobs it has a `publish` job, and no other job there has signing or
    package authority.
-5. A runs-on expression is accepted only in the one fixed fork-routing form ci.yml uses.
+5. A job has permissions set, on itself or its workflow. A concurrency group is a literal.
+6. A runs-on expression is accepted only in the one fixed fork-routing form ci.yml uses.
 """
 import json
 from pathlib import Path
@@ -36,6 +37,7 @@ FORK_ROUTING = (
     " == github.repository) && fromJSON('[\"self-hosted\",\"agentos\"]') || 'ubuntu-latest' }}"
 )
 SIGNING = ("id-token", "packages")
+HOSTED_LABEL = re.compile(r"(ubuntu|windows|macos)-[a-z0-9.-]+")
 
 
 class Strict(yaml.SafeLoader):
@@ -75,8 +77,9 @@ def runner_pools(runs_on):
     if any("${{" in x for x in runs_on):
         return None
     labels = {x.strip().lower() for x in runs_on}
-    if "self-hosted" not in labels:
+    if "self-hosted" not in labels and all(HOSTED_LABEL.match(x) for x in labels):
         return {"hosted"}
+    # Any other label list picks a self-hosted runner by its labels, listed `self-hosted` or not.
     pools = set()
     if labels <= SHARED_LABELS or "agentos" in labels:
         pools.add("shared")
@@ -98,6 +101,8 @@ def check_concurrency(where, conc, out):
     if conc.get("queue") != "max":
         out.append(f"{where}: a concurrency block needs queue: max")
     group = conc.get("group")
+    if "${{" in str(group):
+        out.append(f"{where}: a concurrency group must be a literal, not an expression")
     if str(group).lower().startswith("katwork-craft") and group != CRAFT_GROUP:
         out.append(f"{where}: a craft concurrency group must be exactly {CRAFT_GROUP}")
     return group
@@ -143,6 +148,8 @@ def check_workflow(doc, name, root, out, inherited=None, stack=()):
             perms = doc["permissions"]
         else:
             perms = inherited
+        if perms is None:
+            out.append(f"{where}: sets no permissions (job or workflow), so the repository default token applies")
         writes = signing_writes(perms)
         is_publish = is_image and job == "publish"
         if is_image and not is_publish and writes:
