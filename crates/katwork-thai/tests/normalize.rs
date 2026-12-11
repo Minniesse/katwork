@@ -796,3 +796,33 @@ fn a_tone_still_moves_when_a_thanthakhat_follows_it() {
         );
     }
 }
+
+#[test]
+fn a_sign_gap_is_white_space_or_anything_the_normaliser_hides() {
+    use katwork_thai::is_gap;
+    for c in [
+        ' ',
+        '\t',
+        '\n',
+        '\u{a0}',
+        '\u{3000}',
+        '\u{200b}',
+        '\u{ad}',
+        '\u{feff}',
+        '\u{2060}',
+        '\u{115f}',
+        '\u{1160}',
+        '\u{3164}',
+        '\u{ffa0}',
+        '\u{2800}',
+        '\u{e0001}',
+        '\u{202e}',
+    ] {
+        assert!(is_gap(c), "U+{:04X}", c as u32);
+    }
+    for c in [
+        '-', '+', '\u{2212}', '5', '\u{0e55}', '\u{ff15}', 'a', '(', '.',
+    ] {
+        assert!(!is_gap(c), "U+{:04X}", c as u32);
+    }
+}

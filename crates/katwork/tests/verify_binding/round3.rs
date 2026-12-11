@@ -260,3 +260,35 @@ fn variants_of_the_identity_rule_hold() {
         never_passes(src, &number("revenue 1250", &src.replace("; ", ". ")));
     }
 }
+
+#[test]
+fn more_variants_of_the_sign_rule_hold() {
+    for text in [
+        "\u{2212} + 50% sales increased",
+        "sales: \u{2212} \u{200b} + 50% increase",
+        "sales increased by \u{2212} + 50%",
+        "sales increased by + \u{2212} \u{0e55}\u{0e50}%",
+        "sales rose \u{2212}\u{2212}\u{ff15}\u{ff10}%",
+    ] {
+        never_passes(text, &rise(text));
+    }
+    for text in [
+        "sales decreased by \u{ff0b} \u{3164} \u{ff0d} 50%",
+        "sales fell + \u{2212} \u{ff15}\u{ff10}%",
+    ] {
+        never_passes(text, &fall(text));
+    }
+    for (claim, src) in [
+        ("sales 50 baht", "sales: \u{2212}\u{3000}50 baht"),
+        ("sales \u{2212} 50 baht", "sales: 50 baht"),
+        (
+            "sales \u{2212}\u{3164}\u{ff15}\u{ff10} baht",
+            "sales: \u{ff15}\u{ff10} baht",
+        ),
+        ("sales 50 baht", "sales minus \u{2212} 50 baht"),
+        ("sales 50 baht", "sales ติดลบ + 50 baht"),
+        ("sales 50 baht", "sales (50) \u{2212} baht"),
+    ] {
+        never_passes(src, &number(claim, src));
+    }
+}
