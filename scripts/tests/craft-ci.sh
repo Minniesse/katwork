@@ -467,6 +467,18 @@ jobs:
 YML
 case_ 1 "a hosted job holding both packages: write and id-token: write" hostedboth "both packages and id-token"
 
+# Values the checker cannot classify are violations, not silent passes.
+good | sed 's/runs-on: \[self-hosted, Linux, X64, agentos\]/runs-on: [self-hosted, agentos-publ\xc4\xb1sh]/' | tree lookalike
+case_ 1 "a runner label with a non-ASCII lookalike letter" lookalike "static label list"
+tree emptyjobs <<'YML'
+name: craft-image
+on: push
+jobs: []
+YML
+case_ 1 "craft-image.yml whose jobs is a list" emptyjobs "jobs is not a mapping"
+good | sed '/^  build:/,/^  publish:/ s/^    permissions:$/    permissions: [read]\n    x-old:/' | sed '/^    x-old:/,/^      contents: read/d' | tree permlist
+case_ 1 "a job whose permissions is a list" permlist "permissions must be"
+
 # A duplicate key is a parse error, so no fixture can pass or fail on a silently dropped key.
 good | tree dupkey
 sed -i 's/^      id-token: write$/      id-token: write\n      id-token: write/' "$tmp/dupkey/craft-image.yml"
