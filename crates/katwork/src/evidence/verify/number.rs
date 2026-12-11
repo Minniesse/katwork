@@ -87,6 +87,17 @@ pub(super) enum Per {
     Basis,
 }
 
+impl Per {
+    /// A stable name for stored details.
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Per::Unit => "unit",
+            Per::Points => "points",
+            Per::Basis => "basis_points",
+        }
+    }
+}
+
 /// What follows the figure ending at `end`: a percent sign or word, then a `-` or spaces, may
 /// stand between it and the word (`2.5%-pts`, `2.5 percent points`).
 fn per_after(text: &[char], end: usize) -> Per {
@@ -865,7 +876,7 @@ pub(super) fn pair(
 
 /// The spans that own the figure `s` matched, as offsets in the block clipped to the quote:
 /// the figure, the words before it and the words after it. `null` for a cell's value.
-fn owner(scan: &Scan, s: &Qty) -> Value {
+pub(super) fn owner(scan: &Scan, s: &Qty) -> Value {
     let Some(sides) = s.index.and_then(|i| scan.part(i)) else {
         return Value::Null;
     };

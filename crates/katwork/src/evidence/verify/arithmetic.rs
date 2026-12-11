@@ -187,20 +187,20 @@ pub(super) fn check(
     if pers.len() > 1 {
         return open(
             "operand_units_differ",
-            json!({"per": pers.iter().map(|p| format!("{p:?}")).collect::<Vec<_>>()}),
+            json!({"per": pers.iter().map(|p| p.name()).collect::<Vec<_>>()}),
         );
     }
     // What the result counts: a change or a share is a relative percent, a difference of two
     // percent levels stated in points is in points, anything else keeps the operands' count.
-    let levels = operands
+    let percent_levels = operands
         .iter()
         .all(|q| q.unit == Some(Unit::Percent) && q.per == Per::Unit);
-    let counts = match derive.op {
+    let result_per = match derive.op {
         DeriveOp::Share | DeriveOp::PercentChange | DeriveOp::Ratio => Per::Unit,
-        DeriveOp::Difference if levels && value.per == Per::Points => Per::Points,
-        DeriveOp::Sum | DeriveOp::Difference => operands[0].per,
+        DeriveOp::Difference if percent_levels && value.per == Per::Points => Per::Points,
+        DeriveOp::Sum | DeriveOp::Difference => operands.first().map_or(Per::Unit, |q| q.per),
     };
-    if value.per != counts {
+    if value.per != result_per {
         // A claim that states no unit against points leaves the scale open.
         let code = if value.per == Per::Unit && value.unit.is_none() {
             "scale_unstated"
@@ -209,7 +209,7 @@ pub(super) fn check(
         };
         return open(
             code,
-            json!({"claim": format!("{:?}", value.per), "result": format!("{counts:?}")}),
+            json!({"claim": value.per.name(), "result": result_per.name()}),
         );
     }
     let values: Vec<Decimal> = operands.iter().map(|q| q.effective).collect();
@@ -253,6 +253,11 @@ pub(super) fn check(
         "claim": claimed.to_string(),
         "result": result.to_string(),
         "operands": values.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        "operand_owners": scans
+            .iter()
+            .zip(&operands)
+            .map(|(scan, qty)| number::owner(scan, qty))
+            .collect::<Vec<_>>(),
     });
     // The figure's own points word (`5 pp`) is its unit, not a word the operands must hold.
     let words: Vec<_> = side

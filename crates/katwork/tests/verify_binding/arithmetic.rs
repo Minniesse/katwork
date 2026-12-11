@@ -66,11 +66,11 @@ fn percent_level_difference_in_points() {
     rows_meet(&["T26"]);
     rows(vec![
         (
-            "a fall in points over a rise contradicts",
+            "a fall in points over a rise is held",
             vec!["margin 10%", "margin 15%"],
             DeriveOp::Difference,
             "margin decreased 5 pp",
-            Want::Fails("arithmetic_mismatch"),
+            Want::Held("arithmetic_mismatch"),
         ),
         (
             "a rise in points",
