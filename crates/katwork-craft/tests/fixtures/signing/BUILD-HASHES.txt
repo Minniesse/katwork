@@ -1,0 +1,2 @@
+0184705e7acfe20d60703250ce4f1e52bed97c52150f0345b85b9249966bb38d  /usr/lib/katwork-craft/bin/example-cli
+bbe71bd214c98c3affbf4babff20855cf9be839a88b485529055d4072304e002  /usr/share/fonts/katwork/example.ttf
