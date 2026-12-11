@@ -765,6 +765,21 @@ SELF_TEST_CASES = [
     ('a timeout from another path is not a wait', {'crates/x/tests/t.rs': 'fn t() {\n    let m = fixtures::timeout();\n}\n'}, 0),
     ('a local fn named timeout is not a wait', {'crates/x/tests/t.rs': 'fn timeout() -> u8 {\n    1\n}\nfn t() {\n    let m = timeout();\n}\n'}, 0),
     ('waits in module-level test macros are flagged', {'crates/x/tests/t.rs': 'macro_rules! recv {\n    ($r:expr) => {\n        $r.recv_timeout(LIMIT)\n    };\n}\nmacro_rules! within {\n    ($f:expr) => {\n        tokio::time::timeout(LIMIT, $f)\n    };\n}\n'}, 2),
+    ('start_paused then resume leaves the clock running', {'crates/x/tests/t.rs': '#[tokio::test(start_paused = true)]\nasync fn t() {\n    tokio::time::resume();\n    tokio::time::sleep(LIMIT).await;\n}\n'}, 1),
+    ('a module-qualified Tokio Instant under start_paused is a virtual deadline', {'crates/x/tests/t.rs': 'use tokio::time;\n#[tokio::test(start_paused = true)]\nasync fn t() {\n    let a = tokio::time::Instant::now() + LIMIT;\n    let b = time::Instant::now() + LIMIT;\n}\n'}, 0),
+    ('a module-qualified std Instant under start_paused is still a wall deadline', {'crates/x/tests/t.rs': 'use std::time;\n#[tokio::test(start_paused = true)]\nasync fn t() {\n    let b = time::Instant::now() + LIMIT;\n}\n'}, 1),
+    ('a module-qualified Tokio sleep without a pause is a wait', {'crates/x/tests/t.rs': 'use tokio::time;\nfn t() {\n    time::sleep(LIMIT).await;\n}\n'}, 1),
+    ('a std module import resolves thread::sleep', {'crates/x/tests/t.rs': 'use std::thread;\nfn t() {\n    thread::sleep(LIMIT);\n}\n'}, 1),
+    ('a composite duration is not covered by the entry of its short part', {'crates/x/tests/t.rs': 'fn t() {\n    tokio::time::timeout(Duration::from_millis(50) + Duration::from_secs(120), pending::<()>()).await;\n}\n'}, 2),
+    ('a short duration as the whole argument still covers its call', {'crates/x/tests/t.rs': 'fn t() {\n    tokio::time::sleep(Duration::from_millis(50)).await;\n}\n'}, 1),
+    ('an Instant binding ends with its block', {'crates/x/tests/t.rs': 'use std::time::Instant;\nfn t() {\n    {\n        let start = Instant::now();\n        log(start);\n    }\n    let start = 2;\n    assert_eq!(start + 3, 5);\n}\n'}, 0),
+    ('a shadowing let ends the Instant binding', {'crates/x/tests/t.rs': 'use std::time::Instant;\nfn t() {\n    let start = Instant::now();\n    let start = 2;\n    assert_eq!(start + 3, 5);\n}\n'}, 0),
+    ('a shadowing let that reads the Instant still builds a deadline', {'crates/x/tests/t.rs': 'use std::time::Instant;\nfn t() {\n    let start = Instant::now();\n    let start = start + LIMIT;\n}\n'}, 1),
+    ('a pause in another match arm does not excuse a wait', {'crates/x/tests/t.rs': 'async fn t(x: Option<()>) {\n    match x {\n        None => {\n            tokio::time::pause();\n        }\n        Some(()) => {\n            tokio::time::sleep(LIMIT).await;\n        }\n    }\n}\n'}, 1),
+    ('a pause as an arm expression does not excuse a wait in another arm', {'crates/x/tests/t.rs': 'async fn t(x: Option<()>) {\n    match x {\n        None => tokio::time::pause(),\n        Some(()) => tokio::time::sleep(LIMIT).await,\n    }\n}\n'}, 1),
+    ('an unconditional pause excuses a wait in a nested branch', {'crates/x/tests/t.rs': 'async fn t(c: bool) {\n    tokio::time::pause();\n    if c {\n        tokio::time::sleep(LIMIT).await;\n    }\n}\n'}, 0),
+    ('a pause import local to one test does not rename a helper of another', {'crates/x/tests/t.rs': 'fn a() {\n    use tokio::time::pause as reset_clock;\n    reset_clock();\n}\nfn reset_clock() {}\nfn b() {\n    reset_clock();\n    tokio::time::sleep(LIMIT).await;\n}\n'}, 1),
+    ('a pause import local to its own test excuses that test', {'crates/x/tests/t.rs': 'fn a() {\n    use tokio::time::pause as freeze;\n    freeze();\n    tokio::time::sleep(LIMIT).await;\n}\n'}, 0),
 ]
 
 
