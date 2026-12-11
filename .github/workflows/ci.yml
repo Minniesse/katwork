@@ -97,7 +97,7 @@ jobs:
         # is an estimate, not a limit this step enforces.
         # `--retries 0` stays explicit: NEXTEST_RETRIES in a runner's environment must not hide a
         # flaky test.
-        run: bash scripts/ci-nextest-probe.sh cargo nextest run --workspace --locked --profile ci --retries 0
+        run: exec bash scripts/ci-nextest-probe.sh cargo nextest run --workspace --locked --profile ci --retries 0
         env:
           DATABASE_URL: ${{ steps.postgres.outputs.database_url }}
           KATWORK_PROBE_LOG: ${{ runner.temp }}/katwork-probe.log

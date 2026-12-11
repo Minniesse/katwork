@@ -12,6 +12,7 @@ tail -n +1 -F "$probe_log" &
 tail_pid=$!
 status=0
 cleanup() {
+  trap "" TERM INT  # a second signal must not cut the print short
   kill "$tail_pid" 2>/dev/null || true
   wait "$tail_pid" 2>/dev/null || true
   printf '\n--- probe log, complete ---\n'  # a killed tail may leave a partial line
