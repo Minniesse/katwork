@@ -881,6 +881,16 @@ scalargroup scalarq "'no'" "no"
 case_ 1 "workflow group 'no' and job group no" scalarq "already holds"
 scalargroup scalartrue "true" '"true"'
 case_ 1 "workflow group true and job group \"true\"" scalartrue "already holds"
+scalargroup scalarsex "1:30" "'1:30'"
+case_ 1 "workflow group 1:30 and job group '1:30' (YAML 1.1 base 60)" scalarsex "already holds"
+scalargroup scalarund "1_000" "'1_000'"
+case_ 1 "workflow group 1_000 and job group '1_000'" scalarund "already holds"
+scalargroup scalarinf ".inf" "'.inf'"
+case_ 1 "workflow group .inf and job group '.inf'" scalarinf "already holds"
+scalargroup scalarhex "0x10" "'0x10'"
+case_ 1 "workflow group 0x10 and job group '0x10'" scalarhex "already holds"
+scalargroup scalardate "2001-01-01" "'2001-01-01'"
+case_ 1 "workflow group 2001-01-01 and job group '2001-01-01'" scalardate "already holds"
 scalargroup scalardiff "off" "'on'"
 case_ 0 "workflow group off and job group 'on' (different groups)" scalardiff
 
