@@ -50,11 +50,15 @@ HOSTED_LABEL = re.compile(
 )
 
 
-class Strict(yaml.SafeLoader):
-    """SafeLoader that reads on/off/yes/no as strings (as GitHub does) and rejects a duplicate mapping key."""
+_UNTYPED = {"tag:yaml.org,2002:" + t for t in ("bool", "int", "float", "timestamp")}
 
+
+class Strict(yaml.SafeLoader):
+    """SafeLoader that reads on/off/yes/no and numbers as strings (as GitHub does) and rejects a duplicate mapping key."""
+
+    # Only true/false and null are typed: a number or date reads as its text, as in a GitHub group name.
     yaml_implicit_resolvers = {
-        first: [(tag, rx) for tag, rx in rules if tag != "tag:yaml.org,2002:bool"]
+        first: [(tag, rx) for tag, rx in rules if tag not in _UNTYPED]
         for first, rules in yaml.SafeLoader.yaml_implicit_resolvers.items()
     }
 
