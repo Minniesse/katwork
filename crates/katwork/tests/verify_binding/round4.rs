@@ -276,3 +276,63 @@ fn variants_of_the_round4_rules_hold() {
         ),
     );
 }
+
+#[test]
+fn only_marks_a_rule_reads_stand_beside_a_figure() {
+    // Review of 8980f70: marks that look like punctuation but are signs, operators, dashes or
+    // combining marks set apart from the letter they belong to.
+    for c in [
+        '\u{d7}', '\u{f7}', '\u{ffe2}', '\u{ffe4}', '\u{2053}', '\u{301c}', '\u{ff5e}', '\u{2022}',
+        '\u{2027}', '\u{2044}', '\u{204e}', '\u{320}', '\u{336}', '\u{335}', '\u{305}', '\u{332}',
+    ] {
+        let (before, after) = (format!("sales {c}50 baht"), format!("sales 50 baht {c}"));
+        never_passes(&before, &number("sales 50 baht", &before));
+        never_passes(&after, &number("sales 50 baht", &after));
+        let text = format!("sales increased {c}50%");
+        never_passes(&text, &rise(&text));
+    }
+    passes(
+        "control: an accent on its letter",
+        number("sales 50 baht", "sales 50 baht cafe\u{301}"),
+    );
+    passes(
+        "control: an accent before the figure",
+        number("cafe\u{301} sales 50 baht", "cafe\u{301} sales 50 baht"),
+    );
+}
+
+#[test]
+fn entities_in_capitals_or_in_brackets_are_entities() {
+    never_passes(
+        "capitals",
+        &change(
+            "revenue increased 50%",
+            "FRANCE revenue 10",
+            "GERMANY revenue 15",
+        ),
+    );
+    never_passes(
+        "capitals",
+        &derived(
+            "revenue share 50%",
+            DeriveOp::Share,
+            vec![q("FRANCE revenue 5"), q("GERMANY revenue 10")],
+        ),
+    );
+    never_passes(
+        "brackets",
+        &change(
+            "revenue increased 50%",
+            "revenue 10 (France)",
+            "revenue 15 (Germany)",
+        ),
+    );
+    never_passes(
+        "capitals",
+        &number("Guinea revenue 50", "PAPUA NEW GUINEA revenue 50"),
+    );
+    passes(
+        "control: the same acronym in both",
+        change("revenue increased 50%", "THB revenue 10", "THB revenue 15"),
+    );
+}
