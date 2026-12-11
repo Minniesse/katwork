@@ -79,9 +79,9 @@ good | tree good
 case_ 0 "the allowed layout" good
 
 with_if "$PUBLISH_IF || github.event_name == 'workflow_dispatch'" | tree dispatch
-case_ 1 "publish also allowed on workflow_dispatch" dispatch
+case_ 1 "publish also allowed on workflow_dispatch" dispatch "if must be exactly"
 with_if "github.ref == 'refs/heads/main'" | tree anyevent
-case_ 1 "publish gated on the ref alone (a schedule or dispatch from main passes)" anyevent
+case_ 1 "publish gated on the ref alone (a schedule or dispatch from main passes)" anyevent "if must be exactly"
 good | sed "/^    if: /d" | tree noif
 case_ 1 "publish without an if" noif
 good | sed "s/runs-on: \[self-hosted, agentos-publish\]/runs-on: [self-hosted, agentos]/" | tree wrongrunner
@@ -248,11 +248,13 @@ jobs:
 YML
 case_ 1 "a privileged caller of a reusable workflow that runs on agentos" call "must not run on agentos"
 sed -i 's/\[self-hosted, agentos\]/ubuntu-latest/;s/^on: workflow_call/on: workflow_call\npermissions:\n  contents: read/' "$tmp/call/callee.yml"
-case_ 0 "a privileged caller of a reusable workflow on a hosted runner" call
+sed -i 's/id-token: write/contents: read/' "$tmp/call/caller.yml"
+case_ 0 "a read-only caller of a reusable workflow on a hosted runner" call
+sed -i 's/contents: read/id-token: write/' "$tmp/call/caller.yml"
 sed -i 's|uses: ./.github/workflows/callee.yml|uses: example/other/.github/workflows/callee.yml@main|' "$tmp/call/caller.yml"
-case_ 1 "a privileged call of a workflow the checker cannot resolve" call "privileged call must name a local workflow"
+case_ 1 "a privileged call of a workflow the checker cannot resolve" call "reusable workflow call must name a local workflow"
 sed -i 's|uses: .*|uses: ./.github/workflows/absent.yml|' "$tmp/call/caller.yml"
-case_ 1 "a privileged call of a missing local workflow" call "privileged call must name a local workflow"
+case_ 1 "a privileged call of a missing local workflow" call "reusable workflow call must name a local workflow"
 
 # The production workflow has the protected publisher, and no other job there holds signing or package authority.
 good | sed '/^  publish:/,$d' | tree nopublish
@@ -284,6 +286,7 @@ jobs:
       - run: echo
 YML
 case_ 1 "packages: write on a hosted job that runs on a pull request" hostedpkg "can write packages needs the if"
+sed -i 's|^on: pull_request|on:\n  push:\n    branches: [main]|' "$tmp/hostedpkg/h.yml"
 sed -i "s|^    runs-on: ubuntu-latest|    if: $(printf '%s' "$PUBLISH_IF" | sed 's/&/\\\&/g')\n    runs-on: ubuntu-latest|" "$tmp/hostedpkg/h.yml"
 case_ 0 "packages: write on a hosted job gated to a push to main" hostedpkg
 good | tree hostedwa
@@ -357,9 +360,9 @@ case_ 1 "a Craft build job-level block that cancels" imgjobcancel "craft-image.y
 good | sed '/^  build:/,/^  publish:/ s/^    permissions:$/    concurrency:\n      group: katwork-craft-build\n      cancel-in-progress: false\n    permissions:/' | tree imgjobnoq
 case_ 1 "a Craft build job-level block without queue: max" imgjobnoq "craft-image.yml:build: a concurrency block needs queue: max"
 good | sed '/^  build:/,/^  publish:/ s/^    permissions:$/    concurrency:\n      group: katwork-craft-build\n      cancel-in-progress: false\n      queue: max\n    permissions:/' | tree imgjobok
-case_ 0 "a Craft build job-level block in the shared group" imgjobok
+case_ 1 "a Craft build job-level block in the shared group (the workflow already holds it)" imgjobok "already holds"
 good | sed '/^  build:/,/^  publish:/ s/^    permissions:$/    concurrency:\n      group: build-only\n      cancel-in-progress: false\n      queue: max\n    permissions:/' | tree imgjobother
-case_ 1 "a Craft build job-level block in a group of its own" imgjobother "a craft job's concurrency group must be"
+case_ 0 "a Craft build job-level block in a group of its own besides the workflow's shared one" imgjobother
 
 # The Craft build and the publisher share one group, at the levels the plan names.
 good | sed 's/group: katwork-craft-build/group: katwork-craft-publish/' | tree otherroup
@@ -441,7 +444,7 @@ case_ 1 "a publish job that is a reusable call" pubcall "publish job must be a p
 # GitHub runs .yaml workflow files too.
 good | sed '/^  publish:/,$d' | tree yamlext
 mv "$tmp/yamlext/craft-image.yml" "$tmp/yamlext/craft-image.yaml"
-case_ 1 "craft-image.yaml with jobs and no publish job" yamlext "needs the protected publish job"
+case_ 1 "craft-image.yaml with jobs and no publish job" yamlext "craft-image.yaml is reserved"
 
 # A label is hosted only when the whole label is a hosted image name.
 build_perm halfhosted "id-token: write"
@@ -497,6 +500,166 @@ build_perm mixedperm "ID-Token: WRITE"
 case_ 1 "ID-Token: WRITE on a job running on agentos" mixedperm "must not run on agentos"
 good | sed '/^  build:/,/^  publish:/ s/^    permissions:$/    permissions: Write-All/;/^  build:/,/^  publish:/ { /^      contents: read$/d }' | tree mixedwa
 case_ 1 "permissions: Write-All on a job running on agentos" mixedwa "must not run on agentos"
+
+# Registry writes need an exact main-only push trigger: the ref comparison in the if is case-insensitive.
+# pkgtree <name> <on: block>: a hosted job with packages: write behind the exact if, under the given trigger.
+pkgtree() {
+  good | tree "$1"
+  { printf 'name: p\non:\n%s\npermissions:\n  contents: read\njobs:\n  x:\n    if: %s\n' "$2" "$PUBLISH_IF"
+    printf '    runs-on: ubuntu-latest\n    permissions:\n      packages: write\n    steps:\n      - run: echo\n'; } > "$tmp/$1/p.yml"
+}
+pkgtree pkgany "  push:"
+case_ 1 "packages: write behind the if, on a push to any branch" pkgany "on.push.branches"
+pkgtree pkgglob "  push:
+    branches: ['*']"
+case_ 1 "packages: write on a push filtered by a glob" pkgglob "on.push.branches"
+pkgtree pkgtwo "  push:
+    branches: [main, dev]"
+case_ 1 "packages: write on a push to main and another branch" pkgtwo "on.push.branches"
+pkgtree pkgcase "  push:
+    branches: [Main]"
+case_ 1 "packages: write on a push to a branch named Main" pkgcase "on.push.branches"
+pkgtree pkgok "  push:
+    branches: [main]
+  pull_request:"
+case_ 0 "packages: write on an exact main push filter" pkgok
+good | sed 's/^    branches: \[main\]$/    branches: [main, dev]/' | tree pubtwo
+case_ 1 "the publisher on a push to main and another branch" pubtwo "on.push.branches"
+good | sed '/^    branches: \[main\]$/d' | tree pubany
+case_ 1 "the publisher on a push to any branch" pubany "on.push.branches"
+good | tree pkgcall
+put pkgcall caller.yml <<YML
+name: caller
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  c:
+    if: $PUBLISH_IF
+    permissions:
+      packages: write
+    uses: ./.github/workflows/callee.yml
+YML
+put pkgcall callee.yml <<'YML'
+name: callee
+on: workflow_call
+permissions:
+  contents: read
+jobs:
+  x:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo
+YML
+case_ 1 "packages: write through a reusable call whose callee has no trigger of its own" pkgcall "on.push.branches"
+
+# OIDC is for the publisher and the hosted fixture signer on its allowed events.
+oidctree() {
+  good | tree "$1"
+  printf 'name: o\non:\n%s\njobs:\n  x:\n    runs-on: ubuntu-latest\n    permissions:\n      id-token: write\n    steps:\n      - run: echo\n' "$2" > "$tmp/$1/$3"
+}
+oidctree oidcpush "  push:" o.yml
+case_ 1 "id-token: write on an unrelated hosted job that runs on any push" oidcpush "id-token authority"
+oidctree oidcprt "  pull_request_target:" o.yml
+case_ 1 "id-token: write on a hosted job under pull_request_target" oidcprt "id-token authority"
+oidctree oidcwr "  workflow_run:
+    workflows: [ci]" o.yml
+case_ 1 "id-token: write on a hosted job under workflow_run" oidcwr "id-token authority"
+good | tree oidcwf
+put oidcwf o.yml <<'YML'
+name: o
+on: pull_request
+permissions:
+  id-token: write
+jobs:
+  x:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo
+YML
+case_ 1 "id-token: write granted at workflow level to an unrelated hosted job" oidcwf "id-token authority"
+oidctree fixpr "  pull_request:
+  workflow_dispatch:" craft-fixture.yml
+case_ 0 "the fixture signer on pull_request and workflow_dispatch" fixpr
+oidctree fixprt "  pull_request_target:" craft-fixture.yml
+case_ 1 "the fixture signer under pull_request_target" fixprt "craft-fixture.yml may run only on"
+oidctree fixwr "  workflow_run:
+    workflows: [ci]" craft-fixture.yml
+case_ 1 "the fixture signer under workflow_run" fixwr "craft-fixture.yml may run only on"
+oidctree fixpush "  push:" craft-fixture.yml
+case_ 1 "the fixture signer on a push to any branch" fixpush "craft-fixture.yml may run only on"
+oidctree fixmain "  push:
+    branches: [main]" craft-fixture.yml
+case_ 0 "the fixture signer on a push to main" fixmain
+
+# Every reusable-workflow call, privileged or not, names a local workflow the checker can read.
+good | tree rocall
+put rocall r.yml <<'YML'
+name: r
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  c:
+    uses: example/other/.github/workflows/x.yml@main
+YML
+case_ 1 "a read-only call of a remote reusable workflow" rocall "reusable workflow call must name a local workflow"
+sed -i 's|uses: .*|uses: ./.github/workflows/absent.yml|' "$tmp/rocall/r.yml"
+case_ 1 "a read-only call of a missing local workflow" rocall "reusable workflow call must name a local workflow"
+put rocall callee.yml <<'YML'
+name: callee
+on: workflow_call
+permissions:
+  contents: read
+jobs:
+  x:
+    runs-on: [self-hosted, linux, x64]
+    steps:
+      - run: echo
+YML
+sed -i 's|uses: .*|uses: ./.github/workflows/callee.yml|' "$tmp/rocall/r.yml"
+case_ 1 "a read-only call whose callee selects the publish pool" rocall "agentos-publish runner pool"
+
+# The publisher's path is craft-image.yml alone.
+good | tree yamlalone
+mv "$tmp/yamlalone/craft-image.yml" "$tmp/yamlalone/craft-image.yaml"
+case_ 1 "craft-image.yaml alone" yamlalone "craft-image.yaml is reserved"
+good | tree yamlboth
+cp "$tmp/yamlboth/craft-image.yml" "$tmp/yamlboth/craft-image.yaml"
+case_ 1 "craft-image.yaml beside craft-image.yml" yamlboth "craft-image.yaml is reserved"
+
+# A job must not request the group its workflow already holds.
+good | sed '/^  build:/,/^  publish:/ s/^    permissions:$/    concurrency:\n      group: katwork-craft-build\n      cancel-in-progress: false\n      queue: max\n    permissions:/' | tree imgjobheld
+case_ 1 "a craft-image.yml job requesting the group the workflow holds" imgjobheld "already holds"
+good | tree cipar
+put cipar ci.yml <<'YML'
+name: ci
+on: pull_request
+permissions:
+  contents: read
+concurrency:
+  group: katwork-craft-build
+  cancel-in-progress: false
+  queue: max
+jobs:
+  craft-sandbox:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: katwork-craft-build
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - run: echo
+YML
+case_ 1 "a CI craft job requesting the group its workflow holds" cipar "already holds"
+
+# A bare on and a quoted "on" are one key to GitHub.
+good | tree dupon
+sed -i 's/^on:$/"on":/' "$tmp/dupon/craft-image.yml"
+printf 'on: push\n' >> "$tmp/dupon/craft-image.yml"
+case_ 1 "a workflow with both on: and \"on\":" dupon "duplicate key"
 
 # A duplicate key is a parse error, so no fixture can pass or fail on a silently dropped key.
 good | tree dupkey

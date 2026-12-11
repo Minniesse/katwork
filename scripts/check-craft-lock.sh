@@ -346,6 +346,12 @@ EOF
   PROFILE_FLAT="$dir/p\\tq" FILL=0 MODE=--check-profiles-dir case_ 1 "dir mode does not decode a literal backslash-t into a tab" "$profiled_lock"
   cp "$dir"/flat/*.tsv "$dir/p\\tq/" || return 1
   PROFILE_FLAT="$dir/p\\tq" FILL=0 MODE=--check-profiles-dir case_ 0 "dir mode reads a directory named with a literal backslash-t" "$profiled_lock"
+  # A relative lock named like an awk assignment (name=value) is a file, not an assignment.
+  self=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
+  mkdir "$dir/rel" || return 1
+  printf '%s\n' "$profiled_lock" > "$dir/rel/name=value" || return 1
+  (cd "$dir/rel" && sh "$self" --check-profiles-dir "$dir/flat" name=value < /dev/null > "$dir/out" 2>&1); got=$?
+  if [ "$got" != 0 ]; then echo "self-test FAIL: dir mode on a relative lock named name=value (want 0, got $got)"; sed 's/^/  /' "$dir/out"; failed=1; fi
   PATH=$OLDPATH
   if [ -s "$dir/net-calls" ]; then echo "self-test FAIL: dir mode ran a network command"; sed 's/^/  /' "$dir/net-calls"; failed=1; fi
 
