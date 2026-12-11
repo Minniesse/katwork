@@ -345,3 +345,30 @@ fn the_binary_serve_command_runs_the_gate_first() {
     assert_eq!(err.lines().count(), 1, "{err:?}");
     assert!(err.starts_with("craft_image_unverified: "), "{err:?}");
 }
+
+#[test]
+fn a_hostile_file_name_cannot_split_the_log_record() {
+    let s = image();
+    s.put("/usr/bin/two\nlines", b"x");
+    let (code, log, served) = run_gate(&s, None, true);
+    assert_eq!((code, served), (EXIT_UNVERIFIED, false));
+    assert_eq!(log.lines().count(), 1, "{log:?}");
+}
+
+#[test]
+fn a_fifo_at_a_listed_path_is_refused_not_waited_on() {
+    let s = image();
+    let p = s.root().join(BINARY.trim_start_matches('/'));
+    fs::remove_file(&p).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(&p)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    assert_eq!(
+        refused(&s),
+        VerifyError::HashMismatch {
+            path: BINARY.into()
+        }
+    );
+}
