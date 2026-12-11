@@ -101,3 +101,49 @@ fn a_points_suffix_is_a_whole_word() {
         total("margin 5 points", "margin 5 pts", "margin total 10 points"),
     );
 }
+
+#[test]
+fn a_reporting_phrase_does_not_hide_a_conflicting_reading() {
+    never_passes(
+        "as reported against as announced",
+        &number(
+            "revenue 1250",
+            "revenue 1250 as reported; revenue 1300 as announced",
+        ),
+    );
+    never_passes(
+        "restated against reported",
+        &number(
+            "revenue 1250",
+            "revenue 1250 as restated; revenue 1300 as originally reported",
+        ),
+    );
+    passes(
+        "control: a reporting phrase alone",
+        number("revenue 1250", "revenue 1250 as reported"),
+    );
+    // Another entity or period is another fact: the figure still passes.
+    passes(
+        "control: another period",
+        number(
+            "revenue 1250 in 2023",
+            "revenue 1250 in 2023; revenue 1300 in 2024",
+        ),
+    );
+}
+
+#[test]
+fn the_conflict_scan_is_not_spent_on_other_facts() {
+    // A conflicting reading of the same fact after many figures of other facts still holds.
+    for others in [10, 63, 64, 65, 200] {
+        let mut quote = String::from("revenue 1250; ");
+        for i in 0..others {
+            quote.push_str(&format!("cost {}; ", 2 + i));
+        }
+        quote.push_str("revenue 1300");
+        never_passes(
+            &format!("{others} other figures"),
+            &number("revenue 1250", &quote),
+        );
+    }
+}
