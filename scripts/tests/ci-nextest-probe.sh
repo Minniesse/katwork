@@ -42,7 +42,7 @@ for s in 0 37; do
 done
 
 # 5. No tail process is left behind.
-! pgrep -f "tail -n +1 -F $tmp" >/dev/null || bad "tail left running"
+! pgrep -f "tail -n \+1 -F $tmp" >/dev/null || bad "tail left running"
 
 [ "$fail" = 0 ] && echo "ci-nextest-probe: ok"
 exit "$fail"
