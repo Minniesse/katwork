@@ -823,9 +823,19 @@ fn owner(scan: &Scan, s: &Qty) -> Value {
     let span = |span: Option<(usize, usize)>| span.map_or(Value::Null, |(a, b)| json!([a, b]));
     json!({
         "value": [sides.own.0, sides.own.1],
-        "label": span(sides.label.map(|(from, _)| (from, sides.own.0))),
-        "post": span(sides.figure.map(|(_, to)| (sides.own.1, to))),
+        "label": span(label_span(&sides)),
+        "post": span(post_span(&sides)),
     })
+}
+
+/// The words an owned figure has before it: from the start of its label to the figure.
+fn label_span(sides: &Sides) -> Option<(usize, usize)> {
+    sides.label.map(|(from, _)| (from, sides.own.0))
+}
+
+/// The words an owned figure has after it: from the figure to the end of its post.
+fn post_span(sides: &Sides) -> Option<(usize, usize)> {
+    sides.figure.map(|(_, to)| (sides.own.1, to))
 }
 
 /// The comparator meanings that belong to the figure at `index`: those paired with it and those
@@ -1157,10 +1167,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                     let text = |span: Option<(usize, usize)>| {
                         span.map_or_else(String::new, |span| match_key(&scan.text(span)).text)
                     };
-                    Some((
-                        text(sides.label.map(|(from, _)| (from, sides.own.0))),
-                        text(sides.figure.map(|(_, to)| (sides.own.1, to))),
-                    ))
+                    Some((text(label_span(&sides)), text(post_span(&sides))))
                 };
                 let mine_key = key(i);
                 let conflict = sources
