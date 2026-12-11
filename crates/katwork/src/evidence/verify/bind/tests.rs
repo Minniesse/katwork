@@ -458,7 +458,7 @@ type Shape = (
 
 #[test]
 fn work_is_linear() {
-    let shapes: [Shape; 9] = [
+    let shapes: [Shape; 10] = [
         (
             "P01",
             "margin 2.5 pp.",
@@ -522,6 +522,16 @@ fn work_is_linear() {
             None,
             "Unverified number_ambiguous",
             "cost 1; cost",
+        ),
+        // The same, the group being another fact's (its label does not meet the claim).
+        (
+            "P09",
+            "2 or",
+            ClaimKind::Number,
+            "cost 1",
+            None,
+            "Passed checked",
+            "cost 1; price",
         ),
         // A narrowed quote of the match; the block holds many other readings of the fact.
         (
