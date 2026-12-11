@@ -1,0 +1,37 @@
+# Signs a synthetic inventory so the verifier's tests have a real Sigstore bundle. It pushes no
+# image and opens no PR. It runs on a GitHub-hosted runner, never a shared self-hosted one.
+name: craft-fixture
+
+on:
+  pull_request:
+    paths:
+      - crates/katwork-craft/tests/fixtures/signing/BUILD-HASHES.txt
+      - .github/workflows/craft-fixture.yml
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  sign:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6
+      - name: Sign the synthetic inventory
+        working-directory: crates/katwork-craft/tests/fixtures/signing
+        run: |
+          cosign sign-blob --yes --bundle BUILD-HASHES.sigstore.json BUILD-HASHES.txt
+          printf '%s\n' "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/craft-fixture.yml@${GITHUB_REF}" > IDENTITY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: craft-fixture-signing
+          path: |
+            crates/katwork-craft/tests/fixtures/signing/BUILD-HASHES.sigstore.json
+            crates/katwork-craft/tests/fixtures/signing/IDENTITY
+          if-no-files-found: error
