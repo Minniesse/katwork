@@ -1,12 +1,18 @@
 //! Claims that must never pass (review of PR #361, round 2): each is held or contradicted, and
 //! no figure check is `Supported`. Controls beside them still pass.
 use super::false_passes::{never_passes, passes};
-use super::harness::{derived, number, number_in, q};
+use super::harness::{derived, number_in, q};
 use katwork::evidence::claim::DeriveOp;
 
 #[test]
 fn a_points_suffix_ends_at_a_boundary_after_a_long_gap() {
-    let total = |src: &str| derived("margin total 10 points", DeriveOp::Sum, vec![q(src), q(src)]);
+    let total = |src: &str| {
+        derived(
+            "margin total 10 points",
+            DeriveOp::Sum,
+            vec![q(src), q(src)],
+        )
+    };
     let gap = " ".repeat(42);
     for word in ["pointsman", "ppm", "pointless"] {
         let src = format!("margin 5{gap}{word}");

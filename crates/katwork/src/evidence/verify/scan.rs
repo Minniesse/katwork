@@ -253,6 +253,18 @@ thread_local! {
 }
 
 impl Scan<'_> {
+    /// The text the quote's figures are read in, and the offset of the quote in it: the block
+    /// when it holds the quote (a figure keeps the suffix and sign the block gives it), else the
+    /// quote alone.
+    pub fn reading(&self) -> (&[char], usize) {
+        let from = self.layout.quote_start;
+        let block = &self.layout.block;
+        match block.get(from..from + self.quote_chars.len()) {
+            Some(same) if same == self.quote_chars => (block, from),
+            _ => (&self.quote_chars, 0),
+        }
+    }
+
     /// The sides of the quote figure at `index` of [`Scan::numbers`], read from the block around
     /// the quote and cut to the quote. `None` too when the block's text there is not the
     /// quote's (a quote relocated by its match key may differ from the block in its code

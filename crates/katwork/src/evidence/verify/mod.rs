@@ -289,7 +289,7 @@ fn figure_checks(
     let one = match quantities.as_slice() {
         [(i, n)] => {
             let chars: Vec<char> = claim.text.chars().collect();
-            number::Qty::read(n, Some(*i), &None, &chars).map(|value| (*i, value))
+            number::Qty::read(n, Some(*i), &None, (&chars, 0)).map(|value| (*i, value))
         }
         _ => None,
     };

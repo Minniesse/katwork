@@ -1,0 +1,34 @@
+//! The explicit sign written before a figure (`+50%`, `− 50%`, `- 50%`, `－50%`), read with
+//! the same whitespace rule for plus and minus: the nearest character that is no white space.
+
+/// A sign the text states before a figure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::evidence::verify) enum Sign {
+    Plus,
+    Minus,
+}
+
+fn read(c: char) -> Option<Sign> {
+    match c {
+        '+' | '\u{ff0b}' => Some(Sign::Plus),
+        '-' | '\u{2212}' | '\u{2013}' | '\u{ff0d}' => Some(Sign::Minus),
+        _ => None,
+    }
+}
+
+/// The sign right before `start`, past any white space.
+pub(in crate::evidence::verify) fn before(text: &[char], start: usize) -> Option<Sign> {
+    text.get(..start)?
+        .iter()
+        .rev()
+        .find(|c| !c.is_whitespace())
+        .and_then(|c| read(*c))
+}
+
+/// Whether a minus stands right before `start`, with no gap.
+pub(in crate::evidence::verify) fn minus_adjacent(text: &[char], start: usize) -> bool {
+    start
+        .checked_sub(1)
+        .and_then(|before| text.get(before))
+        .is_some_and(|c| read(*c) == Some(Sign::Minus))
+}

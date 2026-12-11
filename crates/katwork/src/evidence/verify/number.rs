@@ -7,9 +7,10 @@ use rust_decimal::{Decimal, RoundingStrategy};
 use serde_json::{Value, json};
 
 pub(super) use super::bind::points::Per;
-use super::bind::points::{cell_per, per_after};
+use super::bind::points::{self, WINDOW};
+use super::bind::sign::{self, Sign};
 use super::bind::{self, steps};
-use super::cell::{self, CellValue};
+use super::cell::{self, CellValue, cell_per};
 use super::qualifier::{self, Meaning, Qualifier};
 use super::reproduce;
 use super::scan::{Scan, Sides, Through};
@@ -41,6 +42,8 @@ pub(super) struct Qty {
     pub doubly_negative: bool,
     /// Written with an explicit plus (`+50%`).
     pub plus: bool,
+    /// Written with an explicit minus the scanner left out of the value (`- 50%`).
+    pub minus: bool,
 }
 
 impl Qty {
@@ -51,9 +54,10 @@ impl Qty {
         n: &Found<Number>,
         index: Option<usize>,
         context: &Context,
-        text: &[char],
+        (text, shift): (&[char], usize),
     ) -> Option<Qty> {
         let v = &n.value;
+        let at = n.start as usize + shift;
         let (scale, unit) = match (v.scale.0, &v.unit, context) {
             (0, None, Some((scale, unit))) => (*scale, unit.clone()),
             _ => (v.scale.0, v.unit.clone()),
@@ -68,21 +72,21 @@ impl Qty {
             raw_exp: Some(-decimals),
             ambiguous: n.conf < MIN_CONF && !n.alts.is_empty(),
             index,
-            per: per_after(text, n.end as usize),
+            per: per_after(text, n.end as usize + shift),
             flipped: false,
-            // The scanner reads `−(1,254)` as one bracketed figure; the minus stands just before it.
             doubly_negative: n.flags.contains(Flags::PAREN_NEGATIVE)
-                && n.start
-                    .checked_sub(1)
-                    .and_then(|before| text.get(before as usize))
-                    .is_some_and(|c| matches!(c, '-' | '\u{2212}' | '\u{2013}')),
-            // An explicit plus, with spaces or as the full-width sign, stands just before it.
-            plus: text
-                .get(..n.start as usize)
-                .and_then(|before| before.iter().rev().find(|c| !c.is_whitespace()))
-                .is_some_and(|c| matches!(c, '+' | '\u{ff0b}')),
+                && sign::minus_adjacent(text, at),
+            plus: sign::before(text, at) == Some(Sign::Plus),
+            minus: sign::before(text, at) == Some(Sign::Minus),
         })
     }
+}
+
+/// What follows the figure ending at `end`: a percent sign or word, then a `-` or spaces, may
+/// stand between it and the word (`2.5%-pts`, `2.5 percent points`).
+pub(super) fn per_after(text: &[char], end: usize) -> Per {
+    steps(WINDOW);
+    points::suffix(text, end).map_or(Per::Unit, |(per, _)| per)
 }
 
 /// `value` × 10^`scale`.
@@ -199,6 +203,7 @@ pub(super) fn quantities(scan: &Scan, method: CheckMethod) -> Result<Vec<Qty>, S
                 flipped: false,
                 doubly_negative: false,
                 plus: false,
+                minus: false,
             };
             let qty = if thousands > 0 {
                 // The format shows the value in thousands, millions...: that is its stated scale.
@@ -227,7 +232,7 @@ pub(super) fn quantities(scan: &Scan, method: CheckMethod) -> Result<Vec<Qty>, S
     }
     steps(scan.numbers.len());
     Ok(counted(&scan.numbers)
-        .filter_map(|(i, n)| Qty::read(n, Some(i), context, &scan.quote_chars))
+        .filter_map(|(i, n)| Qty::read(n, Some(i), context, scan.reading()))
         .collect())
 }
 
