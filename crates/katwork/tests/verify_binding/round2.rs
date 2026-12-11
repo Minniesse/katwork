@@ -5,7 +5,7 @@ use super::harness::{
     Case, Want, cell_quoting, claim, derived, fmt, meets, number, number_cell, number_in, q, row,
 };
 use katwork::evidence::claim::{ClaimKind, DeriveOp};
-use katwork::evidence::verify::{Basis, CheckMethod};
+use katwork::evidence::verify::{Basis, CheckMethod, RefQuality, ResolvedRef};
 
 #[test]
 fn a_points_suffix_ends_at_a_boundary_after_a_long_gap() {
@@ -293,5 +293,71 @@ fn the_variants_of_each_rule_hold_too() {
             "revenue \u{ff11},\u{ff12}\u{ff15}\u{ff10}",
             "revenue \u{ff11},\u{ff12}\u{ff15}\u{ff10}; revenue \u{ff11},\u{ff13}\u{ff10}\u{ff10}",
         ),
+    );
+}
+
+#[test]
+fn a_true_minus_with_a_gap_is_the_claims_sign_whatever_the_verb() {
+    let pct = |text: &str| {
+        derived(
+            text,
+            DeriveOp::PercentChange,
+            vec![q("sales 10"), q("sales 15")],
+        )
+    };
+    for text in [
+        "sales changed \u{2212} 50%",
+        "sales went up \u{2212} 50%",
+        "sales increased \u{2012} 50%",
+        "sales increased \u{fe63} 50%",
+    ] {
+        never_passes(text, &pct(text));
+    }
+    never_passes(
+        "a difference",
+        &derived(
+            "revenue rose \u{2212} 10",
+            DeriveOp::Difference,
+            vec![q("revenue 10"), q("revenue 20")],
+        ),
+    );
+    // A hyphen before a size is a dash in a claim with no direction word.
+    passes(
+        "control: a dash before a total",
+        derived(
+            "revenue total - 30",
+            DeriveOp::Sum,
+            vec![q("revenue 10"), q("revenue 20")],
+        ),
+    );
+}
+
+#[test]
+fn a_capitalised_modifier_is_no_other_entity() {
+    for source in [
+        "revenue 1,250. Announced revenue 1,300",
+        "Revenue 1,250; Reported revenue 1,300",
+        "Reported revenue 1,250; revenue 1,300",
+    ] {
+        never_passes(source, &number("revenue 1250", source));
+    }
+}
+
+#[test]
+fn a_figure_clipped_from_a_relocated_quote_keeps_the_blocks_suffix() {
+    // The quote's space is a no-break space in the block: the quote is relocated by its key.
+    let relocated = ResolvedRef::Ok {
+        exact: "margin 5 points".into(),
+        block_text: "margin 5\u{a0}pointsman".into(),
+        quote_start: 0,
+        quote_end: 15,
+        unit_context: None,
+        cell: None,
+        sheet: None,
+        quality: RefQuality::Full,
+    };
+    never_passes(
+        "relocated quote",
+        &claim(ClaimKind::Number, "margin 5 points", vec![relocated]),
     );
 }
