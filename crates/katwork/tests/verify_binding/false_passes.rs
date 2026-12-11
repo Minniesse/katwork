@@ -8,7 +8,7 @@ use katwork::evidence::verify::{
 };
 
 /// The claim is neither passed nor has a `Supported` figure check.
-fn never_passes(id: &str, c: &ClaimInput) {
+pub(super) fn never_passes(id: &str, c: &ClaimInput) {
     let all = check_claim(c, &scan_ctx());
     let (status, code) = roll_up(c.cited, &all);
     let supported = all.iter().any(|o| {
@@ -30,7 +30,7 @@ fn never_passes(id: &str, c: &ClaimInput) {
     );
 }
 
-fn passes(id: &str, c: ClaimInput) {
+pub(super) fn passes(id: &str, c: ClaimInput) {
     let all = check_claim(&c, &scan_ctx());
     assert_eq!(
         roll_up(c.cited, &all),

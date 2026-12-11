@@ -13,6 +13,8 @@ mod false_passes;
 mod harness;
 #[path = "verify_binding/ownership.rs"]
 mod ownership;
+#[path = "verify_binding/round2.rs"]
+mod round2;
 
 use std::collections::BTreeSet;
 
