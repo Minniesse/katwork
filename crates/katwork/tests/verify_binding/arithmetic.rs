@@ -206,3 +206,45 @@ fn a_difference_going_the_other_way_is_contradicted() {
         ),
     ]);
 }
+
+#[test]
+fn a_plus_sign_stands_apart_from_its_figure() {
+    rows(
+        [
+            "sales decreased + 50%",
+            "sales decreased \u{ff0b}50%",
+            "sales decreased +\u{a0}50%",
+        ]
+        .into_iter()
+        .map(|text| {
+            (
+                "a plus with a gap",
+                vec!["sales 20", "sales 10"],
+                DeriveOp::PercentChange,
+                text,
+                Want::Held("arithmetic_mismatch"),
+            )
+        })
+        .collect(),
+    );
+}
+
+#[test]
+fn a_difference_is_contradicted_only_when_its_size_is_right() {
+    rows(vec![
+        (
+            "the wrong way and the wrong size",
+            vec!["sales 10", "sales 15"],
+            DeriveOp::Difference,
+            "sales fell 7",
+            Want::Held("arithmetic_mismatch"),
+        ),
+        (
+            "the wrong way and the right size",
+            vec!["sales 10", "sales 15"],
+            DeriveOp::Difference,
+            "sales fell 5",
+            Want::Fails("arithmetic_mismatch"),
+        ),
+    ]);
+}

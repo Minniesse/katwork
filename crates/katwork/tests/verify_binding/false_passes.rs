@@ -147,3 +147,54 @@ fn the_conflict_scan_is_not_spent_on_other_facts() {
         );
     }
 }
+
+#[test]
+fn a_fact_key_does_not_depend_on_a_list_of_reporting_words() {
+    for post in [
+        "as first reported",
+        "as per the filing",
+        "according to management",
+        "unaudited",
+    ] {
+        let source = format!("revenue 1250 {post}; revenue 1300 as announced");
+        never_passes(post, &number("revenue 1250", &source));
+    }
+}
+
+#[test]
+fn an_ambiguous_reading_of_the_same_fact_is_unresolved() {
+    never_passes(
+        "bracketed other reading",
+        &number("revenue 1250", "revenue 1250; revenue (1300)"),
+    );
+}
+
+#[test]
+fn a_thai_points_word_ends_at_a_boundary() {
+    let src = "margin 5 จุดหมาย";
+    never_passes(
+        "จุดหมาย",
+        &derived("margin total 10 จุด", DeriveOp::Sum, vec![q(src), q(src)]),
+    );
+    passes(
+        "control",
+        derived(
+            "margin total 10 จุด",
+            DeriveOp::Sum,
+            vec![q("margin 5 จุด"), q("margin 5 จุด")],
+        ),
+    );
+}
+
+#[test]
+fn an_unlisted_direction_word_never_passes_a_wrong_change() {
+    // `falls` and the like are no listed direction word; the claim's word is then a subject word
+    // the operands do not hold, so the claim is held (pinned: a rise called a fall never passes).
+    for word in ["falls", "dropped", "drops", "declined", "down", "reduced", "ลดลง"] {
+        let text = format!("sales {word} 50%");
+        never_passes(
+            word,
+            &derived(&text, DeriveOp::PercentChange, vec![q("sales 20"), q("sales 30")]),
+        );
+    }
+}
