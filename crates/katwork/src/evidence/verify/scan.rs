@@ -7,7 +7,7 @@ use katwork_thai::{Ctx, DateValue, Found, Number, find_dates, find_numbers};
 use serde_json::{Value, json};
 
 use super::bind;
-use super::number::{self, Context, Qty, Stop};
+use super::number::{self, Context, Stop};
 use super::qualifier::{self, Meaning};
 use super::subject::{self, Source};
 use super::{CheckMethod, ResolvedRef, boundary, cell};
@@ -274,7 +274,7 @@ thread_local! {
 impl Scan<'_> {
     /// Whether the quote differs from the block's code points where it stands (a quote
     /// relocated by its match key).
-    fn relocated(&self) -> bool {
+    pub fn relocated(&self) -> bool {
         let from = self.layout.quote_start;
         self.layout.block.get(from..from + self.quote_chars.len()) != Some(&self.quote_chars[..])
     }
@@ -292,15 +292,6 @@ impl Scan<'_> {
         }
     }
 
-    /// A relocated quote may cut a points word its block completes or breaks: no figure of it
-    /// then counts points. `Err` is the detail of the hold.
-    pub fn points_held(&self, found: &[Qty]) -> Result<(), Value> {
-        if self.relocated() && found.iter().any(|q| q.per != number::Per::Unit) {
-            return Err(json!({"reason": "quote_not_in_block"}));
-        }
-        Ok(())
-    }
-
     /// The figures of the block outside the quote, each with its sides read from the block and
     /// not cut to the quote: other readings the quote leaves out.
     pub fn outside(&self) -> Vec<(&Found<Number>, Sides)> {
@@ -315,9 +306,10 @@ impl Scan<'_> {
             .collect()
     }
 
-    /// The owner detail of the figure `s` matched; `null` for a cell's value.
-    pub fn owner(&self, s: &Qty) -> Value {
-        s.index
+    /// The owner detail of the quote figure at `index` (`None`: a cell's value); `null` when it
+    /// has no located sides.
+    pub fn owner_at(&self, index: Option<usize>) -> Value {
+        index
             .and_then(|i| self.part(i))
             .map_or(Value::Null, |sides| sides.owner())
     }

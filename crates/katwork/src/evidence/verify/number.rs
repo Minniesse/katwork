@@ -1,6 +1,7 @@
 //! The number check: a claim's single quantity against a ref's quantities, its scale and unit
 //! read from the figure, the cell's format, its header unit or the block's unit context.
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 
 use katwork_thai::{Ctx, Flags, Found, Number, NumberRole, TooLong, Unit, find_numbers, match_key};
 use rust_decimal::{Decimal, RoundingStrategy};
@@ -9,10 +10,9 @@ use serde_json::{Value, json};
 pub(super) use super::bind::points::Per;
 use super::bind::points::{self, WINDOW};
 use super::bind::sign::{self, Sign};
-use super::bind::{self, steps};
+use super::bind::{self, readings, steps};
 use super::cell::{self, CellValue, cell_per};
 use super::qualifier::{self, Meaning, Qualifier};
-use super::readings;
 use super::reproduce;
 use super::scan::{Scan, Sides, Through};
 use super::subject::{self, MIN_CONF, RunEnd, Source, Subject};
@@ -41,10 +41,9 @@ pub(super) struct Qty {
     pub flipped: bool,
     /// Written with an explicit minus and with brackets (`−(1,254)`): no label reads its sign.
     pub doubly_negative: bool,
-    /// The explicit sign written before it, past any gap (`+50%`, `-50%`): a lone minus is in
-    /// the value already.
+    /// The explicit sign written before it, past any gap; a lone minus is in the value.
     pub sign: Option<Sign>,
-    /// More than one sign, or a sign against the one the scanner read: no direction to trust.
+    /// More than one sign, or a sign against the scanner's: no direction to trust.
     pub sign_held: bool,
 }
 
@@ -65,17 +64,10 @@ impl Qty {
             _ => (v.scale.0, v.unit.clone()),
         };
         let decimals = i64::from(v.decimals);
-        // The sign is bound here once: the run of signs and gaps before the figure, against the
-        // sign the scanner read into the value (a joined minus, brackets, a sign word).
-        let (count, sign) = sign::run(text, at);
-        let read_negative = v.value.is_sign_negative();
+        // The sign is bound here once: the run of signs and gaps before the figure.
         let paren = n.flags.contains(Flags::PAREN_NEGATIVE);
-        let doubly_negative = paren && matches!(sign, Some(Sign::Minus | Sign::Dash));
-        let sign_held = count > 1
-            || (count == 1 && read_negative && !doubly_negative)
-            || (sign == Some(Sign::Plus) && read_negative);
-        let flip = sign == Some(Sign::Minus) && count == 1 && !read_negative;
-        let turn = |d: Decimal| if flip { -d } else { d };
+        let bound = sign::bind(text, at, (v.value.is_sign_negative(), paren));
+        let turn = |d: Decimal| if bound.flip { -d } else { d };
         Some(Qty {
             raw: turn(v.value),
             effective: turn(scaled(v.value, scale)?),
@@ -83,13 +75,13 @@ impl Qty {
             unit,
             exp: Some(i64::from(scale) - decimals),
             raw_exp: Some(-decimals),
-            ambiguous: (n.conf < MIN_CONF && !n.alts.is_empty()) || sign_held,
+            ambiguous: (n.conf < MIN_CONF && !n.alts.is_empty()) || bound.held,
             index,
             per: per_after(text, n.end as usize + shift),
             flipped: false,
-            doubly_negative,
-            sign,
-            sign_held,
+            doubly_negative: bound.doubly_negative,
+            sign: bound.sign,
+            sign_held: bound.held,
         })
     }
 }
@@ -246,8 +238,10 @@ pub(super) fn quantities(scan: &Scan, method: CheckMethod) -> Result<Vec<Qty>, S
     let found: Vec<Qty> = counted(&scan.numbers)
         .filter_map(|(i, n)| Qty::read(n, Some(i), context, scan.reading()))
         .collect();
-    scan.points_held(&found)
-        .map_err(|detail| (method, "scale_unstated", detail))?;
+    if scan.relocated() && found.iter().any(|q| q.per != Per::Unit) {
+        let detail = json!({"reason": "quote_not_in_block"});
+        return Err((method, "scale_unstated", detail));
+    }
     Ok(found)
 }
 
@@ -461,6 +455,14 @@ fn side_texts(scan: &Scan, sides: &Sides) -> Vec<String> {
     .collect()
 }
 
+fn miss(code: &'static str, detail: Value) -> subject::Miss {
+    subject::Miss {
+        verdict: CheckVerdict::Inconclusive,
+        code,
+        detail,
+    }
+}
+
 /// The subject rule read by side: the claim's words before its figure in the source figure's
 /// label side (its figure side when it has none), its words after in the figure side (or the
 /// label side), its periods in both; a claim with no word and no period is never met, and a
@@ -473,11 +475,6 @@ pub(super) fn by_side(
     periods: &[Found<katwork_thai::DateValue>],
     ctx: &Ctx,
 ) -> (Result<(), subject::Miss>, Vec<String>) {
-    let miss = |code: &'static str, detail| subject::Miss {
-        verdict: CheckVerdict::Inconclusive,
-        code,
-        detail,
-    };
     let text = |span: Option<(usize, usize)>| span.map(|s| scan.text(s));
     let (label, figure, own) = (text(sides.label), text(sides.figure), scan.text(sides.own));
     let texts = side_texts(scan, sides);
@@ -755,32 +752,21 @@ pub(super) fn settle(
         (Compared::Equal(basis), Ok(())) => {
             outcome(method, Supported, basis, "checked", ordinal, detail)
         }
-        (Compared::Equal(_), Err(miss)) => outcome(
-            method,
-            miss.verdict,
-            Basis::None,
-            miss.code,
-            ordinal,
-            with(miss.detail),
-        ),
-        (_, Err(miss)) => outcome(
-            method,
-            Inconclusive,
-            Basis::None,
-            miss.code,
-            ordinal,
-            with(miss.detail),
-        ),
-        (Compared::Differs(code, true), Ok(())) => outcome(
-            method,
-            Inconclusive,
-            Basis::None,
-            code,
-            ordinal,
-            with(json!({"reason": "qualified"})),
-        ),
         (Compared::Differs(code, false), Ok(())) => {
             outcome(method, Contradicted, Basis::None, code, ordinal, detail)
+        }
+        (Compared::Differs(code, true), Ok(())) => {
+            let detail = with(json!({"reason": "qualified"}));
+            outcome(method, Inconclusive, Basis::None, code, ordinal, detail)
+        }
+        // An equal figure takes the subject's own verdict (`period_mismatch`).
+        (compared, Err(miss)) => {
+            let verdict = match compared {
+                Compared::Equal(_) => miss.verdict,
+                Compared::Differs(..) => Inconclusive,
+            };
+            let detail = with(miss.detail);
+            outcome(method, verdict, Basis::None, miss.code, ordinal, detail)
         }
     }
 }
@@ -937,6 +923,8 @@ impl<'a> ClaimSide<'a> {
 /// joins it to another figure.
 pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutcome> {
     let at = Some(scan.ordinal);
+    let hold =
+        |code: &'static str, detail: Value| vec![stopped((CheckMethod::Number, code, detail), at)];
     let Some((_, mine)) = &claim.figure else {
         return vec![];
     };
@@ -945,14 +933,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
         Err(stop) => return vec![stopped(stop, at)],
     };
     if scan.scale_unread && !sources.is_empty() && sources.iter().all(|s| s.scale == 0) {
-        return vec![stopped(
-            (
-                CheckMethod::Number,
-                "scale_unstated",
-                json!({"reason": "unit_text_unread"}),
-            ),
-            at,
-        )];
+        return hold("scale_unstated", json!({"reason": "unit_text_unread"}));
     }
     // On a line labelled "profit (loss)", a bracketed figure is the loss a loss claim names.
     // The headers are read once; a figure's own part only when the quote holds such a label,
@@ -971,7 +952,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
     let header_reversed = flips && loss_then_gain(&headers);
     let quote_label = flips && gain_then_loss(scan.exact);
     let mut looked = 0;
-    let mut label_of: std::collections::HashMap<Sides, bool> = std::collections::HashMap::new();
+    let mut label_of: HashMap<Sides, bool> = HashMap::new();
     let mut labelled = |s: &Qty| {
         // The sign is read before the size is compared, and the size at the claim's precision.
         if !flips
@@ -1001,38 +982,62 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
             (header_label || here) && !reversed
         })
     };
-    let sources: Vec<Qty> = sources
-        .into_iter()
-        .map(|mut s| {
-            if labelled(&s) {
-                s.raw = -s.raw;
-                s.effective = -s.effective;
-                s.flipped = true;
+    let mut sources = sources;
+    for s in &mut sources {
+        if labelled(s) {
+            (s.raw, s.effective, s.flipped) = (-s.raw, -s.effective, true);
+        }
+    }
+    // Each distinct part (a figure's own sides) is read once: a joined group shares its part.
+    let read: RefCell<HashMap<Sides, _>> = RefCell::default();
+    let part = |sides: Sides| {
+        read.borrow_mut()
+            .entry(sides)
+            .or_insert_with(|| by_side(claim, scan, &sides, &claim.subject.periods, ctx))
+            .clone()
+    };
+    let whole = || {
+        let words = &claim.subject.words;
+        subject::check(words, &claim.subject.periods, &scan.source, true)
+    };
+    // What the figure meets: its subject result, the group that joins it, and the texts read.
+    let of = |s: &Qty| -> (Result<(), subject::Miss>, Option<bind::Group>, Vec<String>) {
+        match s.index.map(|i| scan.part(i)) {
+            None => (whole(), None, vec![scan.exact.to_owned(), headers.clone()]),
+            Some(None) => {
+                let lost = json!({"reason": "figure_not_located"});
+                (Err(miss("subject_not_in_source", lost)), None, vec![])
             }
-            s
-        })
-        .collect();
-    let parts = readings::Parts::new(claim, scan, ctx, &headers);
-    let value = mine.clone();
+            Some(Some(sides)) => {
+                let sides = sides.under(claim.through);
+                let (met, mut texts) = part(sides);
+                texts.push(headers.clone());
+                let joined = (sides.group != bind::Group::Standalone).then_some(sides.group);
+                (met, joined, texts)
+            }
+        }
+    };
     let detail = json!({
-        "claim": value.effective.to_string(),
+        "claim": mine.effective.to_string(),
         "source": sources.iter().map(|s| s.effective.to_string()).collect::<Vec<_>>(),
     });
     let sign_words = claim.sign_words || has_word(scan.exact, SIGN_WORDS);
     let qualified = !claim.counts.is_empty() || !scan.counts.is_empty();
+    let note =
+        |method, verdict, code, detail| outcome(method, verdict, Basis::None, code, at, detail);
+    let numbered = |verdict, code, detail| note(CheckMethod::Number, verdict, code, detail);
+    let settled = |compared, met, detail| settle(compared, met, CheckMethod::Number, at, detail);
     let mut out = Vec::new();
-    match decide(&value, &sources, sign_words) {
+    match decide(mine, &sources, sign_words) {
         Decision::Equal => {
-            // A value the quote holds more than once: the first equal figure that is eligible is
-            // the match (its part meets the subject, nothing joins it, its comparators are the
-            // claim's, and it does not name the line's other sign); at most MAX_EQUAL_TRIED are
-            // tried.
+            // The first equal figure that is eligible is the match (its part meets the subject,
+            // nothing joins it, its comparators are the claim's, it names no other sign); at
+            // most MAX_EQUAL_TRIED are tried.
             let candidates: Vec<&Qty> = sources
                 .iter()
-                .filter(|s| !s.ambiguous && relate(&value, s) == Rel::Equal)
+                .filter(|s| !s.ambiguous && relate(mine, s) == Rel::Equal)
                 .collect();
-            // A figure whose subject words are only the second alternative of a sign pair names
-            // the line's other sign, so it is no match.
+            // A figure whose words are only a sign pair's second alternative is no match.
             let names_other_sign = |s: &Qty, met: &Result<(), subject::Miss>, texts: &[String]| {
                 met.is_ok()
                     && !s.flipped
@@ -1040,88 +1045,93 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                     && only_alternative(&claim.subject.words, texts, ctx)
             };
             let mut tried = Vec::new();
-            let mut eligible = false;
             for s in candidates.iter().take(MAX_EQUAL_TRIED) {
-                let (met, joined, texts) = parts.of(s);
-                eligible = met.is_ok()
+                let (met, joined, texts) = of(s);
+                let eligible = met.is_ok()
                     && joined.is_none()
                     && !names_other_sign(s, &met, &texts)
                     && s.index
                         .is_none_or(|i| belonging(&scan.paired, i) == claim.comparators);
-                tried.push((*s, joined, met, texts));
+                tried.push((*s, joined, met, texts, eligible));
                 if eligible {
                     break;
                 }
             }
             // None eligible: what the first figure that meets the subject reports (else the first).
-            let found = if eligible {
-                tried.len() - 1
-            } else {
-                tried
-                    .iter()
-                    .position(|(_, _, met, _)| met.is_ok())
-                    .unwrap_or(0)
-            };
+            let found = tried
+                .iter()
+                .position(|t| t.4)
+                .or_else(|| tried.iter().position(|t| t.2.is_ok()))
+                .unwrap_or(0);
+            let eligible = tried.get(found).is_some_and(|t| t.4);
             if !eligible && candidates.len() > MAX_EQUAL_TRIED && tried.iter().all(|t| t.2.is_err())
             {
-                return vec![stopped(
-                    (
-                        CheckMethod::Number,
-                        "number_ambiguous",
-                        json!({"reason": "too_many_equal_figures", "equal": candidates.len()}),
-                    ),
-                    at,
-                )];
+                let detail = json!({"reason": "too_many_equal_figures", "equal": candidates.len()});
+                return hold("number_ambiguous", detail);
             }
             if tried.is_empty() {
-                return vec![stopped(
-                    (CheckMethod::Number, "number_ambiguous", json!({})),
-                    at,
-                )];
+                return hold("number_ambiguous", json!({}));
             }
-            let (s, joined, met, texts) = tried.swap_remove(found);
+            let (s, joined, met, texts, _) = tried.swap_remove(found);
             // Another reading of the claim's fact with another value holds the claim open.
             if eligible && let Some(i) = s.index {
-                let different = |t: &Qty| relate(&value, t) != Rel::Equal;
-                let claimed = |word: &str| claim.subject.words.iter().any(|w| w.text == word);
-                if let Some(stop) =
-                    readings::other(scan, &sources, i, different, |s| parts.fits(s), claimed)
-                {
-                    return vec![stopped(stop, at)];
+                let who = |sides: &Sides| {
+                    let spans = [sides.label_span(), sides.post_span()]
+                        .into_iter()
+                        .flatten();
+                    let texts = spans.map(|span| {
+                        steps(span.1.saturating_sub(span.0));
+                        scan.text(span)
+                    });
+                    let names = readings::capitalised(texts);
+                    let own = |n: &String| claim.subject.words.iter().any(|t| &t.text == n);
+                    readings::places(names.into_iter().filter(|n| !own(n)).collect())
+                };
+                let outside = scan.outside();
+                steps(sources.len() + outside.len());
+                let differs = |t: &Qty| relate(mine, t) != Rel::Equal;
+                let inside = sources
+                    .iter()
+                    .filter(|t| t.index != Some(i) && differs(t))
+                    .filter_map(|t| scan.part(t.index?));
+                let beyond = outside
+                    .into_iter()
+                    .filter(|(n, _)| {
+                        Qty::read(n, None, &scan.context, (scan.block(), 0))
+                            .is_some_and(|t| differs(&t))
+                    })
+                    .map(|(_, sides)| sides);
+                let me = scan.part(i).map(|sides| who(&sides));
+                let held = readings::visit(inside.chain(beyond).map(|sides| (sides, sides.group)))
+                    .into_iter()
+                    .find(|(sides, _)| {
+                        part(sides.under(claim.through)).0.is_ok()
+                            && !me
+                                .as_ref()
+                                .is_some_and(|me| readings::differ(me, &who(sides)))
+                    });
+                if let Some((_, reason)) = held {
+                    return hold("number_ambiguous", json!({ "reason": reason }));
                 }
             }
             // A word found only in a bracketed alternative names the line's other sign.
             if names_other_sign(s, &met, &texts) {
-                return vec![stopped(
-                    (
-                        CheckMethod::Number,
-                        "sign_differs",
-                        json!({"reason": "bracketed_alternative"}),
-                    ),
-                    at,
-                )];
+                return hold("sign_differs", json!({"reason": "bracketed_alternative"}));
             }
             let mut detail = detail;
             if met.is_ok() && eligible {
-                detail["owner"] = scan.owner(s);
+                detail["owner"] = scan.owner_at(s.index);
                 if s.index.is_none() {
                     detail["origin"] = json!("cell");
                 }
             }
-            out.push(settle(
-                Compared::Equal(Basis::Exact),
-                met,
-                CheckMethod::Number,
-                at,
-                detail,
-            ));
+            out.push(settled(Compared::Equal(Basis::Exact), met, detail));
             let mismatch = |detail| {
-                outcome(
+                let verdict = CheckVerdict::Inconclusive;
+                note(
                     CheckMethod::Qualifier,
-                    CheckVerdict::Inconclusive,
-                    Basis::None,
+                    verdict,
                     "qualifier_mismatch",
-                    at,
                     detail,
                 )
             };
@@ -1145,38 +1155,19 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
         Decision::Contradicts(code) => {
             // The one source figure contradicts only through its own part.
             let met = match sources.as_slice() {
-                [s] => parts.of(s).0,
-                _ => subject::check(
-                    &claim.subject.words,
-                    &claim.subject.periods,
-                    &scan.source,
-                    true,
-                ),
+                [s] => of(s).0,
+                _ => whole(),
             };
-            out.push(settle(
-                Compared::Differs(code, qualified),
-                met,
-                CheckMethod::Number,
-                at,
+            out.push(settled(Compared::Differs(code, qualified), met, detail));
+        }
+        Decision::Open(code) => out.push(numbered(CheckVerdict::Inconclusive, code, detail)),
+        Decision::Absent => {
+            out.push(numbered(
+                CheckVerdict::Unsupported,
+                "number_not_in_source",
                 detail,
             ));
         }
-        Decision::Open(code) => out.push(outcome(
-            CheckMethod::Number,
-            CheckVerdict::Inconclusive,
-            Basis::None,
-            code,
-            at,
-            detail,
-        )),
-        Decision::Absent => out.push(outcome(
-            CheckMethod::Number,
-            CheckVerdict::Unsupported,
-            Basis::None,
-            "number_not_in_source",
-            at,
-            detail,
-        )),
     }
     out.extend(field_qualifiers(&claim.counts, scan));
     out

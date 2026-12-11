@@ -284,7 +284,7 @@ pub(super) fn check(
         "operand_owners": scans
             .iter()
             .zip(&operands)
-            .map(|(scan, qty)| scan.owner(qty))
+            .map(|(scan, qty)| scan.owner_at(qty.index))
             .collect::<Vec<_>>(),
     });
     // The figure's own points word (`5 pp`) is its unit, not a word the operands must hold.
