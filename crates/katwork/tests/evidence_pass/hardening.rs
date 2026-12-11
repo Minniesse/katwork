@@ -268,6 +268,8 @@ async fn a_cut_off_output_gets_its_reserve_to_record_unavailable(
             .await
             .unwrap();
             waits.extend(queued);
+            // PLANT: a slow sampler, as a starved runner makes one.
+            tokio::time::sleep(std::time::Duration::from_millis(5000)).await;
         }
         observer.close().await.unwrap();
         waits
