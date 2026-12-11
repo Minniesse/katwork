@@ -523,6 +523,10 @@ const BASELINE: &str = include_str!("data/verify_probes_2ae830c.txt");
 /// probe adds it here in the same commit. At merge this is the table of every changed probe.
 const CHANGED_PROBES: &[(&str, &str)] = &[
     (
+        "M18",
+        "another figure that reads as the claim's fact (an owned label meeting the claim's words, not in its list) holds the claim open (number_ambiguous), whatever words the label carries",
+    ),
+    (
         "J5",
         "a Difference whose direction word goes the other way is contradicted (arithmetic_mismatch), once the subject binds (ruled)",
     ),

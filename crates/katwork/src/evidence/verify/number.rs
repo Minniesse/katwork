@@ -1139,31 +1139,23 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
             // Two complete readings of the same fact with other values hold the claim open: the
             // same owned label and post, whose own parts meet the claim's subject too.
             if eligible && let Some(i) = s.index {
-                // The fact a figure states: its owned label (R17). Words after the figure
-                // (`as reported`, `in Europe`) are not in the key; another entity or period is
-                // told apart by the claim's own words, which each reading must meet too.
-                let key = |index: usize| -> Option<String> {
-                    let sides = scan.part(index)?;
-                    label_span(&sides).map(|span| {
-                        steps(span.1.saturating_sub(span.0));
-                        match_key(&scan.text(span)).text
-                    })
-                };
-                let mine_key = key(i);
-                // Every other figure of the same fact is read, however many other figures lie
-                // between: the budget is spent on readings of this fact only, and a fact with
-                // more readings than the budget stays open.
-                let same_fact: Vec<(&Qty, usize)> = sources
+                // Every other figure that reads as the claim's own fact (its owned label and
+                // post meet the claim's words) is another reading of it, whatever words (`as
+                // reported`) the label carries, joined with others or not. The budget is spent on
+                // such readings only (a figure inside a list or range is read with its group); more of them
+                // than the budget stay open.
+                let readings = sources
                     .iter()
-                    .filter(|t| relate(&value, t) != Rel::Equal)
-                    .filter_map(|t| t.index.map(|j| (t, j)))
-                    .filter(|(_, j)| key(*j) == mine_key)
-                    .collect();
-                let conflict = same_fact.len() > MAX_EQUAL_TRIED
-                    || same_fact.iter().any(|(t, _)| {
-                        let (met, joined, _) = part_met(t);
-                        met.is_ok() && joined.is_none()
-                    });
+                    .filter(|t| relate(&value, t) != Rel::Equal && t.index != Some(i))
+                    .filter(|t| {
+                        t.index.is_some() && {
+                            let (met, joined, _) = part_met(t);
+                            met.is_ok() && joined.is_none()
+                        }
+                    })
+                    .take(MAX_EQUAL_TRIED + 1)
+                    .count();
+                let conflict = readings > 0;
                 if conflict {
                     return vec![stopped(
                         (
