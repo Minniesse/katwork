@@ -68,13 +68,37 @@ fn install_diagnostics() {
     });
 }
 
-/// The probe's lines, as the log shows them.
+/// The probe's lines, as the log shows them. Also appended to the file named by
+/// `KATWORK_PROBE_LOG`, when set: nextest hides a passing test's stderr, so CI tails that file
+/// to show the lines while the run goes on (#335).
 #[allow(
     dead_code,
     reason = "Not every test binary that includes this file uses it"
 )]
 pub fn log_line(line: String) {
     tracing::warn!(target: "katwork_test_pool", "{line}");
+    if let Some(path) = std::env::var_os("KATWORK_PROBE_LOG") {
+        append_line(path.as_ref(), &line);
+    }
+}
+
+/// Appends `line`, under the calling thread's name (the test's), to `path`. A failed write is
+/// dropped: diagnostics never fail a test. One small `O_APPEND` write per line, so processes
+/// that share the file do not interleave a line.
+#[allow(
+    dead_code,
+    reason = "Not every test binary that includes this file uses it"
+)]
+pub fn append_line(path: &std::path::Path, line: &str) {
+    use std::io::Write;
+    let name = std::thread::current().name().unwrap_or("test").to_owned();
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = file.write_all(format!("{name}: {line}\n").as_bytes());
+    }
 }
 
 /// How many backends of one database are in one state.

@@ -249,3 +249,23 @@ async fn a_firing_probe_logs_its_counts_under_the_test_name(
         );
     }
 }
+
+// nextest hides a passing test's stderr, so the probe also appends to the file CI tails while the
+// run goes on (#335). The line carries the test's name.
+#[test]
+fn a_probe_line_reaches_the_live_log_file() {
+    let dir = std::env::temp_dir().join(format!("katwork-probe-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir(&dir).unwrap();
+    let file = dir.join("probe.log");
+    pool::append_line(&file, "test running over 60 s; connections: a idle=1");
+    pool::append_line(&file, "second");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    assert!(
+        lines[0].contains("a_probe_line_reaches_the_live_log_file")
+            && lines[0].ends_with("connections: a idle=1"),
+        "{text}"
+    );
+}

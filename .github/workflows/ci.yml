@@ -88,9 +88,24 @@ jobs:
           tool: cargo-nextest@0.9.152
           fallback: none
       - name: Workspace tests (nextest runs test binaries at the same time)
-        run: cargo nextest run --workspace --locked --profile ci
+        # nextest hides a passing test's stderr, so the long-test probe (#257) also appends its
+        # lines to this file and `tail` shows them in the job log while the run goes on.
+        # RAYON_NUM_THREADS: every Typst render starts a rayon pool as wide as the machine, and
+        # nextest runs one test per core at once. A runner has about 8 cores to itself (32 vCPU,
+        # 4 runners), so each render gets 2 threads: four renders at once fill that share.
+        # `--retries 0` stays explicit: NEXTEST_RETRIES in a runner's environment must not hide a
+        # flaky test.
+        run: |
+          probe_log="$RUNNER_TEMP/katwork-probe.log"
+          : > "$probe_log"
+          tail -n 0 -F "$probe_log" &
+          tail_pid=$!
+          trap 'sleep 2; kill "$tail_pid" 2>/dev/null || true' EXIT
+          cargo nextest run --workspace --locked --profile ci --retries 0
         env:
           DATABASE_URL: ${{ steps.postgres.outputs.database_url }}
+          KATWORK_PROBE_LOG: ${{ runner.temp }}/katwork-probe.log
+          RAYON_NUM_THREADS: 2
       # nextest does not run doctests.
       - run: cargo test --doc --workspace --locked
         env:
