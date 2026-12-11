@@ -17,6 +17,8 @@ mod ownership;
 mod round2;
 #[path = "verify_binding/round3.rs"]
 mod round3;
+#[path = "verify_binding/round4.rs"]
+mod round4;
 
 use std::collections::BTreeSet;
 

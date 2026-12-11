@@ -1,0 +1,204 @@
+//! Claims that must never pass (review of PR #361, round 4). The rules are structural: a figure's
+//! sign is resolved only from marks classified as a sign, a unit, a bracket or punctuation, and
+//! across the whole run of gaps; a matched figure and every operand have compatible entities; a
+//! relative change or share is stated in percent. Controls beside them still pass.
+use super::false_passes::{never_passes, passes};
+use super::harness::{derived, number, q};
+use katwork::evidence::claim::DeriveOp;
+
+fn change(text: &str, from: &str, to: &str) -> katwork::evidence::verify::ClaimInput {
+    derived(text, DeriveOp::PercentChange, vec![q(from), q(to)])
+}
+
+fn rise(text: &str) -> katwork::evidence::verify::ClaimInput {
+    change(text, "sales 10", "sales 15")
+}
+
+#[test]
+fn a_sign_word_holds_the_sign() {
+    // Thai minus and negative words, in Thai and ASCII digits.
+    for run in [
+        "\u{0e25}\u{0e1a} \u{0e55}\u{0e50}%",
+        "\u{0e15}\u{0e34}\u{0e14}\u{0e25}\u{0e1a} \u{0e55}\u{0e50}%",
+        "\u{0e25}\u{0e1a} 50%",
+        "\u{0e25}\u{0e1a}50%",
+    ] {
+        let text = format!("\u{0e22}\u{0e2d}\u{0e14}\u{0e02}\u{0e32}\u{0e22} {run}");
+        let claim = change(
+            &text,
+            "\u{0e22}\u{0e2d}\u{0e14}\u{0e02}\u{0e32}\u{0e22} 10",
+            "\u{0e22}\u{0e2d}\u{0e14}\u{0e02}\u{0e32}\u{0e22} 15",
+        );
+        never_passes(&text, &claim);
+    }
+    for text in [
+        "sales minus 50%",
+        "sales negative 50%",
+        "sales Minus 50%",
+        "sales NEGATIVE 50%",
+    ] {
+        never_passes(text, &rise(text));
+    }
+}
+
+/// Characters that no rule classifies as a sign, a unit, a bracket or punctuation: math
+/// operators, arrows, technical, geometric and dingbat symbols.
+fn symbols() -> Vec<char> {
+    [
+        0x2190..0x2300,
+        0x2300..0x2400,
+        0x25a0..0x2600,
+        0x2600..0x2700,
+        0x2700..0x27c0,
+        0x2a00..0x2b00,
+        0x2200..0x2300,
+        0x2b00..0x2c00,
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(char::from_u32)
+    .filter(|c| !c.is_alphanumeric())
+    .filter(|c| {
+        !matches!(
+            c,
+            '\u{2212}'
+                | '\u{2213}'
+                | '\u{2238}'
+                | '\u{2795}'
+                | '\u{2796}'
+                | '\u{2a29}'
+                | '\u{2a2a}'
+                | '\u{2a2c}'
+        )
+    })
+    .collect()
+}
+
+#[test]
+fn an_unclassified_mark_beside_a_figure_holds() {
+    // The case of the review, exactly.
+    never_passes(
+        "sales 50 baht",
+        &number("sales 50 baht", "sales \u{2a2b}50 baht"),
+    );
+    never_passes(
+        "sales 50 baht",
+        &number("sales \u{2a2b}50 baht", "sales 50 baht"),
+    );
+    never_passes("U+2A2B", &rise("sales increased \u{2a2b}50%"));
+    for c in symbols() {
+        let (before, after) = (format!("sales {c}50 baht"), format!("sales 50 baht {c}"));
+        never_passes(&before, &number("sales 50 baht", &before));
+        never_passes(&after, &number("sales 50 baht", &after));
+        let text = format!("sales increased {c} 50%");
+        never_passes(&text, &rise(&text));
+    }
+    passes("control: no mark", number("sales 50 baht", "sales 50 baht"));
+    passes(
+        "control: a unit symbol",
+        number("sales 50 baht", "sales \u{e3f}50 baht"),
+    );
+}
+
+#[test]
+fn the_whole_gap_run_is_skipped_on_both_sides() {
+    for gap in [" ", "\u{2800}", "\u{200b}", "\u{3164}"] {
+        for n in [7, 8, 9, 32, 200] {
+            let run = gap.repeat(n);
+            for text in [
+                format!("sales increased \u{2212}{run}50%"),
+                format!("sales increased 50%{run}\u{2212}"),
+                format!("sales increased 50 %{run}\u{2212}"),
+            ] {
+                never_passes(&text, &rise(&text));
+            }
+        }
+    }
+}
+
+#[test]
+fn the_information_separators_are_gaps() {
+    for gap in ['\u{1c}', '\u{1d}', '\u{1e}', '\u{1f}'] {
+        for text in [
+            format!("sales increased \u{2212}{gap}50%"),
+            format!("sales increased -{gap}{gap}50%"),
+            format!("sales increased 50%{gap}\u{2212}"),
+        ] {
+            never_passes(&text, &rise(&text));
+        }
+        never_passes(
+            "number",
+            &number("sales 50 baht", &format!("sales \u{2212}{gap}50 baht")),
+        );
+    }
+}
+
+#[test]
+fn a_matched_figure_and_every_operand_have_compatible_entities() {
+    never_passes(
+        "Guinea",
+        &number("Guinea revenue 50", "Papua New Guinea revenue 50"),
+    );
+    never_passes(
+        "Guinea",
+        &number("Guinea revenue 50", "Revenue of Papua New Guinea 50"),
+    );
+    never_passes(
+        "France and Germany",
+        &change(
+            "revenue increased 50%",
+            "France revenue 10",
+            "Germany revenue 15",
+        ),
+    );
+    never_passes(
+        "France and Germany",
+        &change(
+            "revenue increased 50%",
+            "revenue France 10",
+            "revenue Germany 15",
+        ),
+    );
+    passes(
+        "control: same entity",
+        number("Guinea revenue 50", "Guinea revenue 50"),
+    );
+    passes(
+        "control: same entity in both operands",
+        change(
+            "France revenue increased 50%",
+            "France revenue 10",
+            "France revenue 15",
+        ),
+    );
+    passes(
+        "control: periods are no entities",
+        change("revenue increased 50%", "Q1 revenue 10", "Q2 revenue 15"),
+    );
+}
+
+#[test]
+fn a_relative_change_and_a_share_are_stated_in_percent() {
+    never_passes("increase", &rise("sales increased 50"));
+    never_passes(
+        "decrease",
+        &change("sales decreased 50", "sales 10", "sales 5"),
+    );
+    never_passes(
+        "share",
+        &derived(
+            "sales share 50",
+            DeriveOp::Share,
+            vec![q("sales 5"), q("sales 10")],
+        ),
+    );
+    passes("control: percent", rise("sales increased 50%"));
+    passes(
+        "control: share in percent",
+        derived(
+            "sales share 50%",
+            DeriveOp::Share,
+            vec![q("sales 5"), q("sales 10")],
+        ),
+    );
+}
