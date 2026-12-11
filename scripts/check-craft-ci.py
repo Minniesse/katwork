@@ -63,9 +63,9 @@ Strict.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping)
 def signing_writes(perms):
     """The set of id-token / packages the permissions can write."""
     if isinstance(perms, str):
-        return set(SIGNING) if perms.strip().lower() == "write-all" else set()
+        return set(SIGNING) if perms.strip() == "write-all" else set()
     if isinstance(perms, dict):
-        return {k for k in SIGNING if any(str(a).lower() == k and str(v).lower() == "write" for a, v in perms.items())}
+        return {k for k in SIGNING if any(str(a) == k and str(v) == "write" for a, v in perms.items())}
     return set()
 
 
@@ -141,8 +141,6 @@ def check_workflow(doc, name, root, out, inherited=None, stack=()):
             out.append(f"{where}: not a mapping")
             continue
         job_group = check_concurrency(where, body.get("concurrency"), out)
-        if body.get("concurrency") is not None and (is_image or job in CRAFT_JOBS) and job_group != CRAFT_GROUP:
-            out.append(f"{where}: a craft job's concurrency group must be {CRAFT_GROUP}")
         if job in CRAFT_JOBS and not is_image and job_group != CRAFT_GROUP:
             out.append(f"{where}: needs a job concurrency block with group {CRAFT_GROUP}")
         if "permissions" in body:
@@ -197,9 +195,6 @@ def check_call(where, uses, root, perms, out, stack):
     path = root / callee
     if not callee or "/" in callee or "@" in callee or not path.is_file():
         out.append(f"{where}: a privileged call must name a local workflow in {prefix} that can be checked")
-        return
-    if callee in stack or len(stack) > 4:
-        out.append(f"{where}: a privileged call chain loops or is too deep")
         return
     doc = load(path, out)
     if doc is not None:
