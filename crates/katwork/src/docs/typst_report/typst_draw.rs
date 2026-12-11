@@ -156,11 +156,12 @@ impl TypstDrawer<'_> {
         // Warnings are dropped: they can quote content.
         let document = compiled.output.map_err(|_| DocError::Internal)?;
         *seen = scan(&document);
+        // Moved, not copied: `Scan::fallback` reads none of these three.
         sight.rows = Some(Rows {
-            split: seen.split_rows.clone(),
-            tagged: seen.tagged_rows.clone(),
+            split: std::mem::take(&mut seen.split_rows),
+            tagged: std::mem::take(&mut seen.tagged_rows),
         });
-        sight.columns = seen.columns.clone();
+        sight.columns = std::mem::take(&mut seen.columns);
         after_compile(document.pages().len(), self.limits)?;
         if seen.crossings {
             return Err(DocError::TooComplex("overflow"));
