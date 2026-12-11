@@ -232,3 +232,11 @@ fn a_reporting_word_before_the_figure_does_not_hide_a_conflict() {
         ),
     );
 }
+
+#[test]
+fn a_joined_other_reading_of_the_same_fact_is_unresolved() {
+    never_passes(
+        "a series of other readings",
+        &number("revenue 1250", "revenue 1,250; revenue 1,300 or 1,400"),
+    );
+}

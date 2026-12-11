@@ -2,7 +2,7 @@
 //! no figure check is `Supported`. Controls beside them still pass.
 use super::false_passes::{never_passes, passes};
 use super::harness::{
-    Case, Want, cell_quoting, claim, derived, fmt, meets, number_cell, number_in, q, row,
+    Case, Want, cell_quoting, claim, derived, fmt, meets, number, number_cell, number_in, q, row,
 };
 use katwork::evidence::claim::{ClaimKind, DeriveOp};
 use katwork::evidence::verify::{Basis, CheckMethod};
@@ -139,4 +139,86 @@ fn an_unquoted_unit_in_an_unreadable_format_is_no_scalar() {
     let mut decoy = cell_claim("margin change 2.5", "2.5", "0.0E+00;0.0E+00 pp");
     decoy.want = Want::Pass(CheckMethod::Number, Basis::Exact);
     meets(&decoy).unwrap();
+}
+
+#[test]
+fn an_alternative_about_the_fact_holds_whichever_branch_agrees() {
+    for (source, why) in [
+        ("revenue 1,300 or 1,400; revenue 1,250", "alternative first"),
+        ("revenue 1,250; revenue 1,300 or 1,250", "a branch agrees"),
+        (
+            "revenue 1,250;  revenue  1,300  or  1,400",
+            "extra white space",
+        ),
+        ("revenue 1,250; revenue 1,300 หรือ 1,400", "a Thai joiner"),
+        (
+            "revenue \u{ff11},\u{ff12}\u{ff15}\u{ff10}; revenue 1,300 or 1,400",
+            "full-width digits",
+        ),
+        (
+            "revenue 1,250 as reported; revenue 1,300 or 1,400 as announced",
+            "post words",
+        ),
+    ] {
+        never_passes(why, &number("revenue 1250", source));
+    }
+    // A Thai claim and source, and a range or a list that is not an alternative.
+    never_passes(
+        "Thai",
+        &number("รายได้ 1,250", "รายได้ 1,250; รายได้ 1,300 หรือ 1,400"),
+    );
+    passes(
+        "T15a: a range with its own reading beside it",
+        number("revenue 1,250", "revenue 1,250 to 1,300; revenue 1,250"),
+    );
+    passes(
+        "control: another fact's alternative",
+        number("revenue 1250", "revenue 1,250; cost 1,300 or 1,400"),
+    );
+}
+
+#[test]
+fn a_narrow_quote_keeps_the_blocks_conflicting_reading() {
+    for block in [
+        "revenue 1,250; revenue 1,300",
+        "revenue 1,300; revenue 1,250",
+        "revenue 1,250; revenue 1,300 or 1,400",
+    ] {
+        never_passes(block, &number_in("revenue 1,250", "revenue 1,250", block));
+    }
+    passes(
+        "control: a narrow quote of a block with one reading",
+        number_in(
+            "revenue 1,250",
+            "revenue 1,250",
+            "revenue 1,250; cost 1,300",
+        ),
+    );
+}
+
+#[test]
+fn readings_of_another_entity_are_other_facts() {
+    passes(
+        "two entities",
+        number("revenue 1250", "Europe revenue 1250; Asia revenue 1300"),
+    );
+    passes(
+        "two entities, reversed",
+        number("revenue 1250", "Asia revenue 1300; Europe revenue 1250"),
+    );
+    passes(
+        "the claim names the entity",
+        number(
+            "Europe revenue 1250",
+            "Europe revenue 1250; Asia revenue 1300",
+        ),
+    );
+    never_passes(
+        "one entity, two values",
+        &number("revenue 1250", "Europe revenue 1250; Europe revenue 1300"),
+    );
+    never_passes(
+        "no entity, two values",
+        &number("revenue 1250", "revenue 1250; revenue 1300"),
+    );
 }
