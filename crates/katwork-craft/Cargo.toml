@@ -9,3 +9,6 @@ description = "The one-shot Craft sidecar: a confined supervisor for the pinned 
 [dependencies]
 libc.workspace = true
 sha2.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
