@@ -13,11 +13,11 @@ use super::number::{ClaimSide, Qty, Stop, by_side};
 use super::scan::{Scan, Sides};
 use super::{CheckMethod, CheckVerdict, subject};
 
-/// Capitalised words that qualify a figure or only open a sentence (`The`, `Our`, `However`) and
-/// name no entity: a status, a period kind or a
-/// measure (`Original revenue`, `Net revenue`, `Old revenue`). Past participles, `-ing` forms and adverbs
-/// (`Reported`, `Restating`, `Originally`) are read the same way. A word the list lacks reads as an entity, so
-/// the list is the gap: it fails open (a claim passes) for a status word it does not hold.
+/// Capitalised words that name no entity: a status, a period kind or a measure (`Original
+/// revenue`, `Net revenue`, `Old revenue`), or a word that only opens a sentence (`The`, `Our`,
+/// `However`). Past participles, `-ing` forms and adverbs (`Reported`, `Restating`, `Originally`)
+/// are read the same way. A word the list lacks reads as an entity, so the list is a known gap: a
+/// claim can pass over a status word it does not hold.
 const MODIFIERS: &[&str] = &[
     "original",
     "final",

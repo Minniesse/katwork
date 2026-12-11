@@ -20,17 +20,22 @@ fn read(c: char) -> Option<Sign> {
     }
 }
 
-/// White space, and the characters that show nothing (zero-width spaces, a soft hyphen).
+/// White space, and the characters that show nothing (Unicode's default-ignorable code points
+/// as the normaliser lists them: zero-width and bidi marks, the soft hyphen, variation selectors).
 fn gap(c: char) -> bool {
     c.is_whitespace()
         || matches!(
             c,
-            '\u{200b}'..='\u{200f}'
+            '\u{ad}'
+                | '\u{34f}'
+                | '\u{61c}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{200b}'..='\u{200f}'
                 | '\u{202a}'..='\u{202e}'
-                | '\u{2060}'..='\u{2064}'
-                | '\u{2066}'..='\u{2069}'
-                | '\u{ad}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{fe00}'..='\u{fe0f}'
                 | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}'
         )
 }
 
