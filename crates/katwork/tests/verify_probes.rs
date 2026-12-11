@@ -523,6 +523,22 @@ const BASELINE: &str = include_str!("data/verify_probes_2ae830c.txt");
 /// probe adds it here in the same commit. At merge this is the table of every changed probe.
 const CHANGED_PROBES: &[(&str, &str)] = &[
     (
+        "J5",
+        "a Difference whose direction word goes the other way is contradicted (arithmetic_mismatch), once the subject binds (ruled)",
+    ),
+    (
+        "N-D2",
+        "a Difference whose direction word goes the other way is contradicted (arithmetic_mismatch), once the subject binds (ruled)",
+    ),
+    (
+        "N-D3",
+        "a Difference whose direction word goes the other way is contradicted (arithmetic_mismatch), once the subject binds (ruled)",
+    ),
+    (
+        "N-D5",
+        "a Difference whose direction word goes the other way is contradicted (arithmetic_mismatch), once the subject binds (ruled)",
+    ),
+    (
         "CX1a",
         "an operand cut from a range (`revenue 10 to 12`) is no standalone operand (operand_missing)",
     ),
@@ -747,7 +763,8 @@ fn probes_hold_against_2ae830c() {
         } else if was_st == "Failed" {
             now_st == "Failed" || unfailed.contains(id_s)
         } else if now_st == "Failed" {
-            false
+            // Only the ruled Difference contradictions: a probe never starts to fail otherwise.
+            ["J5", "N-D2", "N-D3", "N-D5"].contains(&id_s)
         } else {
             match tag {
                 'F' if was_st == "Passed" => now_st != "Passed" || still.contains(id_s),

@@ -640,7 +640,9 @@ pub(super) fn by_side(
                 && !claim.before.is_empty()
                 && only_alternative(&claim.subject.words, &texts, ctx) =>
         {
-            words_met(&scan.text(wide), true)
+            // The wider label does not lift the claim's words after the value: they must still
+            // start at the figure's post (the same check as the ordinary label-first path).
+            words_met(&scan.text(wide), scan.starts(sides, &claim.after, ctx))
         }
         (met, _) => met,
     };
