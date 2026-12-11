@@ -229,10 +229,29 @@ pub(super) fn separator_sets(
 /// Words that join two label (or post) runs of one gap into a joint label: `revenue and cost`.
 const COORDINATORS: &[&str] = &["and", "or", "&", "/", "และ", "หรือ"];
 
+/// The last run of letters and digits in `text`, and the first one.
+fn edge_words(text: &str) -> (&str, &str) {
+    let word = |c: char| !c.is_alphanumeric();
+    let mut words = text.split(word).filter(|w| !w.is_empty());
+    let first = words.next().unwrap_or_default();
+    (words.next_back().unwrap_or(first), first)
+}
+
+/// Whether the words beside a coordinator name the two signs of one line (`profit or loss`).
+fn sign_pair(left: &str, right: &str) -> bool {
+    let (left, _) = edge_words(left);
+    let (_, right) = edge_words(right);
+    SIGN_PAIRS.iter().any(|(a, b)| {
+        (left.contains(a) && right.contains(b)) || (left.contains(b) && right.contains(a))
+    })
+}
+
 /// The joint run in the gap `(from, to)` of `block`: a coordinator with words on both sides that is
-/// no sign pair (`profit or loss` names the two signs of one line and is classified first), as the
-/// start of the word before it and the end of the word after it. The coordinator nearest the
-/// figure is taken (`last`: the gap lies before the figure), else the first.
+/// no sign pair (`profit or loss` names the two signs of one line and is classified first; only
+/// the two words beside the coordinator count), as the start of the word before it and the end of
+/// the word after it. The coordinator nearest the figure is taken (`last`: the gap lies before
+/// the figure), else the first. In a gap before the figure, a comma list the coordinator closes
+/// is joint whole: `A, B and C revenue` starts at `A`.
 pub(super) fn joint(
     block: &[char],
     lower: &[char],
@@ -246,12 +265,7 @@ pub(super) fn joint(
     let words = |a: usize, b: usize| Bindings::has_words(block, from + a, from + b);
     let text = |a: usize, b: usize| slice[a..b].iter().collect::<String>();
     let ok = |(s, e): &(usize, usize)| {
-        let (left, right) = (text(0, *s), text(*e, slice.len()));
-        words(0, *s)
-            && words(*e, slice.len())
-            && !SIGN_PAIRS.iter().any(|(a, b)| {
-                (left.contains(a) && right.contains(b)) || (left.contains(b) && right.contains(a))
-            })
+        words(0, *s) && words(*e, slice.len()) && !sign_pair(&text(0, *s), &text(*e, slice.len()))
     };
     let (s, e) = if last {
         found.into_iter().rev().find(ok)?
@@ -259,12 +273,30 @@ pub(super) fn joint(
         found.into_iter().find(ok)?
     };
     let word = |c: &char| c.is_alphanumeric();
-    let left = slice[..s].iter().rposition(word).map_or(0, |end| {
+    let mut left = slice[..s].iter().rposition(word).map_or(0, |end| {
         slice[..=end]
             .iter()
             .rposition(|c| !word(c))
             .map_or(0, |p| p + 1)
     });
+    // The items before a comma: each runs back to the comma before it.
+    while last {
+        let Some(comma) = slice[..left].iter().rposition(|c| !c.is_whitespace()) else {
+            break;
+        };
+        let item = slice[..comma]
+            .iter()
+            .rposition(|c| *c == ',')
+            .map_or(0, |p| p + 1);
+        if slice[comma] != ',' || !words(item, comma) {
+            break;
+        }
+        left = item
+            + slice[item..]
+                .iter()
+                .position(|c| !c.is_whitespace())
+                .unwrap_or(0);
+    }
     let right = slice[e..].iter().position(word).map_or(slice.len(), |at| {
         let start = e + at;
         slice[start..]
