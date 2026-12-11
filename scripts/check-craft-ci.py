@@ -14,7 +14,7 @@ read, resolve or classify is a violation. Rules:
    a reusable workflow it calls) runs on a statically known runner of an approved pool: GitHub-hosted,
    or the publisher on its own pool. Never on a shared `agentos` runner or an unknown selector.
    A job that can write `packages` has the push-to-main `if`.
-4. When craft-image.yml has jobs it has a `publish` job, and no other job there has signing or
+4. When craft-image.yml (or .yaml) has jobs it has a `publish` job, and no other job there has signing or
    package authority.
 5. A job has permissions set, on itself or its workflow. A concurrency group is a literal.
 6. A runs-on expression is accepted only in the one fixed fork-routing form ci.yml uses.
@@ -37,7 +37,10 @@ FORK_ROUTING = (
     " == github.repository) && fromJSON('[\"self-hosted\",\"agentos\"]') || 'ubuntu-latest' }}"
 )
 SIGNING = ("id-token", "packages")
-HOSTED_LABEL = re.compile(r"(ubuntu|windows|macos)-[a-z0-9.-]+")
+# GitHub-hosted image labels, matched whole (an unknown label is not hosted: fail closed, add it here).
+HOSTED_LABEL = re.compile(
+    r"ubuntu-(latest|slim|\d\d\.\d\d(-arm)?)|windows-(latest|\d{4}|11-arm)|macos-(latest|\d+)(-large|-xlarge|-intel)?"
+)
 
 
 class Strict(yaml.SafeLoader):
@@ -77,7 +80,7 @@ def runner_pools(runs_on):
     if any("${{" in x for x in runs_on):
         return None
     labels = {x.strip().lower() for x in runs_on}
-    if "self-hosted" not in labels and all(HOSTED_LABEL.match(x) for x in labels):
+    if "self-hosted" not in labels and all(HOSTED_LABEL.fullmatch(x) for x in labels):
         return {"hosted"}
     # Any other label list picks a self-hosted runner by its labels, listed `self-hosted` or not.
     pools = set()
@@ -125,7 +128,7 @@ def load(path, out):
 
 def check_workflow(doc, name, root, out, inherited=None, stack=()):
     jobs = doc.get("jobs") or {}
-    is_image = name == "craft-image.yml"
+    is_image = name in ("craft-image.yml", "craft-image.yaml")
     group = check_concurrency(name, doc.get("concurrency"), out)
     if is_image and jobs:
         if group != CRAFT_GROUP:
@@ -156,6 +159,11 @@ def check_workflow(doc, name, root, out, inherited=None, stack=()):
             out.append(f"{where}: only the publish job of craft-image.yml may write id-token or packages")
         if "packages" in writes and str(body.get("if", "")).strip() != PUBLISH_IF:
             out.append(f"{where}: a job that can write packages needs the if: {PUBLISH_IF}")
+        if set(SIGNING) <= writes and not is_publish:
+            out.append(f"{where}: only the publisher may hold both packages and id-token authority")
+        if is_publish and "uses" in body:
+            out.append(f"{where}: the publish job must be a plain job, not a reusable workflow call")
+            continue
         if "uses" in body:
             if writes:
                 check_call(where, body["uses"], root, perms, out, stack)
