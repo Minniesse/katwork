@@ -421,11 +421,15 @@ async fn a_cut_off_outputs_record_is_cut_at_its_slots_end(
         let _resume = ResumeClock;
         let ms = std::time::Duration::from_millis(1);
         let left = slot_end.saturating_duration_since(tokio::time::Instant::now());
-        tokio::time::advance(left.saturating_sub(ms)).await;
-        assert!(
-            futures::poll!(run.as_mut()).is_pending(),
-            "the record of the cut-off output was cut before its slot's end"
-        );
+        // A host stall since the report can have carried real time past the slot's end already;
+        // there is then no step before it to check, only the one after.
+        if left > ms {
+            tokio::time::advance(left - ms).await;
+            assert!(
+                futures::poll!(run.as_mut()).is_pending(),
+                "the record of the cut-off output was cut before its slot's end"
+            );
+        }
         tokio::time::advance(ms * 2).await;
         let ended = futures::poll!(run.as_mut());
         let std::task::Poll::Ready(outcomes) = ended else {
