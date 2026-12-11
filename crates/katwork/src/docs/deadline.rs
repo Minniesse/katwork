@@ -231,4 +231,24 @@ mod tests {
         cancelled.cancel();
         assert_eq!(offered_in(far, Some(cancelled)), None);
     }
+
+    #[test]
+    fn a_scope_on_a_manual_clock_times_out_when_that_clock_passes_its_deadline() {
+        use std::{sync::Arc, time::Duration};
+
+        use super::super::clock::ManualClock;
+        let clock = Arc::new(ManualClock::new());
+        let deadline = clock.now() + Duration::from_secs(60);
+        let slot = early_slot();
+        with_early(slot.clone(), || {
+            scope_on(clock.clone(), deadline, None, u64::MAX, || {
+                assert_eq!(check(), Ok(()));
+                clock.advance(Duration::from_secs(61));
+                assert_eq!(check(), Err(DocError::Timeout));
+                // The cutoff is on the same clock: this offer is too late.
+                offer_error(DocError::Malformed("claim_unreadable"));
+            });
+        });
+        assert!(take_early::<()>(&slot).is_none());
+    }
 }
