@@ -4,7 +4,8 @@ fn main() -> std::process::ExitCode {
     use katwork_craft::verify::{BUNDLE_PATH, LIST_PATH, TrustedRoot};
     use std::path::Path;
 
-    if std::env::args().nth(1).as_deref() == Some("healthcheck") {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("healthcheck") && args.len() == 1 {
         let addr = katwork_craft::health::API_ADDR
             .parse()
             .expect("a socket address");

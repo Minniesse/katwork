@@ -36,6 +36,10 @@ pub fn check(addr: SocketAddr, timeout: Duration) -> bool {
         }
     }
     let line = String::from_utf8_lossy(&head[..got]);
-    let mut parts = line.lines().next().unwrap_or("").split(' ');
+    // A status line that ends before its newline is a cut-off answer, not a healthy one.
+    let Some((status_line, _)) = line.split_once('\n') else {
+        return false;
+    };
+    let mut parts = status_line.trim_end_matches('\r').split(' ');
     matches!(parts.next(), Some("HTTP/1.1" | "HTTP/1.0")) && parts.next() == Some("200")
 }
