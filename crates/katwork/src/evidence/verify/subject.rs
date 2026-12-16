@@ -10,7 +10,6 @@ use katwork_thai::{
 use serde_json::{Value, json};
 
 use super::bind::scope::{self, Scope, Unread};
-use super::bind::{points, readings};
 use super::{CheckVerdict, ResolvedRef, qualifier};
 use crate::evidence::instruction::instruction_like;
 
@@ -187,39 +186,11 @@ pub struct Term {
 pub struct Subject {
     pub words: Vec<Term>,
     pub periods: Vec<Found<DateValue>>,
-    /// The entity words the claim text names (capitalised, no period code or month; a word in
-    /// capitals only from four letters).
-    names: BTreeSet<String>,
-    /// The same with the short acronyms too (`THB`, `UK`).
-    acronyms: BTreeSet<String>,
     /// Stop words the claim writes in capitals (`ON`, `IN`): names, not function words.
     caps_stops: BTreeSet<String>,
 }
 
 impl Subject {
-    fn owns(&self, name: &String) -> bool {
-        self.words.iter().any(|t| &t.text == name)
-    }
-
-    /// Whether the claim names part of the entity of a figure whose label and post are `texts`,
-    /// or none: the figure holds an entity word that is no word of the claim, a listed place
-    /// included, and the claim names no entity or one of theirs (`Guinea` against `Papua New
-    /// Guinea`; `revenue` against `Europe revenue`).
-    pub(super) fn partial(&self, texts: &[String], ctx: &Ctx) -> bool {
-        let theirs = readings::entity_words(texts.iter().map(String::as_str), 2, ctx);
-        let extra = theirs
-            .iter()
-            .filter(|n| !self.owns(n) && !self.acronyms.contains(*n) && !is_unit(n, ctx));
-        (self.names.is_empty() || !self.names.is_disjoint(&theirs)) && extra.count() > 0
-    }
-
-    /// Who the figure with label and post `texts` is about: the places they name that the claim
-    /// does not, `None` when a capitalised word of theirs that is not the claim's is no place.
-    pub(super) fn identity(&self, texts: &[String]) -> Option<BTreeSet<String>> {
-        let names = readings::capitalised(texts.iter().cloned());
-        readings::places(names.into_iter().filter(|n| !self.owns(n)).collect())
-    }
-
     /// `None` when every word and mark of `scope` is read against this claim; else the detail of
     /// the first that is not. A word is read when it is a claim word (whole surface, case
     /// folded), the other word of a sign pair the claim names, or, with `order` (the operands of
@@ -322,14 +293,6 @@ const ORDER_WORDS: &[&str] = &[
     "ใหม่",
 ];
 
-/// Whether the scanner reads `word` as a unit or a currency (`THB`) or a points word (`pts`).
-fn is_unit(word: &str, ctx: &Ctx) -> bool {
-    let chars: Vec<char> = word.chars().collect();
-    points::suffix(&chars, 0).is_some_and(|(_, end)| end == chars.len())
-        || find_numbers(&format!("1 {word}"), ctx)
-            .is_ok_and(|f| f.iter().any(|n| n.value.unit.is_some()))
-}
-
 /// The subject of a claim text: every date `find_dates` finds is cut out and goes to `periods`;
 /// every `Quantity` is cut out with the unit words beside it; the rest is split into runs of
 /// Thai and of other letters and digits, and the stop words are dropped. Nothing else is dropped:
@@ -384,18 +347,9 @@ pub fn terms(claim_text: &str, ctx: &Ctx) -> Result<Subject, TooLong> {
             t
         })
         .collect();
-    // The words the scanner reads as a unit or currency (`THB`) name no entity.
-    let acronyms = readings::entity_words(std::iter::once(claim_text), 2, ctx);
-    let names = acronyms
-        .iter()
-        .filter(|w| !is_unit(w, ctx))
-        .cloned()
-        .collect();
     Ok(Subject {
         words,
         periods,
-        names,
-        acronyms,
         caps_stops,
     })
 }

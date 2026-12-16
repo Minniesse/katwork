@@ -309,30 +309,6 @@ impl Scan<'_> {
             .collect()
     }
 
-    /// The words a figure's sides hold before and after it (label and post), for who it is about.
-    pub fn sides_text(&self, sides: &Sides) -> Vec<String> {
-        let spans = [sides.label_span(), sides.post_span()]
-            .into_iter()
-            .flatten();
-        let mut texts: Vec<String> = spans
-            .map(|span| {
-                bind::steps(span.1.saturating_sub(span.0));
-                self.text(span)
-            })
-            .collect();
-        // A bracketed note names who or what a figure is about too (`revenue 10 (France)`).
-        let mut note: Option<String> = None;
-        for c in self.fields[0].0.chars() {
-            match (c, &mut note) {
-                ('(' | '[' | '\u{ff08}', None) => note = Some(String::new()),
-                (')' | ']' | '\u{ff09}', Some(_)) => texts.extend(note.take()),
-                (c, Some(n)) => n.push(c),
-                _ => {}
-            }
-        }
-        texts
-    }
-
     /// The owner detail of the quote figure at `index` (`None`: a cell's value); `null` when it
     /// has no located sides.
     pub fn owner_at(&self, index: Option<usize>) -> Value {

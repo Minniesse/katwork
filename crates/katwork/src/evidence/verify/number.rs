@@ -1060,23 +1060,9 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                             .is_some_and(|t| differs(&t))
                     })
                     .map(|(_, sides)| sides);
-                let me = scan.part(i).map(|sides| scan.sides_text(&sides));
-                // A claim naming part of the entity (`Guinea`, `Papua New Guinea`) is partial.
-                if me.as_ref().is_some_and(|t| claim.subject.partial(t, ctx)) {
-                    return hold("number_ambiguous", json!({"reason": "entity"}));
-                }
-                let me = me.map(|t| claim.subject.identity(&t));
                 let held = readings::visit(inside.chain(beyond).map(|sides| (sides, sides.group)))
                     .into_iter()
-                    .find(|(sides, _)| {
-                        part(sides.under(claim.through)).0.is_ok()
-                            && !me.as_ref().is_some_and(|me| {
-                                readings::differ(
-                                    me,
-                                    &claim.subject.identity(&scan.sides_text(sides)),
-                                )
-                            })
-                    });
+                    .find(|(sides, _)| part(sides.under(claim.through)).0.is_ok());
                 if let Some((_, reason)) = held {
                     return hold("number_ambiguous", json!({ "reason": reason }));
                 }
