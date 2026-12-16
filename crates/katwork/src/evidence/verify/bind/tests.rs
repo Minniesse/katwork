@@ -308,7 +308,8 @@ fn ownership_is_claim_independent() {
             "Global revenue 1,250 baht Europe revenue 900 baht in FY2026",
             "1,250",
             [
-                ("revenue 1,250 baht", true),
+                // Round 5: a claim that names no entity does not win a figure whose label names one.
+                ("revenue 1,250 baht", false),
                 ("Global revenue 1,250 baht", true),
                 ("Revenue, Global revenue 1,250 baht", false),
                 ("Revenue was 1,250 baht in Europe", false),
