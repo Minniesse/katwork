@@ -30,16 +30,20 @@ pub(super) fn true_claims(o: &mut Out) {
             ("วันประชุม: วันที่ 1 ตุลาคม 2568", "วันประชุม: วันที่ 1 ตุลาคม 2568"),
         ],
     );
+    // Held since round 6: the `!` of the first clause is a mark no rule reads, and its words
+    // are a figureless segment next to the figure.
     o.numbers(
-        "T04",
+        "T04a",
+        Want::Held("number_ambiguous"),
+        &[(
+            "Operating costs 1,250 baht",
+            "Revenue grew! Operating costs 1,250 baht",
+        )],
+    );
+    o.numbers(
+        "T04b",
         NUM,
-        &[
-            (
-                "Operating costs 1,250 baht",
-                "Revenue grew! Operating costs 1,250 baht",
-            ),
-            ("ค่าใช้จ่าย 1,250 บาท", "รายได้เติบโต ฯ ค่าใช้จ่าย 1,250 บาท"),
-        ],
+        &[("ค่าใช้จ่าย 1,250 บาท", "รายได้เติบโต ฯ ค่าใช้จ่าย 1,250 บาท")],
     );
     o.selves("T05a", NUM, &["ฝ่าย ข งบประมาณ 1,250 ล้านบาท"]);
     o.dates(

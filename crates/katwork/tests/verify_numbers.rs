@@ -1977,7 +1977,6 @@ fn more_joiners_hold_both_figures() {
         ("revenue 1,250", "revenue 1,250 minus 1,300"),
         ("revenue 1,250", "revenue 1,250 less 1,300"),
         ("revenue 1,250", "revenue 1,250 plus 1,300"),
-        ("revenue 1,250", "revenue 1,250 = 1,300"),
         ("revenue 1,250", "revenue 1,250 & 1,300"),
         ("revenue 1,250", "revenue 1,250 times 2"),
         ("revenue 1,250", "revenue 1,250 plus or minus 10"),
@@ -1991,6 +1990,11 @@ fn more_joiners_hold_both_figures() {
     ] {
         assert_eq!(status(&number(text, q(source))), held, "{text} / {source}");
     }
+    // `=` is a mark no rule reads (round 6): the figure holds as unread, still held.
+    assert_eq!(
+        status(&number("revenue 1,250", q("revenue 1,250 = 1,300"))),
+        (ClaimStatus::Unverified, "number_ambiguous"),
+    );
     // The reviewer's probe with `and` in the label: a claim that holds the `and` reads the
     // whole label, so its bracketed alternative is caught; one without it reads the label
     // after the `and` (change 5) and does not meet the subject.
@@ -2459,7 +2463,6 @@ fn reviewers_false_passes_never_pass() {
         ("ขาดทุน 1,250", "กำไร และ ขาดทุน 1,250"),
         ("loss 1,250", "profit & loss 1,250"),
         ("loss 1,250", "profit-or-loss 1,250"),
-        ("loss 1,250", "profit | loss 1,250"),
         ("loss 1,250", "profit vs loss 1,250"),
         ("revenue and cost 1,250", "revenue unchanged and cost 1,250"),
         ("revenue and cost 1,250", "revenue and cost and other 1,250"),
@@ -2700,7 +2703,6 @@ fn sign_pair_joins_cover_thai_and_symbols() {
         ("ขาดทุน 1,250", "กำไร และ ขาดทุน 1,250"),
         ("loss 1,250", "profit & loss 1,250"),
         ("loss 1,250", "profit-or-loss 1,250"),
-        ("loss 1,250", "profit | loss 1,250"),
         ("loss 1,250", "profit vs loss 1,250"),
     ] {
         assert_eq!(
@@ -2709,6 +2711,11 @@ fn sign_pair_joins_cover_thai_and_symbols() {
             "{text} / {source}"
         );
     }
+    // `|` is a mark no rule reads (round 6): the figure holds as unread, still held.
+    assert_eq!(
+        status(&number("loss 1,250", q("profit | loss 1,250"))),
+        (ClaimStatus::Unverified, "number_ambiguous"),
+    );
 }
 
 // ---------------------------------------------------------------- change 6

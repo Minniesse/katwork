@@ -231,7 +231,7 @@ fn other_claim_segment_must_be_contiguous() {
                 "Revenue grew! Operating costs 1,250 baht",
                 "Revenue fell! Operating costs 1,250 baht; payroll grew.",
             ),
-            SUBJECT,
+            Want::Held("number_ambiguous"),
         ),
         (
             "T04a",
@@ -239,7 +239,8 @@ fn other_claim_segment_must_be_contiguous() {
                 "Operating costs 1,250 baht",
                 "Revenue grew! Operating costs 1,250 baht",
             ),
-            NUM,
+            // Held since round 6: the `!` is a mark no rule reads.
+            Want::Held("number_ambiguous"),
         ),
     ]);
 }

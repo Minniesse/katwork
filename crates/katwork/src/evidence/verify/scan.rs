@@ -361,6 +361,27 @@ impl Scan<'_> {
             .map_or(Value::Null, |sides| sides.owner())
     }
 
+    /// The scope of the quote figure at `index` (`None`: a cell's value), see `bind::scope`.
+    pub(in crate::evidence::verify) fn scope(
+        &self,
+        index: Option<usize>,
+        ctx: &Ctx,
+    ) -> bind::scope::Scope {
+        let fields: Vec<&str> = self.fields.iter().map(|(text, _)| *text).collect();
+        let Some(n) = index.and_then(|i| self.numbers.get(i)) else {
+            return bind::scope::of_cell(&fields, ctx);
+        };
+        let l = &self.layout;
+        bind::scope::of_figure(
+            &l.block,
+            &l.bindings,
+            &l.numbers,
+            l.quote_start + n.start as usize,
+            &fields[1..],
+            ctx,
+        )
+    }
+
     /// The block's text.
     pub fn block(&self) -> &[char] {
         &self.layout.block

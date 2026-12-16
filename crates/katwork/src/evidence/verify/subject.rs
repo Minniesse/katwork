@@ -9,6 +9,7 @@ use katwork_thai::{
 };
 use serde_json::{Value, json};
 
+use super::bind::scope::Scope;
 use super::bind::{points, readings};
 use super::{CheckVerdict, ResolvedRef, qualifier};
 use crate::evidence::instruction::instruction_like;
@@ -211,6 +212,15 @@ impl Subject {
     pub(super) fn identity(&self, texts: &[String]) -> Option<BTreeSet<String>> {
         let names = readings::capitalised(texts.iter().cloned());
         readings::places(names.into_iter().filter(|n| !self.owns(n)).collect())
+    }
+
+    /// `None` when every word and mark of `scope` is read against this claim; else the detail of
+    /// the first that is not. `order` admits the words that order the two operands of a change.
+    pub(super) fn unread(&self, scope: &Scope, _order: bool) -> Option<Value> {
+        scope
+            .unread
+            .as_ref()
+            .map(|u| json!({"reason": "unread", "unread": u.detail()}))
     }
 
     /// What an operand's texts (its owned label and headers) are about beyond the claim: its

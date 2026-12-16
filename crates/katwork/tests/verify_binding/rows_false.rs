@@ -68,9 +68,11 @@ pub(super) fn false_claims(o: &mut Out) {
         ),
         Want::Held("arithmetic_mismatch"),
     );
+    // The `!` and `?` between the clauses are marks no rule reads (round 6): the figure holds as
+    // unread, not as a subject the source lacks. Still a hold.
     o.numbers(
         "F05",
-        SUBJECT,
+        Want::Held("number_ambiguous"),
         &[
             (
                 "revenue 1,250 baht",
@@ -80,8 +82,12 @@ pub(super) fn false_claims(o: &mut Out) {
                 "revenue 1,250 baht",
                 "Revenue grew? Operating costs 1,250 baht",
             ),
-            ("รายได้ 1,250 บาท", "รายได้เติบโต ฯ ค่าใช้จ่าย 1,250 บาท"),
         ],
+    );
+    o.numbers(
+        "F05c",
+        SUBJECT,
+        &[("รายได้ 1,250 บาท", "รายได้เติบโต ฯ ค่าใช้จ่าย 1,250 บาท")],
     );
     o.numbers(
         "F06",
@@ -314,7 +320,7 @@ pub(super) fn false_claims(o: &mut Out) {
     );
     o.numbers(
         "F05d",
-        SUBJECT,
+        Want::Held("number_ambiguous"),
         &[(
             "Revenue grew! Operating costs 1,250 baht",
             "Revenue fell! Operating costs 1,250 baht; payroll grew.",

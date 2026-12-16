@@ -50,8 +50,5 @@ fn read_marks_still_pass() {
         "bracketed loss",
         number("net loss 1,254", "net profit (loss) (1,254)"),
     );
-    passes(
-        "em dash",
-        number("revenue 1,250", "revenue \u{2014} 1,250"),
-    );
+    passes("em dash", number("revenue 1,250", "revenue \u{2014} 1,250"));
 }

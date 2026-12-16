@@ -1076,6 +1076,9 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
             if eligible && s.index.is_none() && claim.subject.partial(&scan.field_texts(), ctx) {
                 return hold("number_ambiguous", json!({"reason": "entity"}));
             }
+            if eligible && let Some(why) = claim.subject.unread(&scan.scope(s.index, ctx), false) {
+                return hold("number_ambiguous", why);
+            }
             if eligible && let Some(i) = s.index {
                 let outside = scan.outside();
                 steps(sources.len() + outside.len());
