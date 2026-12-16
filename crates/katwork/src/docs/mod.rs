@@ -8,6 +8,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 pub mod clock;
 pub mod colour;
+pub mod admission;
 pub mod content;
 pub mod deadline;
 mod docx;
