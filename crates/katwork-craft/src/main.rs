@@ -1,6 +1,6 @@
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
-    use katwork_craft::startup::serve_after_verify;
+    use katwork_craft::startup::{bundle_if_present, serve_after_verify};
     use katwork_craft::verify::{BUNDLE_PATH, LIST_PATH, TrustedRoot};
     use std::path::Path;
 
@@ -13,7 +13,7 @@ fn main() -> std::process::ExitCode {
     let code = serve_after_verify(
         Path::new("/"),
         Path::new(LIST_PATH),
-        bundle.exists().then_some(bundle),
+        bundle_if_present(bundle),
         &TrustedRoot::embedded(),
         allow_local,
         &mut std::io::stderr(),

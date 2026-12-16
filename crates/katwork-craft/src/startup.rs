@@ -8,6 +8,11 @@ use crate::verify::{ImageKind, TrustedRoot, verify_image};
 /// Exit status for a refused image (EX_CONFIG).
 pub const EXIT_UNVERIFIED: u8 = 78;
 
+/// The bundle path if something is there.
+pub fn bundle_if_present(path: &Path) -> Option<&Path> {
+    path.exists().then_some(path)
+}
+
 /// Verify the image, then call `serve`. Returns the process exit code.
 pub fn serve_after_verify(
     root_dir: &Path,
