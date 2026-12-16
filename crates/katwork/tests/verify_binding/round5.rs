@@ -165,6 +165,10 @@ fn a_mark_before_a_long_label_holds() {
     // The scan before a figure ends at a recognised boundary too, or it holds.
     let source = "sales \u{2212} as of close on the last trading day of the month 50";
     never_passes(source, &number("sales 50", source));
+    // The same with no mark at all: a label that has not reached a boundary within the stretch.
+    let long =
+        "sales as of the close of business on the last trading day of the reporting month 50";
+    never_passes(long, &number("sales 50", long));
 }
 
 #[test]
@@ -182,5 +186,24 @@ fn full_width_operators_and_ellipses_beside_a_figure_hold() {
     never_passes(
         "operand",
         &change("revenue increased 50%", "revenue \u{ff3e}10", "revenue 15"),
+    );
+}
+
+#[test]
+fn a_scan_beyond_the_stretch_holds_and_other_clauses_are_no_scope() {
+    // The tail is longer than the stretch, so no sign is found and no boundary is reached.
+    let tail =
+        "as of the close of business on the last trading day of the reporting month".repeat(2);
+    let source = format!("sales 50 baht {tail} \u{2212}");
+    never_passes("beyond", &number("sales 50 baht", &source));
+    // A sum's operands keep their own clause out of each other's scope: the capitalised word of a
+    // second clause belongs to that clause, not to the figure.
+    passes(
+        "other clause",
+        derived(
+            "revenue total 30",
+            DeriveOp::Sum,
+            vec![q("revenue 10; Cost unchanged"), q("revenue 20")],
+        ),
     );
 }
