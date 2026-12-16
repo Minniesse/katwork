@@ -284,6 +284,17 @@ fn verify_bundle_bytes(
             return Err(sig(format!("inventory: {e}")));
         }
     };
+    let cosign = match open_cosign(&root.cosign) {
+        Ok(file) => file,
+        Err(e) => {
+            // SAFETY: closing the two descriptors opened above.
+            unsafe {
+                libc::close(root_file);
+                libc::close(blob_file);
+            }
+            return Err(e);
+        }
+    };
     let out = std::process::Command::new(&root.cosign)
         .env_clear()
         .args(["verify-blob", "--offline", "--trusted-root"])
@@ -304,6 +315,7 @@ fn verify_bundle_bytes(
         libc::close(root_file);
         libc::close(blob_file);
     }
+    drop(cosign);
     let out = out.map_err(|e| sig(format!("cannot run cosign: {e}")))?;
     if out.status.success() {
         return Ok(());
@@ -316,6 +328,11 @@ fn verify_bundle_bytes(
         .chars()
         .take(200)
         .collect()))
+}
+
+/// Open the Cosign binary the verification will run.
+fn open_cosign(path: &Path) -> Result<File, VerifyError> {
+    File::open(path).map_err(|e| VerifyError::Signature(format!("cannot open cosign: {e}")))
 }
 
 /// The root as an anonymous file, so a read-only image needs no writable path for it. The
