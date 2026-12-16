@@ -2375,3 +2375,49 @@ fn a_word_joiner_does_not_hide_a_sara_am_that_needs_a_reorder_in_any_office_path
         );
     }
 }
+
+fn word_joiner_doc() -> DocContent {
+    doc_of(
+        Some("T\u{2060}itle"),
+        json!([
+            {"type": "paragraph", "text": ["pa\u{2060}ra", inline_json("1\u{2060}2.5", true)]},
+            {"type": "table", "header": [["h\u{2060}"]], "rows": [[["c\u{2060}ell"]]]},
+        ]),
+    )
+}
+
+fn all_texts(content: &DocContent) -> Vec<String> {
+    let mut out: Vec<String> = content.title.iter().cloned().collect();
+    let mut run = |inlines: &[Inline]| {
+        for i in inlines {
+            out.push(match i {
+                Inline::Text(t) => t.clone(),
+                Inline::Claim(c) => c.claim.text.clone(),
+            });
+        }
+    };
+    for block in &content.blocks {
+        for r in block_runs(block) {
+            run(r);
+        }
+    }
+    out
+}
+
+#[test]
+fn pdf_admission_strips_word_joiners_from_every_text() {
+    let admitted = admit_pdf(word_joiner_doc()).expect("admitted");
+    let texts = all_texts(&admitted);
+    assert!(texts.iter().all(|t| !t.contains('\u{2060}')), "{texts:?}");
+    assert!(texts.contains(&"12.5".to_owned()), "{texts:?}");
+}
+
+#[test]
+fn office_admission_keeps_word_joiners_in_the_recorded_text() {
+    let admitted = admit_docx(word_joiner_doc()).expect("docx admitted");
+    assert!(all_texts(&admitted).contains(&"1\u{2060}2.5".to_owned()));
+    let sheets: Vec<SheetSpec> =
+        serde_json::from_value(json!([{"name": "S", "rows": [["a\u{2060}b"]]}])).unwrap();
+    let admitted = admit_xlsx(sheets).expect("xlsx admitted");
+    assert!(format!("{admitted:?}").contains("\\u{2060}"), "Debug escapes it");
+}
