@@ -395,3 +395,14 @@ fn only_the_pinned_cosign_binary_is_run() {
         other => panic!("a stand-in cosign must be refused, got {other:?}"),
     }
 }
+
+/// A bundle path that exists but cannot be read (here a dangling link) is a bundle that fails to
+/// verify, never a missing one: with the local opt-in it must not turn into a local build.
+#[test]
+fn an_unreadable_bundle_is_not_a_missing_bundle() {
+    let s = Scratch::new();
+    let dangling = s.0.join("BUNDLE");
+    symlink("/nonexistent/target", &dangling).unwrap();
+    assert!(katwork_craft::startup::bundle_if_present(&dangling).is_some());
+    assert!(katwork_craft::startup::bundle_if_present(&s.0.join("absent")).is_none());
+}
