@@ -8,9 +8,13 @@ use crate::verify::{ImageKind, TrustedRoot, verify_image};
 /// Exit status for a refused image (EX_CONFIG).
 pub const EXIT_UNVERIFIED: u8 = 78;
 
-/// The bundle path if something is there.
+/// The bundle path unless nothing is there. Any other state (a dangling link, a permission error)
+/// counts as present, so the signature check fails on it instead of the image passing as local.
 pub fn bundle_if_present(path: &Path) -> Option<&Path> {
-    path.exists().then_some(path)
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        _ => Some(path),
+    }
 }
 
 /// Verify the image, then call `serve`. Returns the process exit code.
