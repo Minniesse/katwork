@@ -165,6 +165,13 @@ fn words_outside_the_segment_are_read() {
     ] {
         never_passes(source, &number("revenue 50", source));
     }
+    // A claim that names the name still holds against the initial before it.
+    for (claim, source) in [
+        ("Lucia revenue 50", "St. Lucia revenue 50"),
+        ("Ireland revenue 50", "n. Ireland revenue 50"),
+    ] {
+        never_passes(source, &number(claim, source));
+    }
     // A narrow quote still sees the words of its block.
     never_passes(
         "narrow quote",
