@@ -372,3 +372,26 @@ fn a_fifo_at_a_listed_path_is_refused_not_waited_on() {
         }
     );
 }
+
+/// A script that accepts anything stands in for Cosign. It is not the pinned binary, so the
+/// signature check must refuse it before running it.
+#[test]
+fn only_the_pinned_cosign_binary_is_run() {
+    let s = Scratch::new();
+    let fake = s.0.join("cosign");
+    fs::write(&fake, b"#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/signing");
+    let root = TrustedRoot::with_parts(TrustedRoot::embedded().root_json, fake);
+    let got = katwork_craft::verify::verify_bundle(
+        &fixture.join("BUILD-HASHES.txt"),
+        &fixture.join("BUILD-HASHES.sigstore.json"),
+        &root,
+        "any identity",
+        katwork_craft::verify::ISSUER,
+    );
+    match got {
+        Err(VerifyError::Signature(why)) => assert!(why.contains("pinned"), "{why}"),
+        other => panic!("a stand-in cosign must be refused, got {other:?}"),
+    }
+}
