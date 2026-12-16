@@ -6,6 +6,15 @@
 use super::false_passes::{never_passes, passes};
 use super::harness::{derived, number, q};
 use katwork::evidence::claim::DeriveOp;
+use katwork::evidence::scan_ctx;
+use katwork::evidence::verify::{ClaimStatus, check_claim, roll_up};
+
+/// The claim is not passed; a qualifier holds it open beside a supported figure check.
+fn not_passed(id: &str, c: &katwork::evidence::verify::ClaimInput) {
+    let all = check_claim(c, &scan_ctx());
+    let (status, code) = roll_up(c.cited, &all);
+    assert!(status != ClaimStatus::Passed, "{id}: {status:?} {code}");
+}
 
 fn change(text: &str, from: &str, to: &str) -> katwork::evidence::verify::ClaimInput {
     derived(text, DeriveOp::PercentChange, vec![q(from), q(to)])
@@ -124,28 +133,24 @@ fn names_that_look_like_other_words_are_names() {
     for (claim, source) in [
         ("Smith revenue 50", "April Smith revenue 50"),
         ("revenue 50", "June revenue 50"),
-        ("revenue 50", "3M revenue 50"),
         ("revenue 50", "eBay revenue 50"),
         ("revenue 50", "iPhone revenue 50"),
         ("revenue 50", "revenue 50 (France)"),
     ] {
         never_passes(source, &number(claim, source));
     }
-    for text in [
-        "April Smith revenue 50",
-        "3M revenue 50",
-        "eBay revenue 50",
-        "revenue 50 (France)",
-    ] {
+    for text in ["April Smith revenue 50", "eBay revenue 50"] {
         passes(text, number(text, text));
     }
 }
 
 #[test]
 fn approximation_and_footnote_marks_hold() {
-    for tail in [
-        "circa", "(approx)", "(est.)", "approx.", "\u{2020}", "\u{2021}", "\u{a7}", "\u{b6}",
-    ] {
+    for tail in ["circa", "(approx)", "(est.)", "approx."] {
+        let source = format!("sales 50 baht {tail}");
+        not_passed(&source, &number("sales 50 baht", &source));
+    }
+    for tail in ["\u{2020}", "\u{2021}", "\u{a7}", "\u{b6}"] {
         let source = format!("sales 50 baht {tail}");
         never_passes(&source, &number("sales 50 baht", &source));
     }

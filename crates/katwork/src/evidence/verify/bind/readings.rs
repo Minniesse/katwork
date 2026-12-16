@@ -21,7 +21,8 @@ const PLACES: &[&str] = &[
     "antarctica",
 ];
 
-/// The capitalised words of some texts, lower-cased: the names they may hold.
+/// The words of some texts that hold a capital (`Guinea`, `eBay`, `3M`), lower-cased: the names
+/// they may hold.
 pub(in crate::evidence::verify) fn capitalised(
     texts: impl Iterator<Item = String>,
 ) -> BTreeSet<String> {
@@ -31,7 +32,7 @@ pub(in crate::evidence::verify) fn capitalised(
                 .map(str::to_owned)
                 .collect::<Vec<_>>()
         })
-        .filter(|w| w.chars().next().is_some_and(char::is_uppercase))
+        .filter(|w| w.chars().any(char::is_uppercase))
         .map(|w| w.to_lowercase())
         .collect()
 }
@@ -45,20 +46,6 @@ pub(in crate::evidence::verify) fn entity_words<'a>(
     shortest_caps: usize,
     ctx: &Ctx,
 ) -> BTreeSet<String> {
-    const MONTHS: [&str; 12] = [
-        "january",
-        "february",
-        "march",
-        "april",
-        "may",
-        "june",
-        "july",
-        "august",
-        "september",
-        "october",
-        "november",
-        "december",
-    ];
     let mut words = Vec::new();
     for text in texts {
         let chars: Vec<char> = text.chars().collect();
@@ -90,16 +77,16 @@ pub(in crate::evidence::verify) fn entity_words<'a>(
                 && find_dates(&format!("{word} 2000"), ctx)
                     .unwrap_or_default()
                     .iter()
-                    .any(|d| d.start == 0);
-            if !dated[start..i].iter().any(|d| *d) && !period && (initial || long) {
+                    .any(|d| d.start == 0 && d.end as usize >= word.chars().count());
+            // A figure with one letter after it (`25E` of `1.25E-05`, `3M`) is a number, not a name.
+            let figure = chars[start].is_numeric()
+                && word.chars().filter(|c| c.is_alphabetic()).count() <= 1;
+            if !dated[start..i].iter().any(|d| *d) && !period && !figure && (initial || long) {
                 words.push(word);
             }
         }
     }
-    capitalised(words.into_iter())
-        .into_iter()
-        .filter(|w| !MONTHS.contains(&w.as_str()))
-        .collect()
+    capitalised(words.into_iter()).into_iter().collect()
 }
 
 /// The places `names` hold: `None` when any of them is no listed place, the identity then being

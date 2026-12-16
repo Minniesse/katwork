@@ -66,19 +66,18 @@ const SIGN_WORDS: [&str; 3] = ["minus", "negative", "\u{e25}\u{e1a}"];
 
 /// The code points, besides letters, digits, gaps and ASCII punctuation, that a rule reads as
 /// text around a figure, by what they are.
-const CLASSIFIED: [(u32, u32, &str); 28] = [
+const CLASSIFIED: [(u32, u32, &str); 27] = [
     (0xa1, 0xa5, "Latin-1 inverted marks and currency"),
-    (0xa7, 0xa7, "section sign"),
     (0xa9, 0xa9, "copyright sign"),
     (0xab, 0xab, "left guillemet"),
     (0xae, 0xae, "registered sign"),
     (0xb0, 0xb0, "degree sign"),
-    (0xb6, 0xb7, "pilcrow, middle dot"),
+    (0xb7, 0xb7, "middle dot"),
     (0xbb, 0xbb, "right guillemet"),
     (0xbf, 0xbf, "inverted question mark"),
     (0x66a, 0x66a, "Arabic percent sign"),
     (0xe00, 0xe7f, "Thai letters, marks, baht and punctuation"),
-    (0x2018, 0x2021, "quotes and daggers"),
+    (0x2018, 0x201f, "quotes"),
     (0x2025, 0x2026, "leaders"),
     (0x2030, 0x2037, "per mille and primes"),
     (0x2039, 0x203a, "single guillemets"),
@@ -198,8 +197,8 @@ fn sign_word(before: &[char]) -> bool {
 /// Whether a true minus or a mark no rule classifies stands among the last words and marks before
 /// `before`'s end (`sales − about 50`), up to a digit or a clause end.
 fn marked_before(before: &[char]) -> bool {
-    let (mut k, mut seen, mut chars) = (before.len(), 0, 0);
-    while k > 0 && seen < REACH && chars < MAX_STRETCH {
+    let (mut k, mut chars) = (before.len(), 0);
+    while k > 0 {
         let c = before[k - 1];
         k -= 1;
         if is_gap(c) {
@@ -211,17 +210,17 @@ fn marked_before(before: &[char]) -> bool {
         if read(c) == Some(Sign::Minus) || !classified(before, k) {
             return true;
         }
-        let inside = c.is_alphabetic() && before.get(k + 1).is_some_and(|n| n.is_alphabetic());
-        (seen, chars) = (seen + usize::from(!inside), chars + 1);
+        chars += 1;
+        // The scan ends before a boundary: what lies beyond is unread.
+        if chars == MAX_STRETCH {
+            return true;
+        }
     }
     false
 }
 
-/// The most words and marks of such text a sign reaches across (a currency word, a mark, a
-/// unit of several words); a run of letters is one word.
-const REACH: usize = 6;
-
-/// The most code points of that stretch.
+/// The most code points of text a sign reaches across (a currency word, a mark, a unit of several
+/// words), before or after a figure; a scan that has not reached a boundary by then holds.
 const MAX_STRETCH: usize = 64;
 
 /// The signs of the figure that stands in `text[start..end]`, bound once: the run of signs and
@@ -266,7 +265,7 @@ pub(in crate::evidence::verify) fn bind(
         stop.is_some() && (signed_beyond(&before[..at], count > 0) || marked_before(&before[..at]));
     // A minus after the figure and its unit (`50 baht −`), or a dash against it (`1,250.00-`).
     let rest = text.get(end..).unwrap_or_default();
-    // The whole gap run is skipped, then at most REACH marks and letters; a mark no rule
+    // The whole gap run is skipped, then at most MAX_STRETCH code points; a mark no rule
     // classifies in that stretch leaves the sign unresolved.
     let (mut chars, mut skipped, mut mark) = (0, 0, false);
     while let Some(&c) = rest.get(skipped) {

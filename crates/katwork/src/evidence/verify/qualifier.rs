@@ -220,6 +220,10 @@ const ENGLISH: &[(&str, Meaning, bool)] = &[
     ("approximately", Meaning::Approx, true),
     ("around", Meaning::Approx, true),
     ("roughly", Meaning::Approx, true),
+    ("circa", Meaning::Approx, true),
+    ("approx", Meaning::Approx, true),
+    ("estimated", Meaning::Approx, true),
+    ("est", Meaning::Approx, true),
     ("nearly", Meaning::Nearly, true),
     ("almost", Meaning::Nearly, true),
 ];
