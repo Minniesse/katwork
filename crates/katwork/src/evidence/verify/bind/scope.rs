@@ -111,6 +111,14 @@ impl Scope {
     fn hold(&mut self, why: Unread) {
         self.unread.get_or_insert(why);
     }
+
+    /// `other`'s words and first unread point after this scope's own.
+    fn join(&mut self, other: &Scope) {
+        self.words.extend(other.words.iter().cloned());
+        if let Some(why) = &other.unread {
+            self.hold(why.clone());
+        }
+    }
 }
 
 /// Whether the mark at `text[i]` is in the allowed set (a letter, a digit, a gap, a sign
@@ -229,8 +237,8 @@ pub(in crate::evidence::verify) fn thai_reads(
 
 /// Reads the live code points of `text` (those in scope and not part of a figure or a date) into
 /// `scope`: each mark must be in the allowed set, each word the closed vocabulary does not read
-/// is kept. `field` says the text is a cell fact (a default sheet name reads there).
-fn read_text(text: &[char], live: &[bool], field: bool, scope: &mut Scope) {
+/// is kept.
+fn read_text(text: &[char], live: &[bool], scope: &mut Scope) {
     steps(text.len());
     let mut masked = String::with_capacity(text.len());
     for (i, c) in text.iter().enumerate() {
@@ -260,12 +268,8 @@ fn read_text(text: &[char], live: &[bool], field: bool, scope: &mut Scope) {
                         .is_some_and(|between| between.iter().all(|c| is_gap(*c) || bracket(*c)))
             });
         prev = Some((t.end, thai));
-        let sheet = field
-            && t.text
-                .strip_prefix("sheet")
-                .is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()));
         let stop = STOP_WORDS.contains(&t.text.as_str()) && t.caps;
-        if !thai && !stop && (sheet || vocabulary().contains(&t.text)) {
+        if !thai && !stop && vocabulary().contains(&t.text) {
             continue;
         }
         scope.words.push(Word {
@@ -282,6 +286,14 @@ fn read_text(text: &[char], live: &[bool], field: bool, scope: &mut Scope) {
 fn read_field(text: &str, ctx: &Ctx, scope: &mut Scope) {
     let chars: Vec<char> = text.chars().collect();
     steps(chars.len());
+    // The default sheet name (`Sheet1`) says nothing.
+    if text
+        .to_lowercase()
+        .strip_prefix("sheet")
+        .is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()))
+    {
+        return;
+    }
     let (Ok(numbers), Ok(dates)) = (find_numbers(text, ctx), find_dates(text, ctx)) else {
         scope.hold(Unread::TooLong);
         return;
@@ -305,7 +317,7 @@ fn read_field(text: &str, ctx: &Ctx, scope: &mut Scope) {
             .skip(s)
             .for_each(|l| *l = false);
     }
-    read_text(&chars, &live, true, scope);
+    read_text(&chars, &live, scope);
 }
 
 /// The text of a segment's neighbourhood: from the end of the segment before it to the start of
@@ -348,7 +360,7 @@ pub(in crate::evidence::verify) fn heading(
             .for_each(|l| *l = false);
     }
     let mut scope = Scope::default();
-    read_text(block, &live, false, &mut scope);
+    read_text(block, &live, &mut scope);
     scope
 }
 
@@ -435,9 +447,9 @@ pub(in crate::evidence::verify) fn of_figure(
             .skip(a.value.0)
             .for_each(|l| *l = false);
     }
-    read_text(block, &live, false, &mut scope);
+    read_text(block, &live, &mut scope);
     // The figureless segments of the block are read from the next slice on.
-    let _ = heading;
+    scope.join(heading);
     for text in fields {
         read_field(text, ctx, &mut scope);
     }
