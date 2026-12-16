@@ -1,4 +1,5 @@
 use super::*;
+use crate::docs::admission::{admit_docx, admit_pdf, admit_xlsx};
 use serde_json::json;
 
 fn id() -> CitationId {
@@ -2087,22 +2088,15 @@ fn well_formed_text(rng: &mut Rng) -> String {
 fn pdf_chain(content: &DocContent) -> Result<(), String> {
     let mut content = content.clone();
     crate::docs::typst_report::strip_word_joiners(&mut content);
-    check_doc(&mut content).map_err(|e| e.0.to_string())?;
-    crate::docs::typst_report::check_pdf_content(&content)?;
-    stray_start_in_doc(&content)?;
-    doubled_mark_in_doc(&content)
+    admit_pdf(content).map(drop)
 }
 
 fn docx_chain(content: &DocContent) -> Result<(), String> {
-    let mut content = content.clone();
-    check_doc(&mut content).map_err(|e| e.0.to_string())?;
-    thai_mark_checks_in_doc(&content)
+    admit_docx(content.clone()).map(drop)
 }
 
 fn xlsx_chain(sheets: &[SheetSpec]) -> Result<(), String> {
-    let mut sheets = sheets.to_vec();
-    check_sheets(&mut sheets).map_err(|e| e.0.to_string())?;
-    thai_mark_checks_in_sheets(&sheets)
+    admit_xlsx(sheets.to_vec()).map(drop)
 }
 
 fn inline_json(text: &str, cited: bool) -> serde_json::Value {
