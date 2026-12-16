@@ -111,9 +111,12 @@ async fn until(mut predicate: impl FnMut() -> bool) {
     }
     panic!("condition never reached");
 }
+// Bounded by polls, not wall time: each poll awaits a database round trip, so the worker under
+// test makes progress between polls however slowly a loaded host runs. A job needs tens of polls;
+// the large count only turns a hang into a failure.
+const POLLS: usize = 100_000;
 async fn finished(pool: &PgPool, job: JobId) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while std::time::Instant::now() < deadline {
+    for _ in 0..POLLS {
         if outcome(pool, job).await.0.is_some() {
             return;
         }

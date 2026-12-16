@@ -14,7 +14,12 @@ use std::{
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use super::{DocError, DocLimits, deadline, watchdog::WedgeSource};
+use super::{
+    DocError, DocLimits,
+    clock::{Clock, RealClock},
+    deadline,
+    watchdog::WedgeSource,
+};
 use crate::ids::WorkspaceId;
 
 const STACK_BYTES: usize = 64 << 20;
@@ -34,6 +39,8 @@ struct Shared {
     /// `max(1, workers − 1)` permits per workspace with a job running or waiting.
     workspaces: Mutex<HashMap<WorkspaceId, Arc<Semaphore>>>,
     per_workspace: usize,
+    /// The one clock of the pool's timers and of the deadline scope of every job it runs.
+    clock: Arc<dyn Clock>,
     epoch: Instant,
     /// When each worker's current job started, in nanoseconds after `epoch` plus one; 0 is idle.
     started: Box<[AtomicU64]>,
@@ -71,6 +78,15 @@ impl DocPool {
     /// Starts `workers` threads (at least one) with 64 MiB stacks; a thread that cannot be
     /// spawned is this function's error, so the server does not start without its pool.
     pub fn new(workers: usize, limits: DocLimits) -> Result<DocPool, std::io::Error> {
+        Self::with_clock(workers, limits, Arc::new(RealClock))
+    }
+
+    /// `new`, on `clock`: the pool's waits and the jobs' deadline checks all read it.
+    pub fn with_clock(
+        workers: usize,
+        limits: DocLimits,
+        clock: Arc<dyn Clock>,
+    ) -> Result<DocPool, std::io::Error> {
         let workers = workers.max(1);
         let (jobs, queue) = mpsc::sync_channel::<Job>(workers);
         let queue = Arc::new(Mutex::new(queue));
@@ -79,7 +95,8 @@ impl DocPool {
             threads: Arc::new(Semaphore::new(workers)),
             workspaces: Mutex::new(HashMap::new()),
             per_workspace: workers.saturating_sub(1).max(1),
-            epoch: Instant::now(),
+            epoch: clock.now(),
+            clock,
             started: (0..workers).map(|_| AtomicU64::new(0)).collect(),
         });
         for index in 0..workers {
@@ -123,7 +140,7 @@ impl DocPool {
         let _cancel_on_drop = token.clone().drop_guard();
         let expired = async {
             match deadline {
-                Some(at) => tokio::time::sleep_until(at).await,
+                Some(at) => self.shared.clock.sleep_until(at.into_std()).await,
                 None => std::future::pending().await,
             }
         };
@@ -163,13 +180,13 @@ impl DocPool {
             if job_token.is_cancelled() {
                 return;
             }
-            let started = Instant::now();
+            let started = shared.clock.now();
             shared.started[worker].store(shared.mark(started), Ordering::Relaxed);
             let _ = started_tx.send(started);
-            let call_deadline = started + shared.limits.call_timeout;
-            let job_deadline = caller_deadline.map_or(call_deadline, |at| at.min(call_deadline));
+            let (job_deadline, _) = stop_kind(started, shared.limits.call_timeout, caller_deadline);
             let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                deadline::scope(
+                deadline::scope_on(
+                    shared.clock.clone(),
                     job_deadline,
                     Some(job_token),
                     shared.limits.max_read_bytes,
@@ -192,12 +209,13 @@ impl DocPool {
             () = &mut expired => {
                 // A worker that started before the caller's deadline passed may have hit the
                 // call timeout first: settle on whichever came first.
-                let stop = startup_kind(
+                return deadline_stop(
+                    &early,
+                    &token,
                     started_rx.try_recv().ok(),
                     self.shared.limits.call_timeout,
                     caller_deadline,
                 );
-                return unless_cancelled(&token, finished_or(&early, &token, stop));
             }
             started = &mut started_rx => match started {
                 Ok(started) => started,
@@ -205,7 +223,7 @@ impl DocPool {
                 Err(_) => return unless_cancelled(&token, Err(DocError::Internal)),
             },
         };
-        let (stop_at, stop) = stop_kind(started, self.shared.limits.call_timeout, caller_deadline);
+        let (stop_at, _) = stop_kind(started, self.shared.limits.call_timeout, caller_deadline);
         // An explicit cancel comes first, whatever else is ready, and is looked at again after the
         // result or the offer was chosen.
         let stopped = tokio::select! {
@@ -214,10 +232,22 @@ impl DocPool {
             // A job that saw its deadline pass (it checks the earlier of the two) stopped for the
             // same reason the timer below would have fired.
             result = result_rx => match result.unwrap_or(Err(DocError::Internal)) {
-                Err(DocError::Timeout) => finished_or(&early, &token, stop),
+                Err(DocError::Timeout) => deadline_stop(
+                    &early,
+                    &token,
+                    Some(started),
+                    self.shared.limits.call_timeout,
+                    caller_deadline,
+                ),
                 other => other,
             },
-            () = tokio::time::sleep_until(tokio::time::Instant::from_std(stop_at)) => finished_or(&early, &token, stop),
+            () = self.shared.clock.sleep_until(stop_at) => deadline_stop(
+                &early,
+                &token,
+                Some(started),
+                self.shared.limits.call_timeout,
+                caller_deadline,
+            ),
         };
         unless_cancelled(&token, stopped)
     }
@@ -227,7 +257,7 @@ impl DocPool {
     pub fn wedged_since(&self) -> Option<Instant> {
         let shared = &self.shared;
         let stuck_after = shared.limits.call_timeout.checked_mul(3)?;
-        let now = Instant::now();
+        let now = shared.clock.now();
         let mut since: Option<Instant> = None;
         for started in &shared.started {
             let started = match started.load(Ordering::Relaxed) {
@@ -277,30 +307,24 @@ fn stop_kind(
     }
 }
 
-/// The stop of a caller deadline seen before the job's start was: `Timeout` when the worker has
-/// not started, else the earlier of the two deadlines.
-fn startup_kind(
+/// What a deadline stop returns: the result the job offered (`deadline::offer`), if it had one,
+/// else the stop (`stop_kind` of the job's start, or `Timeout` when the worker has not started).
+/// An explicit cancel takes precedence over both, whichever was ready first.
+fn deadline_stop<T: Send + 'static>(
+    early: &deadline::Early,
+    token: &CancellationToken,
     started: Option<Instant>,
     call_timeout: Duration,
     caller_deadline: Option<Instant>,
-) -> DocError {
-    match started {
+) -> Result<T, DocError> {
+    let stop = match started {
         Some(started) => stop_kind(started, call_timeout, caller_deadline).1,
         None => DocError::Timeout,
-    }
-}
-
-/// What a deadline stop returns: the result the job offered (`deadline::offer`), if it had one
-/// else the stop. An explicit cancel takes precedence over both, whichever was ready first.
-fn finished_or<T: Send + 'static>(
-    early: &deadline::Early,
-    token: &CancellationToken,
-    stop: DocError,
-) -> Result<T, DocError> {
+    };
     if token.is_cancelled() {
         return Err(DocError::Cancelled);
     }
-    deadline::take_early::<T>(early).unwrap_or(Err(stop))
+    unless_cancelled(token, deadline::take_early::<T>(early).unwrap_or(Err(stop)))
 }
 
 impl Shared {
@@ -371,7 +395,7 @@ mod tests {
         task::{Context, Poll, Waker},
     };
 
-    use super::*;
+    use super::{super::clock::ManualClock, *};
 
     /// The longest a test waits for a worker: a regression fails the test, it does not hang it.
     const WAIT: Duration = Duration::from_secs(60);
@@ -395,25 +419,29 @@ mod tests {
         });
         let token = CancellationToken::new();
         token.cancel();
-        let stopped: Result<u8, DocError> = finished_or(&early, &token, DocError::CallTimeout);
+        let started = Instant::now();
+        let call = Duration::from_secs(5);
+        let stopped: Result<u8, DocError> =
+            deadline_stop(&early, &token, Some(started), call, None);
         assert_eq!(stopped, Err(DocError::Cancelled));
         // Not cancelled: the offer is what the stop returns.
         deadline::with_early(early.clone(), || {
             deadline::offer_error(DocError::Malformed("claim_unreadable"));
         });
         let stopped: Result<u8, DocError> =
-            finished_or(&early, &CancellationToken::new(), DocError::CallTimeout);
+            deadline_stop(&early, &CancellationToken::new(), Some(started), call, None);
         assert_eq!(stopped, Err(DocError::Malformed("claim_unreadable")));
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn a_caller_deadline_ready_with_the_startup_returns_the_offered_error() {
         // The job has started and offered; the caller's deadline passes before `run` looks at
-        // either, so both are ready at its next poll. The clock is paused and `run` is polled by
-        // hand: nothing but this test decides when that is.
-        let pool = DocPool::new(1, DocLimits::default()).unwrap();
+        // either, so both are ready at its next poll. The pool's clock is manual and `run` is
+        // polled by hand: nothing but this test decides when that is.
+        let clock = Arc::new(ManualClock::new());
+        let pool = DocPool::with_clock(1, DocLimits::default(), clock.clone()).unwrap();
         let cancel = CancellationToken::new();
-        let at = tokio::time::Instant::now() + Duration::from_secs(10);
+        let at = tokio::time::Instant::from_std(clock.now() + Duration::from_secs(10));
         let (offered_tx, offered_rx) = mpsc::channel::<()>();
         let (release, hold) = mpsc::channel::<()>();
         let call = pool.run(WorkspaceId::new(), &cancel, Some(at), move |_| {
@@ -429,7 +457,7 @@ mod tests {
         offered_rx
             .recv_timeout(WAIT)
             .expect("the worker picked the job up");
-        tokio::time::advance(Duration::from_secs(11)).await;
+        clock.advance(Duration::from_secs(11));
         let stopped = call.as_mut().poll(&mut cx);
         drop(release);
         assert_eq!(
@@ -473,7 +501,7 @@ mod tests {
         );
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn the_call_timeout_is_the_stop_when_it_came_before_the_caller_deadline() {
         // The worker started; the call timeout (5 s) and then the caller's deadline (10 s) pass
         // before `run` polls again. Both are ready at its next poll: the stop is the earlier one.
@@ -481,9 +509,10 @@ mod tests {
             call_timeout: Duration::from_secs(5),
             ..DocLimits::default()
         };
-        let pool = DocPool::new(1, limits).unwrap();
+        let clock = Arc::new(ManualClock::new());
+        let pool = DocPool::with_clock(1, limits, clock.clone()).unwrap();
         let cancel = CancellationToken::new();
-        let at = tokio::time::Instant::now() + Duration::from_secs(10);
+        let at = tokio::time::Instant::from_std(clock.now() + Duration::from_secs(10));
         let (in_tx, in_rx) = mpsc::channel::<()>();
         let (release, hold) = mpsc::channel::<()>();
         let call = pool.run(WorkspaceId::new(), &cancel, Some(at), move |_| {
@@ -497,7 +526,7 @@ mod tests {
         in_rx
             .recv_timeout(WAIT)
             .expect("the worker picked the job up");
-        tokio::time::advance(Duration::from_secs(11)).await;
+        clock.advance(Duration::from_secs(11));
         let stopped = call.as_mut().poll(&mut cx);
         drop(release);
         assert_eq!(stopped, Poll::Ready(Err(DocError::CallTimeout)));
@@ -510,22 +539,56 @@ mod tests {
         let tie = Some(started + call);
         assert_eq!(stop_kind(started, call, tie).1, DocError::CallTimeout);
         assert_eq!(
-            startup_kind(Some(started), call, tie),
+            deadline_stop::<u8>(
+                &deadline::early_slot(),
+                &CancellationToken::new(),
+                Some(started),
+                call,
+                tie
+            )
+            .unwrap_err(),
             DocError::CallTimeout,
             "the startup path breaks the tie as the running path does"
         );
         // Well either side of the tie.
         let early = Some(started + call - Duration::from_secs(3));
         assert_eq!(stop_kind(started, call, early).1, DocError::Timeout);
-        assert_eq!(startup_kind(Some(started), call, early), DocError::Timeout);
+        assert_eq!(
+            deadline_stop::<u8>(
+                &deadline::early_slot(),
+                &CancellationToken::new(),
+                Some(started),
+                call,
+                early
+            )
+            .unwrap_err(),
+            DocError::Timeout
+        );
         let late = Some(started + call + Duration::from_secs(3));
         assert_eq!(stop_kind(started, call, late).1, DocError::CallTimeout);
         assert_eq!(
-            startup_kind(Some(started), call, late),
+            deadline_stop::<u8>(
+                &deadline::early_slot(),
+                &CancellationToken::new(),
+                Some(started),
+                call,
+                late
+            )
+            .unwrap_err(),
             DocError::CallTimeout
         );
         // No start seen: the caller's deadline.
-        assert_eq!(startup_kind(None, call, tie), DocError::Timeout);
+        assert_eq!(
+            deadline_stop::<u8>(
+                &deadline::early_slot(),
+                &CancellationToken::new(),
+                None,
+                call,
+                tie
+            )
+            .unwrap_err(),
+            DocError::Timeout
+        );
     }
 
     #[test]
@@ -543,14 +606,15 @@ mod tests {
 
     /// A pool with no worker threads and the queue its jobs wait in: the test decides when (and
     /// whether) a queued job runs.
-    fn pool_without_workers() -> (DocPool, mpsc::Receiver<Job>) {
+    fn pool_without_workers(clock: Arc<dyn Clock>) -> (DocPool, mpsc::Receiver<Job>) {
         let (jobs, queue) = mpsc::sync_channel::<Job>(1);
         let shared = Arc::new(Shared {
             limits: DocLimits::default(),
             threads: Arc::new(Semaphore::new(1)),
             workspaces: Mutex::new(HashMap::new()),
             per_workspace: 1,
-            epoch: Instant::now(),
+            epoch: clock.now(),
+            clock,
             started: Box::new([AtomicU64::new(0)]),
         });
         (DocPool { shared, jobs }, queue)
@@ -570,14 +634,15 @@ mod tests {
         }
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn a_cancel_that_lands_while_the_startup_takes_the_offer_returns_cancelled() {
         // The queue is the test's, so the worker's start is sent only after the first poll has
-        // returned and the caller's deadline has passed: `run` is on its startup path at the
-        // second poll, where both are ready. Taking the offer cancels the caller.
-        let (pool, queue) = pool_without_workers();
+        // returned, and the caller's deadline passes before the second: `run` is on its startup
+        // path at the second poll, where both are ready. Taking the offer cancels the caller.
+        let clock = Arc::new(ManualClock::new());
+        let (pool, queue) = pool_without_workers(clock.clone());
         let cancel = CancellationToken::new();
-        let at = tokio::time::Instant::now() + Duration::from_secs(10);
+        let at = tokio::time::Instant::from_std(clock.now() + Duration::from_secs(10));
         let offered_cancel = cancel.clone();
         let call = pool.run(WorkspaceId::new(), &cancel, Some(at), move |_| {
             deadline::offer(CancelOnDrop(offered_cancel));
@@ -586,9 +651,11 @@ mod tests {
         let mut call = std::pin::pin!(call);
         let mut cx = Context::from_waker(Waker::noop());
         assert!(call.as_mut().poll(&mut cx).is_pending());
-        tokio::time::advance(Duration::from_secs(11)).await;
+        // The worker runs, and offers, before the clock passes the deadline: an offer made after
+        // it would be refused as too late, and dropped (which also cancels) at the offer.
         let job = queue.try_recv().expect("the job was queued");
         job(0);
+        clock.advance(Duration::from_secs(11));
         assert_eq!(
             call.as_mut().poll(&mut cx),
             Poll::Ready(Err(DocError::Cancelled))
@@ -599,7 +666,7 @@ mod tests {
     async fn a_cancel_that_lands_while_a_closed_start_is_settled_returns_cancelled() {
         // The worker drops the start sender without sending (it saw a cancel). The old waker, the
         // last holder of which is dropped as `run` completes the start, cancels the caller.
-        let (pool, queue) = pool_without_workers();
+        let (pool, queue) = pool_without_workers(Arc::new(RealClock));
         let cancel = CancellationToken::new();
         let call = pool.run(WorkspaceId::new(), &cancel, None, |_| Ok(1_u8));
         let mut call = std::pin::pin!(call);
@@ -617,34 +684,76 @@ mod tests {
         );
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn a_cancel_that_lands_while_the_running_stop_takes_the_offer_returns_cancelled() {
         // The call timeout stops a running job; taking the offer cancels. The clock moves past
-        // the worker's actual call deadline, taken from the start it recorded.
-        let pool = DocPool::new(1, DocLimits::default()).unwrap();
+        // the worker's actual call deadline: it does not move until the test advances it, so the
+        // start the worker recorded is the clock's value before the call.
+        let clock = Arc::new(ManualClock::new());
+        let pool = DocPool::with_clock(1, DocLimits::default(), clock.clone()).unwrap();
         let call_timeout = pool.limits().call_timeout;
         let cancel = CancellationToken::new();
         let offered_cancel = cancel.clone();
-        let (in_tx, in_rx) = mpsc::channel::<Instant>();
+        let (in_tx, in_rx) = mpsc::channel::<()>();
         let (release, hold) = mpsc::channel::<()>();
+        let started = clock.now();
         let call = pool.run(WorkspaceId::new(), &cancel, None, move |_| {
             deadline::offer(CancelOnDrop(offered_cancel));
-            let _ = in_tx.send(Instant::now());
+            let _ = in_tx.send(());
             let _ = hold.recv_timeout(WAIT);
             Ok(1_u8)
         });
         let mut call = std::pin::pin!(call);
         let mut cx = Context::from_waker(Waker::noop());
         assert!(call.as_mut().poll(&mut cx).is_pending());
-        let started = in_rx
+        in_rx
             .recv_timeout(WAIT)
             .expect("the worker picked the job up");
         assert!(call.as_mut().poll(&mut cx).is_pending());
-        let now = tokio::time::Instant::now().into_std();
-        let past = (started + call_timeout).saturating_duration_since(now) + Duration::from_secs(3);
-        tokio::time::advance(past).await;
+        let past = (started + call_timeout).saturating_duration_since(clock.now())
+            + Duration::from_secs(3);
+        clock.advance(past);
         let stopped = call.as_mut().poll(&mut cx);
         drop(release);
         assert_eq!(stopped, Poll::Ready(Err(DocError::Cancelled)));
+    }
+
+    #[tokio::test]
+    async fn a_job_reads_the_pools_clock() {
+        // `run` cancels the job's token as soon as it returns, so only a look from inside the job,
+        // before `run` is polled again, tells the pool's clock from the host's.
+        let clock = Arc::new(ManualClock::new());
+        let limits = DocLimits {
+            call_timeout: Duration::from_secs(60),
+            ..DocLimits::default()
+        };
+        let pool = DocPool::with_clock(1, limits, clock.clone()).unwrap();
+        let cancel = CancellationToken::new();
+        let (in_tx, in_rx) = mpsc::channel::<()>();
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let (res_tx, res_rx) = mpsc::channel::<Result<(), DocError>>();
+        let (release, hold) = mpsc::channel::<()>();
+        let call = pool.run(WorkspaceId::new(), &cancel, None, move |_| {
+            let _ = in_tx.send(());
+            // Waits for the controller's signal (or for its sender to drop): a timeout here could end
+            // the wait before the clock moved.
+            let _ = go_rx.recv();
+            let _ = res_tx.send(deadline::check());
+            // Held, so that the call is not yet answered by this job's result.
+            let _ = hold.recv();
+            Ok(())
+        });
+        let mut call = std::pin::pin!(call);
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(call.as_mut().poll(&mut cx).is_pending());
+        in_rx
+            .recv_timeout(WAIT)
+            .expect("the worker picked the job up");
+        clock.advance(Duration::from_secs(61));
+        go_tx.send(()).unwrap();
+        assert_eq!(res_rx.recv_timeout(WAIT), Ok(Err(DocError::Timeout)));
+        let stopped = call.as_mut().poll(&mut cx);
+        drop(release);
+        assert_eq!(stopped, Poll::Ready(Err(DocError::CallTimeout)));
     }
 }
