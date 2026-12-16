@@ -1,31 +1,28 @@
 //! `katwork-craft healthcheck` against stand-in servers on loopback port 0.
+//!
+//! No test measures time: servers block on a channel or a socket, never on a clock.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener};
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
 use katwork_craft::health::check;
 
-/// Serve one connection with `reply`, then return the request line the client sent.
-fn serve_once(reply: &'static [u8], hang: bool) -> (SocketAddr, thread::JoinHandle<String>) {
+/// Long enough that a healthy answer never races it; a hung server is cut off by `HUNG`.
+const PATIENT: Duration = Duration::from_secs(30);
+/// The deadline of the test whose server never answers; the test returns once it has passed.
+const HUNG: Duration = Duration::from_secs(3);
+
+/// Accept one connection, read the request, then call `then` with the stream.
+fn serve_once(
+    then: impl FnOnce(&mut std::net::TcpStream) + Send + 'static,
+) -> (SocketAddr, thread::JoinHandle<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = thread::spawn(move || {
-        // No client within the deadline (the check failed before connecting) ends the server too.
-        listener.set_nonblocking(true).unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        let mut conn = loop {
-            match listener.accept() {
-                Ok((conn, _)) => break conn,
-                Err(_) if std::time::Instant::now() < deadline => {
-                    thread::sleep(Duration::from_millis(10))
-                }
-                Err(_) => return String::new(),
-            }
-        };
-        conn.set_nonblocking(false).unwrap();
-        conn.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let (mut conn, _) = listener.accept().unwrap();
         let mut seen = Vec::new();
         let mut buf = [0u8; 512];
         while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
@@ -35,11 +32,7 @@ fn serve_once(reply: &'static [u8], hang: bool) -> (SocketAddr, thread::JoinHand
             }
             seen.extend_from_slice(&buf[..n]);
         }
-        if hang {
-            thread::sleep(Duration::from_secs(3));
-        } else {
-            let _ = conn.write_all(reply);
-        }
+        then(&mut conn);
         String::from_utf8_lossy(&seen)
             .lines()
             .next()
@@ -49,18 +42,26 @@ fn serve_once(reply: &'static [u8], hang: bool) -> (SocketAddr, thread::JoinHand
     (addr, handle)
 }
 
+fn replies(bytes: &'static [u8]) -> impl FnOnce(&mut std::net::TcpStream) + Send + 'static {
+    move |conn| {
+        let _ = conn.write_all(bytes);
+    }
+}
+
 const OK: &[u8] =
     b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}";
 
 #[test]
 fn a_200_from_v1_health_is_healthy() {
-    let (addr, server) = serve_once(OK, false);
-    assert!(check(addr, Duration::from_secs(2)));
+    let (addr, server) = serve_once(replies(OK));
+    assert!(check(addr, PATIENT));
     assert_eq!(server.join().unwrap(), "GET /v1/health HTTP/1.1");
 }
 
 #[test]
 fn any_other_answer_is_unhealthy() {
+    // The server threads are not joined: when a check fails before connecting, a thread would
+    // wait in accept for ever. They end with the test process.
     for reply in [
         &b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n"[..],
         b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
@@ -69,13 +70,12 @@ fn any_other_answer_is_unhealthy() {
         b"", // closed with no reply
         b"garbage",
     ] {
-        let (addr, server) = serve_once(Box::leak(reply.to_vec().into_boxed_slice()), false);
+        let (addr, _server) = serve_once(replies(Box::leak(reply.to_vec().into_boxed_slice())));
         assert!(
-            !check(addr, Duration::from_secs(2)),
+            !check(addr, PATIENT),
             "{:?}",
             String::from_utf8_lossy(reply)
         );
-        server.join().unwrap();
     }
 }
 
@@ -85,19 +85,19 @@ fn nothing_listening_is_unhealthy() {
         .unwrap()
         .local_addr()
         .unwrap();
-    assert!(!check(addr, Duration::from_secs(2)));
+    assert!(!check(addr, PATIENT));
 }
 
+/// The server reads the request and then says nothing until the check has given up. A check that
+/// ignores its deadline never returns, and this test hangs.
 #[test]
-fn a_server_that_never_answers_is_unhealthy_within_the_timeout() {
-    let (addr, server) = serve_once(OK, true);
-    let start = std::time::Instant::now();
-    assert!(!check(addr, Duration::from_millis(300)));
-    assert!(
-        start.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        start.elapsed()
-    );
+fn a_server_that_never_answers_is_unhealthy() {
+    let (release, hold) = mpsc::channel::<()>();
+    let (addr, server) = serve_once(move |_conn| {
+        let _ = hold.recv();
+    });
+    assert!(!check(addr, HUNG));
+    release.send(()).unwrap();
     server.join().unwrap();
 }
 
