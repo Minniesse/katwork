@@ -3,8 +3,8 @@
 //! neighbouring segment or a field the claim does not name leaves the figure held. More false
 //! holds are accepted by the founder ruling of 2026-12-16; no wrong pass is.
 use super::false_passes::{never_passes, passes};
-use super::harness::{cell_quoting, claim, number, number_cell, number_in, row};
-use katwork::evidence::claim::ClaimKind;
+use super::harness::{cell_quoting, claim, derived, number, number_cell, number_in, q, row};
+use katwork::evidence::claim::{ClaimKind, DeriveOp};
 use katwork::evidence::verify::{ClaimInput, ResolvedRef};
 
 fn same(text: &str) {
@@ -199,5 +199,73 @@ fn words_outside_the_segment_that_are_read_still_pass() {
     passes(
         "unit text",
         cell("revenue 50 ล้านบาท", "revenue", None, Some("หน่วย: ล้านบาท")),
+    );
+}
+
+fn change(text: &str, from: &str, to: &str) -> ClaimInput {
+    derived(text, DeriveOp::PercentChange, vec![q(from), q(to)])
+}
+
+#[test]
+fn every_operand_word_is_read() {
+    for (text, from, to) in [
+        (
+            "revenue increased 50%",
+            "France: revenue 10",
+            "Germany: revenue 15",
+        ),
+        (
+            "revenue increased 50%",
+            "revenue 10 - France",
+            "revenue 15 - Germany",
+        ),
+        ("revenue increased 50%", "3M revenue 10", "7UP revenue 15"),
+        (
+            "revenue increased 50%",
+            "acme revenue 10",
+            "globex revenue 15",
+        ),
+        ("increased 50%", "G-7 10", "G-20 15"),
+        ("รายได้เพิ่มขึ้น 50%", "บริษัทเอ รายได้ 10", "บริษัทบี รายได้ 15"),
+    ] {
+        never_passes(&format!("{from} -> {to}"), &change(text, from, to));
+    }
+    // Held by design under the founder ruling of 2026-12-16, not a wrong pass: the claim is true
+    // but its operands carry words it does not state.
+    for (text, op, a, b) in [
+        (
+            "revenue total 30",
+            DeriveOp::Sum,
+            "acme revenue 10",
+            "globex revenue 20",
+        ),
+        (
+            "sales difference 5",
+            DeriveOp::Difference,
+            "acme sales 15",
+            "globex sales 10",
+        ),
+        (
+            "sales share 150%",
+            DeriveOp::Share,
+            "acme sales 15",
+            "globex sales 10",
+        ),
+        (
+            "sales 1.5",
+            DeriveOp::Ratio,
+            "acme sales 15",
+            "globex sales 10",
+        ),
+    ] {
+        never_passes(text, &derived(text, op, vec![q(a), q(b)]));
+    }
+}
+
+#[test]
+fn operand_words_that_are_read_still_pass() {
+    passes(
+        "order words",
+        change("revenue increased 50%", "revenue base 10", "revenue now 15"),
     );
 }
