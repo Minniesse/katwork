@@ -1121,9 +1121,23 @@ fn formula_without_cache_and_untrusted_cache_are_inconclusive() {
 
 // ---------------------------------------------------------------- arithmetic
 
+/// Held by design under the founder ruling of 2026-12-16, not a wrong pass: a true sum of
+/// operands that carry words the claim does not state (`travel`, `food`).
+#[test]
+fn sums_of_differently_labelled_items_are_held() {
+    let c = derived(
+        "total 30",
+        DeriveOp::Sum,
+        vec![q("travel 10"), q("food 20")],
+    );
+    assert_eq!(status(&c), (ClaimStatus::Unverified, "number_ambiguous"));
+}
+
 #[test]
 fn derived_sum_rolls_up_in_one_comparison() {
-    let refs = || vec![q("travel 10"), q("food 20")];
+    // The operands state the claim's word: differently labelled operands (`travel`, `food`) are
+    // held since round 6 (see `sums_of_differently_labelled_items_are_held`).
+    let refs = || vec![q("total 10"), q("total 20")];
     let c = derived("total 30", DeriveOp::Sum, refs());
     assert_eq!(status(&c), (ClaimStatus::Passed, "checked"));
     let arith = of_method(&c, CheckMethod::Arithmetic);
@@ -1221,7 +1235,7 @@ fn operands_must_agree_and_resolve() {
 
 #[test]
 fn derived_claim_unit_must_match_its_operands() {
-    let baht = || vec![q("travel 10 บาท"), q("food 20 บาท")];
+    let baht = || vec![q("total 10 บาท"), q("total 20 บาท")];
     let c = derived("total 30 USD", DeriveOp::Sum, baht());
     assert_figure(&c, (Inconclusive, "operand_units_differ"));
     assert_eq!(
@@ -1356,8 +1370,8 @@ fn header_negation_or_comparator_is_not_passed() {
         "total 30",
         DeriveOp::Sum,
         vec![
-            cell(row(number_cell("10"), "travel not approved")),
-            q("food 20"),
+            cell(row(number_cell("10"), "total not approved")),
+            q("total 20"),
         ],
     );
     assert_eq!(status(&c), mismatch);
@@ -1514,8 +1528,8 @@ fn percentage_points_are_not_percent() {
 #[test]
 fn operand_scales_are_compared_like_a_number() {
     for (text, refs) in [
-        ("total 30 ล้าน", vec![q("travel 10"), q("food 20")]),
-        ("total 30 ล้านบาท", vec![q("travel 10 ล้านบาท"), q("food 20")]),
+        ("total 30 ล้าน", vec![q("total 10"), q("total 20")]),
+        ("total 30 ล้านบาท", vec![q("total 10 ล้านบาท"), q("total 20")]),
     ] {
         let c = derived(text, DeriveOp::Sum, refs);
         assert_figure(&c, (Inconclusive, "scale_unstated"));
@@ -1523,13 +1537,13 @@ fn operand_scales_are_compared_like_a_number() {
     let c = derived(
         "total 30 ล้าน",
         DeriveOp::Sum,
-        vec![q("travel 10 ล้าน"), q("food 20 ล้าน")],
+        vec![q("total 10 ล้าน"), q("total 20 ล้าน")],
     );
     assert_figure(&c, OK);
     let c = derived(
         "total 30,000,000",
         DeriveOp::Sum,
-        vec![q("travel 10 ล้าน"), q("food 20 ล้าน")],
+        vec![q("total 10 ล้าน"), q("total 20 ล้าน")],
     );
     assert_figure(&c, OK);
 }

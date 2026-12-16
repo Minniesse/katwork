@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use katwork_thai::{Ctx, Unit};
 use rust_decimal::Decimal;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::bind::Group;
 use super::bind::sign::Sign;
@@ -101,8 +101,7 @@ pub(super) fn check(
     let mut scans: Vec<Scan> = Vec::new();
     let mut sources: Vec<Source> = Vec::new();
     let mut operands: Vec<Qty> = Vec::new();
-    let mut entities: Vec<Option<BTreeSet<String>>> = Vec::new();
-    let mut partial = false;
+    let mut unread: Option<Value> = None;
     for &arg in &derive.args {
         let index = usize::from(arg);
         let Some(r) = claim.refs.get(index).filter(|r| is_resolved(r)) else {
@@ -171,13 +170,13 @@ pub(super) fn check(
             }
         };
         operands.push(qty.clone());
-        // Who the operand is about: its quote and its headers, a cell's row and column too.
-        let texts = scan.owned_texts(qty.index);
-        partial |= side.subject.partial(&texts, ctx);
-        entities.push(
-            side.subject
-                .others(&texts, derive.op == DeriveOp::PercentChange, ctx),
-        );
+        // Every word of the operand's scope is read, or the claim stays open.
+        if unread.is_none() {
+            unread = side.subject.unread(
+                &scan.scope(qty.index, ctx),
+                derive.op == DeriveOp::PercentChange,
+            );
+        }
         sources.push(source);
         scans.push(scan);
     }
@@ -348,15 +347,6 @@ pub(super) fn check(
         miss.verdict = CheckVerdict::Inconclusive;
         miss
     });
-    // Every operand is about the same entity (`France 10` and `Germany 15` are no change), once
-    // the subject binds.
-    if met.is_ok()
-        && (partial
-            || entities.iter().any(Option::is_none)
-            || entities.windows(2).any(|w| w[0] != w[1]))
-    {
-        return open("number_ambiguous", json!({"reason": "operand_entities"}));
-    }
     let qualified = !side.counts.is_empty() || scans.iter().any(|s| !s.counts.is_empty());
     for scan in &scans {
         out.extend(number::field_qualifiers(&side.counts, scan));
@@ -399,6 +389,22 @@ pub(super) fn check(
             detail,
         )
     };
+    // A word of an operand the claim does not state leaves a result neither supported nor
+    // contradicted: `France 10` and `Germany 15` are no change. A hold already in `first`
+    // keeps its own code.
+    if let Some(why) = unread
+        && matches!(
+            first.verdict,
+            CheckVerdict::Supported | CheckVerdict::Contradicted
+        )
+    {
+        // After the qualifier checks, so a qualifier hold keeps its own roll-up code.
+        out.extend(open(
+            "number_ambiguous",
+            json!({"reason": "operand_entities", "unread": why}),
+        ));
+        return out;
+    }
     out.insert(0, first);
     out
 }

@@ -64,9 +64,10 @@ fn names_with_a_digit_are_part_of_the_name() {
         change("G7 revenue increased 50%", "G7 revenue 10", "G7 revenue 15"),
     );
     // A period code is no name.
-    passes(
+    // Held since round 6: `Q1` and `Q2` are codes the claim does not state.
+    never_passes(
         "periods",
-        change("revenue increased 50%", "Q1 revenue 10", "Q2 revenue 15"),
+        &change("revenue increased 50%", "Q1 revenue 10", "Q2 revenue 15"),
     );
 }
 
@@ -214,11 +215,11 @@ fn a_scan_beyond_the_stretch_holds_and_other_clauses_are_no_scope() {
         "as of the close of business on the last trading day of the reporting month".repeat(2);
     let source = format!("sales 50 baht {tail} \u{2212}");
     never_passes("beyond", &number("sales 50 baht", &source));
-    // A sum's operands keep their own clause out of each other's scope: the capitalised word of a
-    // second clause belongs to that clause, not to the figure.
-    passes(
+    // Held since round 6: the second clause of an operand is a figureless segment the claim does
+    // not state, and it is in the operand's scope.
+    never_passes(
         "other clause",
-        derived(
+        &derived(
             "revenue total 30",
             DeriveOp::Sum,
             vec![q("revenue 10; Cost unchanged"), q("revenue 20")],

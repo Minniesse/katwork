@@ -288,31 +288,6 @@ impl Subject {
         }
         None
     }
-
-    /// What an operand's texts (its owned label and headers) are about beyond the claim: its
-    /// entity words that are no word of the claim, and, when `scope` (a change compares the same
-    /// thing at two times), every other word of theirs but the words that order the operands,
-    /// whatever its case or script, once periods, figures, units and stop words are cut. `None`
-    /// when the text is too long to read.
-    pub(super) fn others(
-        &self,
-        texts: &[String],
-        scope: bool,
-        ctx: &Ctx,
-    ) -> Option<BTreeSet<String>> {
-        let mut rest = BTreeSet::new();
-        for t in texts {
-            let t = without_figures(t, ctx)?;
-            rest.extend(readings::entity_words(std::iter::once(t.as_str()), 2, ctx));
-            if scope {
-                rest.extend(terms(&t, ctx).ok()?.words.into_iter().map(|w| w.text));
-            }
-        }
-        rest.retain(|n| {
-            !self.owns(n) && !is_unit(n, ctx) && !(scope && ORDER_WORDS.contains(&n.as_str()))
-        });
-        Some(rest)
-    }
 }
 
 /// Words that tell the two operands of a change apart: the earlier and the later reading of one
@@ -353,18 +328,6 @@ fn is_unit(word: &str, ctx: &Ctx) -> bool {
     points::suffix(&chars, 0).is_some_and(|(_, end)| end == chars.len())
         || find_numbers(&format!("1 {word}"), ctx)
             .is_ok_and(|f| f.iter().any(|n| n.value.unit.is_some()))
-}
-
-/// `text` with every figure and the points word after it blanked, `None` when it is too long.
-fn without_figures(text: &str, ctx: &Ctx) -> Option<String> {
-    let mut chars: Vec<char> = text.chars().collect();
-    for n in find_numbers(text, ctx).ok()? {
-        let end = points::suffix(&chars, n.end as usize).map_or(n.end as usize, |(_, end)| end);
-        for c in chars.iter_mut().take(end).skip(n.start as usize) {
-            *c = ' ';
-        }
-    }
-    Some(chars.into_iter().collect())
 }
 
 /// The subject of a claim text: every date `find_dates` finds is cut out and goes to `periods`;

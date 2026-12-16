@@ -309,29 +309,6 @@ impl Scan<'_> {
             .collect()
     }
 
-    /// The texts of the quote and of its headers (a cell's row and column headers): who the quote
-    /// is about.
-    pub fn field_texts(&self) -> Vec<String> {
-        self.fields
-            .iter()
-            .map(|(text, _)| (*text).to_owned())
-            .collect()
-    }
-
-    /// What the figure at quote index `index` owns, for who it is about: its label and post and
-    /// the headers, or for a cell's value (`None`) the quote and the headers.
-    pub(in crate::evidence::verify) fn owned_texts(&self, index: Option<usize>) -> Vec<String> {
-        let Some(at) = index else {
-            return self.field_texts();
-        };
-        let mut texts = self
-            .part(at)
-            .map(|s| self.sides_text(&s))
-            .unwrap_or_default();
-        texts.extend(self.fields[1..].iter().map(|(text, _)| (*text).to_owned()));
-        texts
-    }
-
     /// The words a figure's sides hold before and after it (label and post), for who it is about.
     pub fn sides_text(&self, sides: &Sides) -> Vec<String> {
         let spans = [sides.label_span(), sides.post_span()]

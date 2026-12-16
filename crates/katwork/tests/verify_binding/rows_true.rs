@@ -105,7 +105,8 @@ pub(super) fn true_claims(o: &mut Out) {
             "revenue total 30",
             vec![q("revenue 10; cost unchanged"), q("revenue 20")],
         ),
-        ARITH,
+        // Held since round 6: `cost unchanged` is a figureless segment the claim does not state.
+        Want::Held("number_ambiguous"),
     );
     o.add(
         "T11b",

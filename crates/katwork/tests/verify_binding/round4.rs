@@ -172,9 +172,10 @@ fn a_matched_figure_and_every_operand_have_compatible_entities() {
             "France revenue 15",
         ),
     );
-    passes(
-        "control: periods are no entities",
-        change("revenue increased 50%", "Q1 revenue 10", "Q2 revenue 15"),
+    // Held since round 6: `Q1` and `Q2` are codes the claim does not state.
+    never_passes(
+        "periods the claim does not state",
+        &change("revenue increased 50%", "Q1 revenue 10", "Q2 revenue 15"),
     );
 }
 
