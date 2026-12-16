@@ -345,3 +345,32 @@ pub(in crate::evidence::verify) fn of_cell(fields: &[&str], ctx: &Ctx) -> Scope 
     }
     scope
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn joins(text: &str) -> Vec<(String, bool)> {
+        let chars: Vec<char> = text.chars().collect();
+        let mut scope = Scope::default();
+        read_text(&chars, &vec![true; chars.len()], &mut scope);
+        scope.words.into_iter().map(|w| (w.text, w.joins)).collect()
+    }
+
+    #[test]
+    fn thai_runs_join_across_gaps_and_brackets_only() {
+        assert_eq!(
+            joins("ราย ได้"),
+            [("ราย".into(), false), ("ได้".into(), true)]
+        );
+        assert_eq!(
+            joins("ราย (ได้)"),
+            [("ราย".into(), false), ("ได้".into(), true)]
+        );
+        // A word of another script between them keeps them apart.
+        assert_eq!(
+            joins("ราย to ได้"),
+            [("ราย".into(), false), ("ได้".into(), false)]
+        );
+    }
+}

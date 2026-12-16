@@ -461,7 +461,7 @@ type Shape = (
 
 #[test]
 fn work_is_linear() {
-    let shapes: [Shape; 13] = [
+    let shapes: [Shape; 15] = [
         (
             "P01",
             "margin 2.5 pp.",
@@ -576,6 +576,28 @@ fn work_is_linear() {
             None,
             "Unverified number_ambiguous",
             "cost 1;",
+        ),
+        // One figureless heading segment, then many figure lines: the heading is read once per
+        // scan, never once per figure.
+        (
+            "P13",
+            "\nrevenue 1,250",
+            ClaimKind::Number,
+            "revenue 1,250",
+            Some("revenue 1,250"),
+            "Unverified number_ambiguous",
+            "France",
+        ),
+        // One long Thai run of read pieces after the figure: the split of a cluster into pieces
+        // is bounded work, never a backtracking search.
+        (
+            "P14",
+            "รายได้",
+            ClaimKind::Number,
+            "รายได้ 1",
+            None,
+            "Passed checked",
+            "รายได้ 1;",
         ),
         // One long joined series: every figure shares one group.
         (

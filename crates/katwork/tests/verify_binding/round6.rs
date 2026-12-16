@@ -128,6 +128,17 @@ fn every_thai_word_of_a_figure_is_read() {
 }
 
 #[test]
+fn thai_pieces_do_not_join_across_a_letter() {
+    // `ราย` and `ได้` are not the claim's run `รายได้` once a word of another script stands
+    // between them.
+    never_passes(
+        "joined across a letter",
+        &number("รายได้ 50", "ราย to ได้ 50"),
+    );
+    passes("one run", number("รายได้ 50", "รายได้ 50"));
+}
+
+#[test]
 fn words_a_claim_reads_still_pass() {
     passes("case folded", number("revenue 50", "Revenue 50"));
     passes("named both", number("acme revenue 50", "Acme revenue 50"));
