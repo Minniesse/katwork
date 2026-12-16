@@ -6,6 +6,7 @@ use std::{borrow::Cow, ops::Range, sync::Arc};
 use serde::{Deserialize, Serialize};
 use unicode_segmentation::UnicodeSegmentation;
 
+pub mod clock;
 pub mod colour;
 pub mod content;
 pub mod deadline;
@@ -38,8 +39,9 @@ pub use pool::DocPool;
 pub struct Rendered {
     pub bytes: Vec<u8>,
     pub claims: Vec<content::PlacedClaim>,
-    /// Set only by `typst_report::render_pdf_report`, for the bytes it exported: read-back of
-    /// such a PDF accepts Typst's `/ActualText` Thai blocks (a founder decision of 2026-12-01).
+    /// Set only by the Typst draw adapter of `typst_report::render_pdf_report`, for the bytes it
+    /// exports: read-back of such a PDF accepts Typst's `/ActualText` Thai blocks (a founder
+    /// decision of 2026-12-01).
     pub own_pdf: Option<typst_report::OwnPdf>,
 }
 
