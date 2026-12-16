@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::Read;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
@@ -295,7 +296,7 @@ fn verify_bundle_bytes(
             return Err(e);
         }
     };
-    let out = std::process::Command::new(&root.cosign)
+    let out = std::process::Command::new(format!("/proc/self/fd/{}", cosign.as_raw_fd()))
         .env_clear()
         .args(["verify-blob", "--offline", "--trusted-root"])
         .arg(format!("/proc/self/fd/{root_file}"))
@@ -330,9 +331,36 @@ fn verify_bundle_bytes(
         .collect()))
 }
 
-/// Open the Cosign binary the verification will run.
+/// SHA-256 of the one Cosign build the image ships and the fixture signer installs: the v3.1.6
+/// release asset `cosign-linux-<arch>`, as listed in that release's `cosign_checksums.txt`.
+#[cfg(target_arch = "x86_64")]
+pub const COSIGN_SHA256: &str = "318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6";
+#[cfg(target_arch = "aarch64")]
+pub const COSIGN_SHA256: &str = "bbb2ebc765f483cf9fac42da8763dddc2b55b350ee12ea0c44a520a6d6d52334";
+/// No digest is known for another architecture, so no binary matches and nothing is verified.
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+pub const COSIGN_SHA256: &str = "";
+
+/// Open the Cosign binary and check its digest. The caller runs this same descriptor, so the
+/// bytes hashed are the bytes executed.
 fn open_cosign(path: &Path) -> Result<File, VerifyError> {
-    File::open(path).map_err(|e| VerifyError::Signature(format!("cannot open cosign: {e}")))
+    let sig = |why: String| VerifyError::Signature(why);
+    let mut file = File::open(path).map_err(|e| sig(format!("cannot open cosign: {e}")))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| sig(format!("cannot read cosign: {e}")))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    if hex(&hasher.finalize()) != COSIGN_SHA256 {
+        return Err(sig("cosign is not the pinned binary".into()));
+    }
+    Ok(file)
 }
 
 /// The root as an anonymous file, so a read-only image needs no writable path for it. The
