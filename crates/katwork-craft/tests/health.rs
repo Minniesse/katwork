@@ -69,6 +69,7 @@ fn any_other_answer_is_unhealthy() {
         b"HTTP/1.1 2000 Odd\r\n\r\n",
         b"", // closed with no reply
         b"garbage",
+        b"HTTP/1.1 200", // a status line cut short is not an answer
     ] {
         let (addr, _server) = serve_once(replies(Box::leak(reply.to_vec().into_boxed_slice())));
         assert!(
@@ -103,16 +104,26 @@ fn a_server_that_never_answers_is_unhealthy() {
 
 #[test]
 fn the_binary_knows_the_healthcheck_command() {
-    // Nothing listens on the sidecar's port in this environment, so it is unhealthy: exit 1, not
-    // the usage exit 64.
+    // Nothing listens on the sidecar's port in this environment, so it is unhealthy: exit 1.
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_katwork-craft"))
         .arg("healthcheck")
         .output()
         .unwrap();
-    assert_ne!(
-        out.status.code(),
-        Some(64),
-        "{:?}",
+    assert!(
+        matches!(out.status.code(), Some(0 | 1)),
+        "{:?} {:?}",
+        out.status,
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// `healthcheck --web` is Task 17's probe of another port; until it exists it must be refused, not
+/// answered by the API probe.
+#[test]
+fn healthcheck_takes_no_other_argument() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_katwork-craft"))
+        .args(["healthcheck", "--web"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(64));
 }
