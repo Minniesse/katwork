@@ -118,3 +118,46 @@ fn a_scan_that_ends_before_a_boundary_holds() {
         number("sales 50 baht", "sales 50 baht as of close, audited"),
     );
 }
+
+#[test]
+fn names_that_look_like_other_words_are_names() {
+    for (claim, source) in [
+        ("Smith revenue 50", "April Smith revenue 50"),
+        ("revenue 50", "June revenue 50"),
+        ("revenue 50", "3M revenue 50"),
+        ("revenue 50", "eBay revenue 50"),
+        ("revenue 50", "iPhone revenue 50"),
+        ("revenue 50", "revenue 50 (France)"),
+    ] {
+        never_passes(source, &number(claim, source));
+    }
+    for text in [
+        "April Smith revenue 50",
+        "3M revenue 50",
+        "eBay revenue 50",
+        "revenue 50 (France)",
+    ] {
+        passes(text, number(text, text));
+    }
+}
+
+#[test]
+fn approximation_and_footnote_marks_hold() {
+    for tail in [
+        "circa", "(approx)", "(est.)", "approx.", "\u{2020}", "\u{2021}", "\u{a7}", "\u{b6}",
+    ] {
+        let source = format!("sales 50 baht {tail}");
+        never_passes(&source, &number("sales 50 baht", &source));
+    }
+    passes(
+        "a word after the figure",
+        number("sales 50 baht", "sales 50 baht (audited)"),
+    );
+}
+
+#[test]
+fn a_mark_before_a_long_label_holds() {
+    // The scan before a figure ends at a recognised boundary too, or it holds.
+    let source = "sales \u{2212} as of close on the last trading day of the month 50";
+    never_passes(source, &number("sales 50", source));
+}
