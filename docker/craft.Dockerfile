@@ -28,6 +28,17 @@ COPY --from=native-tree / /
 COPY --from=supervisor-build /build/target/release/katwork-craft /usr/local/bin/katwork-craft
 COPY --from=cosign-fetch /cosign /usr/local/bin/cosign
 
+# The inventory is made from the assembled tree in a stage that has a shell; the distroless
+# runtime has none. The list is the last layer, so it cannot change what it describes.
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS hashes
+COPY --from=runtime-tree / /tree
+COPY docker/craft-hashes.sh /usr/local/bin/craft-hashes.sh
+RUN bash /usr/local/bin/craft-hashes.sh /tree > /BUILD-HASHES.txt
+
 FROM runtime-tree AS runtime
+COPY --from=hashes /BUILD-HASHES.txt /usr/share/katwork-craft/BUILD-HASHES.txt
+# The supervisor starts as root (distroless's /root is 0700, so the startup walk needs it) and
+# drops each job to a fresh UID; the capability set is the one Docker grants at run time.
+USER 0:0
 ENTRYPOINT ["/usr/local/bin/katwork-craft"]
 CMD ["serve"]
