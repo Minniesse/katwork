@@ -640,7 +640,10 @@ async fn verification_after_lease_loss_during_the_lock_wait_writes_nothing(
             .fetch_all(&mut *tx)
             .await
             .unwrap();
-        let e = env.env(&ex);
+        let mut e = env.env(&ex);
+        // The steal is ordered by the lock tables, not by time: a lock wait that ends first
+        // would answer `busy` on a slow runner.
+        e.lock_timeout = std::time::Duration::from_secs(600);
         let run = pass::verify_version(&e, version);
         let steal = async {
             crate::support::locks::wait_until_blocked_on(&env.pool, pid, "artifacts").await;
