@@ -4,8 +4,15 @@ fn main() -> std::process::ExitCode {
     use katwork_craft::verify::{BUNDLE_PATH, LIST_PATH, TrustedRoot};
     use std::path::Path;
 
+    if std::env::args().nth(1).as_deref() == Some("healthcheck") {
+        let addr = katwork_craft::health::API_ADDR
+            .parse()
+            .expect("a socket address");
+        let healthy = katwork_craft::health::check(addr, std::time::Duration::from_secs(3));
+        return std::process::ExitCode::from(u8::from(!healthy));
+    }
     if std::env::args().nth(1).as_deref() != Some("serve") {
-        eprintln!("usage: katwork-craft serve");
+        eprintln!("usage: katwork-craft serve | healthcheck");
         return std::process::ExitCode::from(64);
     }
     let allow_local = std::env::var("KATWORK_CRAFT_ALLOW_LOCAL").as_deref() == Ok("1");
