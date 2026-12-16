@@ -7,7 +7,7 @@ use super::{
         DocContent, SheetSpec, check_doc, check_sheets, doubled_mark_in_doc, stray_start_in_doc,
         thai_mark_checks_in_doc, thai_mark_checks_in_sheets,
     },
-    typst_report::check_pdf_content,
+    typst_report::{check_pdf_content, strip_word_joiners},
 };
 
 /// The refusal code, with its place where the rule gives one (`stray_thai_mark U+0E48 block:1`).
@@ -28,9 +28,11 @@ pub fn admit_xlsx(mut sheets: Vec<SheetSpec>) -> Result<Vec<SheetSpec>, Refusal>
     Ok(sheets)
 }
 
-/// Admits content for a PDF report. It has no `stray_mark_in_doc` of its own:
+/// Admits content for a PDF report. Word joiners are dropped first (the fonts have no glyph for
+/// one), so what is recorded is what is drawn (ADR-0007). It has no `stray_mark_in_doc` of its own:
 /// `check_pdf_content` covers a stray mark.
 pub fn admit_pdf(mut content: DocContent) -> Result<DocContent, Refusal> {
+    strip_word_joiners(&mut content);
     check_doc(&mut content).map_err(|e| e.0.to_owned())?;
     check_pdf_content(&content)?;
     stray_start_in_doc(&content)?;

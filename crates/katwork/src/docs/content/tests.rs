@@ -2086,9 +2086,7 @@ fn well_formed_text(rng: &mut Rng) -> String {
 }
 
 fn pdf_chain(content: &DocContent) -> Result<(), String> {
-    let mut content = content.clone();
-    crate::docs::typst_report::strip_word_joiners(&mut content);
-    admit_pdf(content).map(drop)
+    admit_pdf(content.clone()).map(drop)
 }
 
 fn docx_chain(content: &DocContent) -> Result<(), String> {

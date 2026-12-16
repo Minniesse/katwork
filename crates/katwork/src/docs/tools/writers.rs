@@ -442,9 +442,7 @@ impl Tool for WritePdfReport {
     async fn call(&self, ctx: &ToolCtx, args: Value) -> Result<ToolOutput, ToolError> {
         let args: DocxArgs = serde_json::from_value(args)
             .map_err(|_| ToolError::InvalidArgs("write_pdf_report".into()))?;
-        let mut content = args.content;
-        crate::docs::typst_report::strip_word_joiners(&mut content);
-        let content = admit_pdf(content).map_err(ToolError::Refused)?;
+        let content = admit_pdf(args.content).map_err(ToolError::Refused)?;
         let name = output_name(&args.name, "pdf")?;
         let render = self.render.clone();
         write(
