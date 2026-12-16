@@ -3,48 +3,12 @@
 //! part of a figure or a date, a gap, a mark of the allowed set, or a word the closed vocabulary
 //! or the claim reads. This file is the source side (the scope walk, the tokenizer, the mark set
 //! and the vocabulary); the claim side is `Subject::unread`.
-use std::collections::HashMap;
-use std::sync::OnceLock;
-
 use katwork_thai::{Ctx, Found, Number, NumberRole, find_dates, find_numbers, is_gap};
 use serde_json::{Value, json};
 
-use super::{Bindings, Group, Kind, points, sign, step, steps};
-use crate::evidence::verify::subject::{
-    STOP_WORDS, THAI_PREFIXES, UNIT_WORDS, is_thai, runs, with_unit_words,
-};
-
-/// Scale words a unit text may state that `find_numbers` does not read after `1` ("in
-/// thousands", "(Millions of Baht)", "THB thousands", "Unit: millions"), and the Thai scales.
-pub(in crate::evidence::verify) const SCALE_WORDS: &[&str] = &[
-    "thousand",
-    "thousands",
-    "million",
-    "millions",
-    "billion",
-    "billions",
-    "mn",
-    "bn",
-    "000",
-];
-
-/// The words that make a sign-only difference a matter of wording ("a loss of 1,250" against
-/// "(1,250)"), not a contradiction.
-pub(in crate::evidence::verify) const SIGN_WORDS: &[&str] = &[
-    "ขาดทุน",
-    "ติดลบ",
-    "ลบ",
-    "ลดลง",
-    "loss",
-    "losses",
-    "deficit",
-    "negative",
-    "decrease",
-    "decline",
-];
-
-/// Lead words of a unit text, and the Thai scales the scanner reads.
-const UNIT_TEXT: &[&str] = &["unit", "units", "หน่วย", "ล้าน", "พันล้าน"];
+use super::lexicon::vocabulary;
+use super::{Bindings, Group, Kind, sign, step, steps};
+use crate::evidence::verify::subject::{STOP_WORDS, is_thai, runs, with_unit_words};
 
 /// Whether the scanner read a figure in scientific notation as its mantissa and exponent sign
 /// (`1.25E` then `05` of `1.25E-05`): the code is the figure's own text.
@@ -150,89 +114,6 @@ pub(in crate::evidence::verify) fn mark_read(text: &[char], i: usize) -> bool {
 
 fn bracket(c: char) -> bool {
     matches!(c, '(' | ')' | '[' | ']' | '\u{ff08}' | '\u{ff09}')
-}
-
-/// The single words the closed vocabulary reads in any script but Thai, lower case.
-fn vocabulary() -> &'static std::collections::HashSet<String> {
-    static WORDS: OnceLock<std::collections::HashSet<String>> = OnceLock::new();
-    WORDS.get_or_init(|| {
-        let mut set = std::collections::HashSet::new();
-        for w in lists() {
-            if !w.contains(' ') && !w.chars().any(is_thai) {
-                set.insert(w.to_lowercase());
-            }
-        }
-        set
-    })
-}
-
-/// Every word of every list this module reads, in the order of its sources.
-pub(in crate::evidence::verify) fn lists() -> Vec<&'static str> {
-    let mut all: Vec<&'static str> = Vec::new();
-    all.extend(STOP_WORDS);
-    all.extend(UNIT_WORDS.iter().map(|(w, _, _)| *w));
-    all.extend(points::WORDS.iter().map(|(w, _)| *w));
-    all.extend(points::PERCENT);
-    all.extend(UNIT_TEXT);
-    all.extend(SCALE_WORDS);
-    all.extend(SIGN_WORDS);
-    all.extend(sign::SIGN_WORDS);
-    all
-}
-
-type Pieces = (HashMap<char, Vec<Vec<char>>>, Vec<Vec<char>>);
-
-/// The Thai pieces a run is cut into, by their first code point, and the Thai prefixes.
-fn thai_pieces() -> &'static Pieces {
-    static PIECES: OnceLock<Pieces> = OnceLock::new();
-    PIECES.get_or_init(|| {
-        let mut by_first: HashMap<char, Vec<Vec<char>>> = HashMap::new();
-        for w in lists().into_iter().filter(|w| w.chars().all(is_thai)) {
-            let chars: Vec<char> = w.chars().collect();
-            by_first.entry(chars[0]).or_default().push(chars);
-        }
-        let prefixes = THAI_PREFIXES.iter().map(|w| w.chars().collect()).collect();
-        (by_first, prefixes)
-    })
-}
-
-/// Whether a Thai cluster (the runs joined across gaps or brackets, written together) is an
-/// exact concatenation of read pieces: the closed Thai vocabulary, a claim run (`claim`), a
-/// piece `extra` the claim adds (a sign pair's other word, an order word), or a prefix at the
-/// start of a run (`starts`). The split is a dynamic program, `steps` counts its work.
-pub(in crate::evidence::verify) fn thai_reads(
-    cluster: &[char],
-    starts: &[bool],
-    claim: &[Vec<char>],
-    extra: &[Vec<char>],
-) -> bool {
-    let (vocab, prefixes) = thai_pieces();
-    let len = cluster.len();
-    let mut reach = vec![false; len + 1];
-    reach[0] = true;
-    for i in 0..len {
-        if !reach[i] {
-            continue;
-        }
-        let mut try_piece = |piece: &[char]| {
-            step();
-            if cluster[i..].starts_with(piece) {
-                reach[i + piece.len()] = true;
-            }
-        };
-        for piece in vocab.get(&cluster[i]).into_iter().flatten() {
-            try_piece(piece);
-        }
-        for piece in claim.iter().chain(extra).filter(|p| p[0] == cluster[i]) {
-            try_piece(piece);
-        }
-        if starts[i] {
-            for piece in prefixes {
-                try_piece(piece);
-            }
-        }
-    }
-    reach[len]
 }
 
 /// Reads the live code points of `text` (those in scope and not part of a figure or a date) into

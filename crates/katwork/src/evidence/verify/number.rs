@@ -7,9 +7,9 @@ use katwork_thai::{Ctx, Flags, Found, Number, NumberRole, TooLong, Unit, find_nu
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde_json::{Value, json};
 
+use super::bind::lexicon::{SCALE_WORDS, SIGN_WORDS};
 pub(super) use super::bind::points::Per;
 use super::bind::points::{self, WINDOW};
-use super::bind::scope::{SCALE_WORDS, SIGN_WORDS};
 use super::bind::sign::{self, Sign};
 use super::bind::{self, readings, steps};
 use super::cell::{self, CellValue, cell_per};

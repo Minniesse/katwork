@@ -9,7 +9,8 @@ use katwork_thai::{
 };
 use serde_json::{Value, json};
 
-use super::bind::scope::{self, Scope, Unread};
+use super::bind::lexicon;
+use super::bind::scope::{Scope, Unread};
 use super::{CheckVerdict, ResolvedRef, qualifier};
 use crate::evidence::instruction::instruction_like;
 
@@ -238,7 +239,7 @@ impl Subject {
                     starts.extend((0..run.text.chars().count()).map(|i| i == 0));
                     cluster.extend(run.text.chars());
                 }
-                if !scope::thai_reads(&cluster, &starts, &claim_runs, &extra) {
+                if !lexicon::thai_reads(&cluster, &starts, &claim_runs, &extra) {
                     let text: String = cluster.iter().collect();
                     return held(Unread::Word(text));
                 }

@@ -32,6 +32,7 @@ pub(super) fn step() {
 }
 
 mod gaps;
+pub(super) mod lexicon;
 pub(super) mod points;
 pub(super) mod readings;
 pub(super) mod scope;
