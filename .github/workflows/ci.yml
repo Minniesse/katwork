@@ -32,6 +32,8 @@ jobs:
           bash scripts/check-test-timing.sh || rc=1
           python3 -IB scripts/check-support-timers.py --self-test || rc=1
           python3 -IB scripts/check-support-timers.py || rc=1
+          python3 -IB scripts/pillars.py --self-test || rc=1
+          python3 -IB scripts/pillars.py check || rc=1
           exit "$rc"
 
   clippy:
