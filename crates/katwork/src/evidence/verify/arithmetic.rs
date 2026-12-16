@@ -101,7 +101,7 @@ pub(super) fn check(
     let mut scans: Vec<Scan> = Vec::new();
     let mut sources: Vec<Source> = Vec::new();
     let mut operands: Vec<Qty> = Vec::new();
-    let mut unread: Option<Value> = None;
+    let mut unread: Option<(u8, Value)> = None;
     for &arg in &derive.args {
         let index = usize::from(arg);
         let Some(r) = claim.refs.get(index).filter(|r| is_resolved(r)) else {
@@ -172,10 +172,13 @@ pub(super) fn check(
         operands.push(qty.clone());
         // Every word of the operand's scope is read, or the claim stays open.
         if unread.is_none() {
-            unread = side.subject.unread(
-                &scan.scope(qty.index, ctx),
-                derive.op == DeriveOp::PercentChange,
-            );
+            unread = side
+                .subject
+                .unread(
+                    &scan.scope(qty.index, ctx),
+                    derive.op == DeriveOp::PercentChange,
+                )
+                .map(|why| (arg, why));
         }
         sources.push(source);
         scans.push(scan);
@@ -392,7 +395,7 @@ pub(super) fn check(
     // A word of an operand the claim does not state leaves a result neither supported nor
     // contradicted: `France 10` and `Germany 15` are no change. A hold already in `first`
     // keeps its own code.
-    if let Some(why) = unread
+    if let Some((arg, why)) = unread
         && matches!(
             first.verdict,
             CheckVerdict::Supported | CheckVerdict::Contradicted
@@ -401,7 +404,7 @@ pub(super) fn check(
         // After the qualifier checks, so a qualifier hold keeps its own roll-up code.
         out.extend(open(
             "number_ambiguous",
-            json!({"reason": "operand_entities", "unread": why}),
+            json!({"reason": "operand_entities", "arg": arg, "unread": why}),
         ));
         return out;
     }
