@@ -2417,5 +2417,8 @@ fn office_admission_keeps_word_joiners_in_the_recorded_text() {
     let sheets: Vec<SheetSpec> =
         serde_json::from_value(json!([{"name": "S", "rows": [["a\u{2060}b"]]}])).unwrap();
     let admitted = admit_xlsx(sheets).expect("xlsx admitted");
-    assert!(format!("{admitted:?}").contains("\\u{2060}"), "Debug escapes it");
+    assert!(
+        format!("{admitted:?}").contains("\\u{2060}"),
+        "Debug escapes it"
+    );
 }

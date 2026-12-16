@@ -1,6 +1,6 @@
 //! Admission: the one step per written format that takes a Kat's content and returns the content
 //! to write, or a refusal code. The writers record what admission returns (ADR-0007), so every
-//! pre-write check of a format lives here, in the order the format has always run them.
+//! pre-write content check of a format lives here, in the order the format has always run them.
 
 use super::{
     content::{
