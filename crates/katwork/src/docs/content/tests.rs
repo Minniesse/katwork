@@ -2412,13 +2412,9 @@ fn pdf_admission_strips_word_joiners_from_every_text() {
 
 #[test]
 fn office_admission_keeps_word_joiners_in_the_recorded_text() {
-    let admitted = admit_docx(word_joiner_doc()).expect("docx admitted");
-    assert!(all_texts(&admitted).contains(&"1\u{2060}2.5".to_owned()));
+    let doc = word_joiner_doc();
+    assert_eq!(admit_docx(doc.clone()), Ok(doc));
     let sheets: Vec<SheetSpec> =
         serde_json::from_value(json!([{"name": "S", "rows": [["a\u{2060}b"]]}])).unwrap();
-    let admitted = admit_xlsx(sheets).expect("xlsx admitted");
-    assert!(
-        format!("{admitted:?}").contains("\\u{2060}"),
-        "Debug escapes it"
-    );
+    assert_eq!(admit_xlsx(sheets.clone()), Ok(sheets));
 }
