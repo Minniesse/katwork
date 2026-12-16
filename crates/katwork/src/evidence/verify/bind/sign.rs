@@ -66,7 +66,7 @@ const SIGN_WORDS: [&str; 3] = ["minus", "negative", "\u{e25}\u{e1a}"];
 
 /// The code points, besides letters, digits, gaps and ASCII punctuation, that a rule reads as
 /// text around a figure, by what they are.
-const CLASSIFIED: [(u32, u32, &str); 27] = [
+const CLASSIFIED: [(u32, u32, &str); 26] = [
     (0xa1, 0xa5, "Latin-1 inverted marks and currency"),
     (0xa9, 0xa9, "copyright sign"),
     (0xab, 0xab, "left guillemet"),
@@ -78,7 +78,6 @@ const CLASSIFIED: [(u32, u32, &str); 27] = [
     (0x66a, 0x66a, "Arabic percent sign"),
     (0xe00, 0xe7f, "Thai letters, marks, baht and punctuation"),
     (0x2018, 0x201f, "quotes"),
-    (0x2025, 0x2026, "leaders"),
     (0x2030, 0x2037, "per mille and primes"),
     (0x2039, 0x203a, "single guillemets"),
     (0x203c, 0x203d, "exclamation and interrobang"),
@@ -101,7 +100,7 @@ const CLASSIFIED: [(u32, u32, &str); 27] = [
 ];
 
 /// ASCII marks that act on the figure beside them (an exponent, an approximation, a footnote, a
-/// reference, a pipe or backslash, a label's underscore): no rule reads them, so a figure beside
+/// reference, a backslash, a label's underscore), also in full-width form: no rule reads them, so a figure beside
 /// one has no sign to trust. The other ASCII punctuation is read.
 const OPERATORS: &[char] = &['^', '~', '*', '#', '@', '\\', '_', '`'];
 
@@ -114,20 +113,26 @@ fn classified(text: &[char], i: usize) -> bool {
     let c = text[i];
     let u = u32::from(c);
     let figure = |c: Option<&char>| c.is_some_and(|c| c.is_numeric() || *c == '%');
-    c.is_alphanumeric()
-        || (c.is_ascii_punctuation() && !OPERATORS.contains(&c))
-        || is_gap(c)
-        || CLASSIFIED
-            .iter()
-            .any(|(from, to, _)| (*from..=*to).contains(&u))
-        || match c {
-            '\u{300}'..='\u{36f}' => i > 0 && text[i - 1].is_alphabetic(),
-            '\u{d7}' | '\u{f7}' => {
-                figure(text[..i].iter().rev().find(|c| !is_gap(**c)))
-                    && figure(text[i + 1..].iter().find(|c| !is_gap(**c)))
-            }
-            _ => false,
-        }
+    // A full-width form of an operator (`＾`, `＊`) is read as the operator.
+    let plain = match u32::from(c) {
+        0xff01..=0xff5e => char::from_u32(u32::from(c) - 0xfee0).unwrap_or(c),
+        _ => c,
+    };
+    !OPERATORS.contains(&plain)
+        && (c.is_alphanumeric()
+            || c.is_ascii_punctuation()
+            || is_gap(c)
+            || CLASSIFIED
+                .iter()
+                .any(|(from, to, _)| (*from..=*to).contains(&u))
+            || match c {
+                '\u{300}'..='\u{36f}' => i > 0 && text[i - 1].is_alphabetic(),
+                '\u{d7}' | '\u{f7}' => {
+                    figure(text[..i].iter().rev().find(|c| !is_gap(**c)))
+                        && figure(text[i + 1..].iter().find(|c| !is_gap(**c)))
+                }
+                _ => false,
+            })
 }
 
 /// Text that may stand between a sign and its figure or after the figure: no digit, no sign,
