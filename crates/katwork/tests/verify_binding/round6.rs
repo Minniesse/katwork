@@ -3,7 +3,7 @@
 //! neighbouring segment or a field the claim does not name leaves the figure held. More false
 //! holds are accepted by the founder ruling of 2026-12-16; no wrong pass is.
 use super::false_passes::{never_passes, passes};
-use super::harness::{cell_quoting, claim, number, number_cell, row};
+use super::harness::{cell_quoting, claim, number, number_cell, number_in, row};
 use katwork::evidence::claim::ClaimKind;
 use katwork::evidence::verify::{ClaimInput, ResolvedRef};
 
@@ -140,4 +140,64 @@ fn words_a_claim_reads_still_pass() {
     ] {
         same(text);
     }
+}
+
+#[test]
+fn words_outside_the_segment_are_read() {
+    for source in [
+        "France: revenue 50",
+        "revenue 50 - France",
+        "France\nrevenue 50",
+        "revenue 50\n(France)",
+        "St. Lucia: revenue 50",
+        "n. Ireland: revenue 50",
+    ] {
+        never_passes(source, &number("revenue 50", source));
+    }
+    // A narrow quote still sees the words of its block.
+    never_passes(
+        "narrow quote",
+        &number_in("revenue 50", "revenue 50", "France: revenue 50"),
+    );
+    // A cell reads its sheet name and unit context.
+    never_passes(
+        "sheet",
+        &cell("revenue 50", "revenue", Some("France"), None),
+    );
+    never_passes("unit", &cell("revenue 50", "revenue", None, Some("France")));
+    never_passes(
+        "mark",
+        &cell("revenue 50", "revenue", None, Some("\u{2030}")),
+    );
+    for source in [
+        "France: revenue 50; costs 20",
+        "France\nrevenue 50\ncosts 20",
+    ] {
+        never_passes(source, &number("costs 20", source));
+    }
+    for source in ["ฝรั่งเศส: รายได้ 50 บาท", "ฝรั่งเศส\nรายได้ 50 บาท"]
+    {
+        never_passes(source, &number("รายได้ 50 บาท", source));
+    }
+}
+
+#[test]
+fn words_outside_the_segment_that_are_read_still_pass() {
+    passes(
+        "another segment's own words",
+        number("Europe revenue 50", "Europe revenue 50; Asia revenue 60"),
+    );
+    passes(
+        "a figured neighbour",
+        number("revenue 50", "revenue 50; costs 60"),
+    );
+    passes("no sheet", cell("revenue 50", "revenue", None, None));
+    passes(
+        "default sheet",
+        cell("revenue 50", "revenue", Some("Sheet1"), None),
+    );
+    passes(
+        "unit text",
+        cell("revenue 50 ล้านบาท", "revenue", None, Some("หน่วย: ล้านบาท")),
+    );
 }

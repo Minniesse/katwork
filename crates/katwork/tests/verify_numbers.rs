@@ -132,6 +132,7 @@ fn of_method(c: &ClaimInput, method: CheckMethod) -> Vec<CheckOutcome> {
 /// block's segment holds a word, a mark or a figure the claim does not state (founder ruling of
 /// 2026-12-16: more false holds, no wrong pass). `assert_figure` expects the hold for them.
 const UNREAD: &[(&str, &str)] = &[
+    ("revenue 1,250", "revenue 1,250: cost flat"),
     (
         "รายได\u{e49} 1,250 ล\u{e49}านบาท",
         "รายได\u{e49} 1,250 ล\u{e49}านบาท ค\u{e48}าใช\u{e49}จ\u{e48}ายคงท\u{e35}\u{e48}",

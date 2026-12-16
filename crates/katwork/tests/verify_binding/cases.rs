@@ -159,7 +159,8 @@ fn variants(o: &mut Out) {
             "T04a",
             "Operating costs 1,250 baht",
             "Operating costs 1,250 baht; Revenue grew",
-            NUM,
+            // Held since round 6: `Revenue grew` is a figureless neighbour segment.
+            Want::Held("number_ambiguous"),
         ),
         (
             "T15a",

@@ -40,9 +40,11 @@ pub(super) fn true_claims(o: &mut Out) {
             "Revenue grew! Operating costs 1,250 baht",
         )],
     );
+    // Held since round 6: `รายได้เติบโต` is a figureless neighbour segment the claim does not
+    // state.
     o.numbers(
         "T04b",
-        NUM,
+        Want::Held("number_ambiguous"),
         &[("ค่าใช้จ่าย 1,250 บาท", "รายได้เติบโต ฯ ค่าใช้จ่าย 1,250 บาท")],
     );
     o.selves("T05a", NUM, &["ฝ่าย ข งบประมาณ 1,250 ล้านบาท"]);
