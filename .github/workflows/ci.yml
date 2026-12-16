@@ -337,6 +337,13 @@ jobs:
       - run: sh scripts/check-craft-lock.sh --check-profiles
       - run: sh scripts/tests/craft-ci.sh
       - run: bash scripts/tests/craft-trusted-root.sh
+      - run: bash scripts/tests/craft-signed-wired.sh
+      # The signed-fixture tests need Cosign; the version and installer are the fixture signer's.
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6
+      - run: bash scripts/ci-rust.sh
+      - run: KATWORK_TEST_COSIGN="$(command -v cosign)" cargo test --locked -p katwork-craft --test signed -- --ignored
 
   fuzz-smoke:
     env:
