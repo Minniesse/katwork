@@ -4,6 +4,7 @@
 #   scripts/check-craft-lock.sh [lock]                  check the lock (default docker/craft-binaries.lock)
 #   scripts/check-craft-lock.sh --allow-missing [lock]  the same, but list the apps without a row instead of failing
 #   scripts/check-craft-lock.sh --check-profiles [lock]  also check feature lists against pinned fork profiles
+#   scripts/check-craft-lock.sh --check-profiles-dir <dir> [lock]  the same, reading <dir>/<app>.tsv, no network
 #   scripts/check-craft-lock.sh --self-test             run the check on built-in bad and good rows
 #
 # A row is nine whitespace-separated columns:
@@ -28,12 +29,16 @@ GATES="$GATES patent-codecs h264 h264enc h264-decode h264-encode hevc hevcenc he
 # Apps whose Thai gate test must be pinned (Tasks 18-22 each add theirs).
 REQUIRE_THAI_GATE=""
 # The Task 13 forks with a checked scripts/katwork-profile.tsv. The others use no explicit features.
-PROFILE_APPS="wordcraft pdfcraft vectorcraft figcraft photocraft lightcraft effectcraft soundcraft"
+PROFILE_APPS="wordcraft pdfcraft deckcraft filmcraft vectorcraft figcraft photocraft lightcraft effectcraft soundcraft"
 
 check() {
-  LC_ALL=C awk -v apps="$APPS" -v gates="$GATES" -v thai="$REQUIRE_THAI_GATE" \
-    -v allow_missing="${2:-}" -v lock="$1" -v profiles="${3:-}" -v profile_apps="$PROFILE_APPS" '
+  # awk reads an operand like name=value as an assignment: qualify a relative lock path.
+  case "$1" in /*|./*|../*) lockfile=$1 ;; *) lockfile=./$1 ;; esac
+  # The paths go through the environment: awk -v would decode a backslash escape in them.
+  CRAFT_LOCK="$1" CRAFT_PROFILES="${3:-}" LC_ALL=C awk -v apps="$APPS" -v gates="$GATES" -v thai="$REQUIRE_THAI_GATE" \
+    -v allow_missing="${2:-}" -v profile_apps="$PROFILE_APPS" '
     BEGIN {
+      lock = ENVIRON["CRAFT_LOCK"]; profiles = ENVIRON["CRAFT_PROFILES"]
       n = split(apps, a, " "); for (i = 1; i <= n; i++) known[a[i]] = 1
       n = split(gates, g, " "); for (i = 1; i <= n; i++) gate[g[i]] = 1
       n = split(thai, t, " "); for (i = 1; i <= n; i++) needthai[t[i]] = 1
@@ -110,7 +115,7 @@ check() {
       if (!bad) printf "check-craft-lock: ok (%d rows)\n", rows; exit bad
     }
     function n_apps(   c, k) { c = 0; for (k in a) c++; return c }
-  ' "$1"
+  ' "$lockfile"
 }
 
 check_profiles() {
@@ -126,6 +131,12 @@ check_profiles() {
     esac
   done < "$1"
   check "$1" "" "$dir"
+}
+
+# check_profiles_dir <dir> [lock]: like check_profiles, with each profile read from <dir>/<app>.tsv.
+check_profiles_dir() {
+  check "$2" > /dev/null || { check "$2"; return 1; }
+  check "$2" "" "$1"
 }
 
 self_test() {
@@ -148,6 +159,8 @@ self_test() {
     if [ "${MODE:-}" = --check-profiles ]; then
       PATH="$dir/bin:$PATH" FIXTURE_PROFILES="$dir/downloads" \
         sh "$0" --check-profiles "$dir/lock" > "$dir/out" 2>&1; got=$?
+    elif [ "${MODE:-}" = --check-profiles-dir ]; then
+      sh "$0" --check-profiles-dir "${PROFILE_FLAT:?}" "$dir/lock" > "$dir/out" 2>&1; got=$?
     else
       REQUIRE_THAI_GATE=${THAI:-} check "$dir/lock" "${MODE:-}" "${PROFILE_DIR:-}" > "$dir/out" 2>&1; got=$?
     fi
@@ -289,7 +302,7 @@ EOF
   chmod +x "$dir/bin/curl" || return 1
   # Each expected profile needs a nonempty feature list on one target to catch a skipped fork.
   profiled_lock=$complete
-  for a in wordcraft pdfcraft vectorcraft figcraft photocraft lightcraft effectcraft soundcraft; do
+  for a in wordcraft pdfcraft deckcraft filmcraft vectorcraft figcraft photocraft lightcraft effectcraft soundcraft; do
     case "$a" in
       pdfcraft) features=mcp ;;
       lightcraft) features=denoise ;;
@@ -302,7 +315,7 @@ EOF
   done
   echo 'lightcraft-engine native - lightcraft-fetch present' >> "$dir/downloads/lightcraft/$c/scripts/katwork-profile.tsv"
   echo 'photocraft-web-boot wasm32 - photocraft-plugins absent' >> "$dir/downloads/photocraft/$c/scripts/katwork-profile.tsv"
-  FILL=0 MODE=--check-profiles case_ 0 "profile mode accepts the eight pinned profiles" "$profiled_lock"
+  FILL=0 MODE=--check-profiles case_ 0 "profile mode accepts the ten pinned profiles" "$profiled_lock"
   FILL=0 MODE=--check-profiles case_ 1 "profile mode rejects missing PdfCraft mcp" "$(echo "$profiled_lock" | sed 's/ mcp / - /')"
   FILL=0 MODE=--check-profiles case_ 1 "profile mode rejects LightCraft engine in place of CLI" \
     "$(echo "$profiled_lock" | sed 's/ lightcraft-cli lightcraft-cli denoise / lightcraft-engine lightcraft-cli - /')"
@@ -310,6 +323,39 @@ EOF
     "$(echo "$profiled_lock" | sed 's/ lightcraft-cli lightcraft-cli / lightcraft-cli lightcraft-engine /')"
   FILL=0 MODE=--check-profiles case_ 1 "profile mode rejects PhotoCraft auxiliary web directory" \
     "$(echo "$profiled_lock" | sed 's| apps/photocraft-web | apps/photocraft-web-boot |')"
+
+  # The local-directory mode reads <dir>/<app>.tsv, which the image build fills from each fetched checkout.
+  mkdir "$dir/flat" || return 1
+  for a in $PROFILE_APPS; do cp "$dir/downloads/$a/$c/scripts/katwork-profile.tsv" "$dir/flat/$a.tsv" || return 1; done
+  # A sentinel curl and wget stand first on PATH for every dir-mode case and log each call: the mode is offline.
+  mkdir "$dir/nonet" || return 1
+  for tool in curl wget; do
+    printf '#!/bin/sh\necho "%s $*" >> "%s"\nexit 1\n' "$tool" "$dir/net-calls" > "$dir/nonet/$tool" || return 1
+    chmod +x "$dir/nonet/$tool" || return 1
+  done
+  : > "$dir/net-calls"
+  OLDPATH=$PATH; PATH="$dir/nonet:$PATH"
+  PROFILE_FLAT="$dir/flat" FILL=0 MODE=--check-profiles-dir case_ 0 "dir mode accepts a directory holding every profile" "$profiled_lock"
+  PROFILE_FLAT="$dir/flat" FILL=0 MODE=--check-profiles-dir case_ 1 "dir mode rejects a drifted feature row" \
+    "$(echo "$profiled_lock" | sed 's/ mcp / - /')"
+  mkdir "$dir/flat-missing" || return 1
+  for a in $PROFILE_APPS; do [ "$a" = filmcraft ] || cp "$dir/flat/$a.tsv" "$dir/flat-missing/$a.tsv"; done
+  PROFILE_FLAT="$dir/flat-missing" FILL=0 MODE=--check-profiles-dir case_ 1 "dir mode rejects a missing app file" "$profiled_lock"
+  PROFILE_FLAT="$dir/absent" FILL=0 MODE=--check-profiles-dir case_ 1 "dir mode rejects an absent directory" "$profiled_lock"
+  # A directory name holding a literal backslash-t is read as written, never as a tab.
+  mkdir "$dir/p\\tq" "$dir/p	q" || return 1
+  cp "$dir"/flat/*.tsv "$dir/p	q/" || return 1
+  PROFILE_FLAT="$dir/p\\tq" FILL=0 MODE=--check-profiles-dir case_ 1 "dir mode does not decode a literal backslash-t into a tab" "$profiled_lock"
+  cp "$dir"/flat/*.tsv "$dir/p\\tq/" || return 1
+  PROFILE_FLAT="$dir/p\\tq" FILL=0 MODE=--check-profiles-dir case_ 0 "dir mode reads a directory named with a literal backslash-t" "$profiled_lock"
+  # A relative lock named like an awk assignment (name=value) is a file, not an assignment.
+  self=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
+  mkdir "$dir/rel" || return 1
+  printf '%s\n' "$profiled_lock" > "$dir/rel/name=value" || return 1
+  (cd "$dir/rel" && sh "$self" --check-profiles-dir "$dir/flat" name=value < /dev/null > "$dir/out" 2>&1); got=$?
+  if [ "$got" != 0 ]; then echo "self-test FAIL: dir mode on a relative lock named name=value (want 0, got $got)"; sed 's/^/  /' "$dir/out"; failed=1; fi
+  PATH=$OLDPATH
+  if [ -s "$dir/net-calls" ]; then echo "self-test FAIL: dir mode ran a network command"; sed 's/^/  /' "$dir/net-calls"; failed=1; fi
 
   printf '%s\n' 'pdfcraft-cli native 01 pdfcraft-js present' 'pdfcraft-web wasm32 01 pdfcraft-js present' > "$dir/downloads/pdfcraft/$c/scripts/katwork-profile.tsv"
   numeric_lock=$(echo "$profiled_lock" | sed 's| mcp apps/pdfcraft-web - | 01 apps/pdfcraft-web 01 |')
@@ -332,6 +378,7 @@ EOF
 case "${1:-}" in
   --self-test) self_test ;;
   --check-profiles) check_profiles "${2:-$(dirname "$0")/../docker/craft-binaries.lock}" ;;
+  --check-profiles-dir) check_profiles_dir "${2:?usage: --check-profiles-dir <dir> [lock]}" "${3:-$(dirname "$0")/../docker/craft-binaries.lock}" ;;
   --allow-missing) check "${2:-$(dirname "$0")/../docker/craft-binaries.lock}" --allow-missing ;;
   -*) echo "usage: $0 [--self-test | [--allow-missing | --check-profiles] lock]" >&2; exit 2 ;;
   *) check "${1:-$(dirname "$0")/../docker/craft-binaries.lock}" ;;

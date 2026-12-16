@@ -32,6 +32,8 @@ jobs:
           bash scripts/check-test-timing.sh || rc=1
           python3 -IB scripts/check-support-timers.py --self-test || rc=1
           python3 -IB scripts/check-support-timers.py || rc=1
+          python3 -IB scripts/pillars.py --self-test || rc=1
+          python3 -IB scripts/pillars.py check || rc=1
           exit "$rc"
 
   clippy:
@@ -354,6 +356,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: sh scripts/check-craft-lock.sh --self-test
       - run: sh scripts/check-craft-lock.sh --check-profiles
+      - run: sh scripts/tests/craft-ci.sh
 
   fuzz-smoke:
     env:

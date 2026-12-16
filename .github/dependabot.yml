@@ -6,6 +6,10 @@ updates:
       - "/fuzz"
     schedule:
       interval: weekly
+    # #330: unicode-properties 0.1.4+ reports a newer Unicode version than caseless covers; ignored
+    # until caseless supports it (guard: name_unicode_repertoire_does_not_exceed_case_fold_tables).
+    ignore:
+      - dependency-name: unicode-properties
     groups:
       minor-and-patch:
         update-types: [minor, patch]
