@@ -101,6 +101,11 @@ const CLASSIFIED: [(u32, u32, &str); 28] = [
     (0xffe0, 0xffe1, "full-width cent and pound"),
 ];
 
+/// ASCII marks that act on the figure beside them (an exponent, an approximation, a footnote, a
+/// reference, a pipe or backslash, a label's underscore): no rule reads them, so a figure beside
+/// one has no sign to trust. The other ASCII punctuation is read.
+const OPERATORS: &[char] = &['^', '~', '*', '#', '@', '\\', '_', '`'];
+
 /// Whether a mark is one a rule reads: a letter or digit, a gap, ASCII punctuation or symbol, a
 /// code point of `CLASSIFIED`, an accent on its own letter, or a multiplication or division sign
 /// between two figures. A sign is read before this; any other mark (a math operator, an arrow, a
@@ -111,7 +116,7 @@ fn classified(text: &[char], i: usize) -> bool {
     let u = u32::from(c);
     let figure = |c: Option<&char>| c.is_some_and(|c| c.is_numeric() || *c == '%');
     c.is_alphanumeric()
-        || c.is_ascii_punctuation()
+        || (c.is_ascii_punctuation() && !OPERATORS.contains(&c))
         || is_gap(c)
         || CLASSIFIED
             .iter()
@@ -253,9 +258,9 @@ pub(in crate::evidence::verify) fn bind(
         .any(|c| c.is_alphabetic());
     let after_figure = stop.is_some_and(|c| c.is_numeric() || c == '%') && !token_has_letter;
     let operator = count > 0 && after_figure;
-    // A mark no rule classifies, or a sign word the scanner did not read, stands before the figure.
-    let unresolved = (stop.is_some() && !classified(before, at - 1))
-        || (!read_negative && sign_word(&before[..at]));
+    // A sign word the scanner did not read stands before the figure (a mark no rule classifies is
+    // found by `marked_before`).
+    let unresolved = !read_negative && sign_word(&before[..at]);
     // A sign, then marks or a unit word that are no gap (`−~50`, `−€50`, `−USD 50`), then the figure.
     let apart =
         stop.is_some() && (signed_beyond(&before[..at], count > 0) || marked_before(&before[..at]));
@@ -263,19 +268,23 @@ pub(in crate::evidence::verify) fn bind(
     let rest = text.get(end..).unwrap_or_default();
     // The whole gap run is skipped, then at most REACH marks and letters; a mark no rule
     // classifies in that stretch leaves the sign unresolved.
-    let (mut seen, mut chars, mut skipped, mut mark) = (0, 0, 0, false);
+    let (mut chars, mut skipped, mut mark) = (0, 0, false);
     while let Some(&c) = rest.get(skipped) {
         if is_gap(c) {
             skipped += 1;
             continue;
         }
-        // A run of letters is one word; every mark is its own.
-        let word = c.is_alphabetic() && skipped > 0 && rest[skipped - 1].is_alphabetic();
-        if !between(c) || chars == MAX_STRETCH || (!word && seen == REACH) {
+        if !between(c) {
+            break;
+        }
+        // The scan ends before a boundary (a figure, a sign, a clause end, the text's end): what
+        // lies beyond is unread, so the sign is unresolved.
+        if chars == MAX_STRETCH {
+            mark = true;
             break;
         }
         mark |= !classified(text, end + skipped);
-        (seen, chars, skipped) = (seen + usize::from(!word), chars + 1, skipped + 1);
+        (chars, skipped) = (chars + 1, skipped + 1);
     }
     let trailing = rest.get(skipped).copied();
     let after = trailing.is_some_and(|c| {

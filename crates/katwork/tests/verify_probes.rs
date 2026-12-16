@@ -523,6 +523,10 @@ const BASELINE: &str = include_str!("data/verify_probes_2ae830c.txt");
 /// probe adds it here in the same commit. At merge this is the table of every changed probe.
 const CHANGED_PROBES: &[(&str, &str)] = &[
     (
+        "F7",
+        "a tilde between two figures is an operator no rule classifies: held as number_ambiguous before the subject is read (still held)",
+    ),
+    (
         "X-S10",
         "a mark no rule classifies (an arrow) beside a figure leaves its sign unresolved: held as number_ambiguous before the subject is read",
     ),

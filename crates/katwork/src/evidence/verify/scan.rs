@@ -315,6 +315,30 @@ impl Scan<'_> {
             .collect()
     }
 
+    /// What the figure at quote index `index` owns, for who it is about: its label and post and
+    /// the headers, or for a cell's value (`None`) the quote and the headers.
+    pub fn owned_texts(&self, index: Option<usize>) -> Vec<String> {
+        let Some(at) = index else {
+            return self.field_texts();
+        };
+        let mut texts = self
+            .part(at)
+            .map(|s| self.sides_text(&s))
+            .unwrap_or_default();
+        texts.extend(self.fields[1..].iter().map(|(text, _)| (*text).to_owned()));
+        // A bracketed note names who or what a figure is about too (`revenue 10 (France)`).
+        let mut note: Option<String> = None;
+        for c in self.fields[0].0.chars() {
+            match (c, &mut note) {
+                ('(' | '[' | '\u{ff08}', None) => note = Some(String::new()),
+                (')' | ']' | '\u{ff09}', Some(_)) => texts.extend(note.take()),
+                (c, Some(n)) => n.push(c),
+                _ => {}
+            }
+        }
+        texts
+    }
+
     /// The words a figure's sides hold before and after it (label and post), for who it is about.
     pub fn sides_text(&self, sides: &Sides) -> Vec<String> {
         let spans = [sides.label_span(), sides.post_span()]

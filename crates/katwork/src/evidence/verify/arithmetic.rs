@@ -101,7 +101,7 @@ pub(super) fn check(
     let mut scans: Vec<Scan> = Vec::new();
     let mut sources: Vec<Source> = Vec::new();
     let mut operands: Vec<Qty> = Vec::new();
-    let mut entities: Vec<BTreeSet<String>> = Vec::new();
+    let mut entities: Vec<Option<BTreeSet<String>>> = Vec::new();
     let mut partial = false;
     for &arg in &derive.args {
         let index = usize::from(arg);
@@ -172,9 +172,12 @@ pub(super) fn check(
         };
         operands.push(qty.clone());
         // Who the operand is about: its quote and its headers, a cell's row and column too.
-        let texts = scan.field_texts();
-        partial |= side.subject.partial(&texts);
-        entities.push(side.subject.others(&texts));
+        let texts = scan.owned_texts(qty.index);
+        partial |= side.subject.partial(&texts, ctx);
+        entities.push(
+            side.subject
+                .others(&texts, derive.op == DeriveOp::PercentChange, ctx),
+        );
         sources.push(source);
         scans.push(scan);
     }
@@ -347,7 +350,11 @@ pub(super) fn check(
     });
     // Every operand is about the same entity (`France 10` and `Germany 15` are no change), once
     // the subject binds.
-    if met.is_ok() && (partial || entities.windows(2).any(|w| w[0] != w[1])) {
+    if met.is_ok()
+        && (partial
+            || entities.iter().any(Option::is_none)
+            || entities.windows(2).any(|w| w[0] != w[1]))
+    {
         return open("number_ambiguous", json!({"reason": "operand_entities"}));
     }
     let qualified = !side.counts.is_empty() || scans.iter().any(|s| !s.counts.is_empty());

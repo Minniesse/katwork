@@ -9,7 +9,7 @@ use katwork_thai::{
 };
 use serde_json::{Value, json};
 
-use super::bind::readings;
+use super::bind::{points, readings};
 use super::{CheckVerdict, ResolvedRef, qualifier};
 use crate::evidence::instruction::instruction_like;
 
@@ -184,9 +184,9 @@ pub struct Subject {
     pub periods: Vec<Found<DateValue>>,
     /// The entity words the claim text names (capitalised, no period code or month; a word in
     /// capitals only from four letters).
-    pub names: BTreeSet<String>,
+    names: BTreeSet<String>,
     /// The same with the short acronyms too (`THB`, `UK`).
-    pub acronyms: BTreeSet<String>,
+    acronyms: BTreeSet<String>,
 }
 
 impl Subject {
@@ -194,30 +194,101 @@ impl Subject {
         self.words.iter().any(|t| &t.text == name)
     }
 
-    /// Whether the claim names part of the entity of a figure whose label and post are `texts`:
-    /// a capitalised word of the claim is one of theirs, and they hold another entity word that
-    /// is no word of the claim, a listed place included (`Guinea` against `Papua New Guinea`).
-    pub fn partial(&self, texts: &[String]) -> bool {
-        let theirs = readings::entity_words(texts.iter().map(String::as_str), 2);
+    /// Whether the claim names part of the entity of a figure whose label and post are `texts`,
+    /// or none: the figure holds an entity word that is no word of the claim, a listed place
+    /// included, and the claim names no entity or one of theirs (`Guinea` against `Papua New
+    /// Guinea`; `revenue` against `Europe revenue`).
+    pub(super) fn partial(&self, texts: &[String], ctx: &Ctx) -> bool {
+        let theirs = readings::entity_words(texts.iter().map(String::as_str), 2, ctx);
         let extra = theirs
             .iter()
-            .filter(|n| !self.owns(n) && !self.acronyms.contains(*n));
-        !self.names.is_disjoint(&theirs) && extra.count() > 0
+            .filter(|n| !self.owns(n) && !self.acronyms.contains(*n) && !is_unit(n, ctx));
+        (self.names.is_empty() || !self.names.is_disjoint(&theirs)) && extra.count() > 0
     }
 
     /// Who the figure with label and post `texts` is about: the places they name that the claim
     /// does not, `None` when a capitalised word of theirs that is not the claim's is no place.
-    pub fn identity(&self, texts: &[String]) -> Option<BTreeSet<String>> {
+    pub(super) fn identity(&self, texts: &[String]) -> Option<BTreeSet<String>> {
         let names = readings::capitalised(texts.iter().cloned());
         readings::places(names.into_iter().filter(|n| !self.owns(n)).collect())
     }
 
-    /// The entity words of an operand's texts (its whole quote) that are not the claim's words.
-    pub fn others(&self, texts: &[String]) -> BTreeSet<String> {
-        let mut names = readings::entity_words(texts.iter().map(String::as_str), 2);
-        names.retain(|n| !self.owns(n));
-        names
+    /// What an operand's texts (its owned label and headers) are about beyond the claim: its
+    /// entity words that are no word of the claim, and, when `scope` (a change compares the same
+    /// thing at two times), every other word of theirs but the words that order the operands,
+    /// whatever its case or script, once periods, figures, units and stop words are cut. `None`
+    /// when the text is too long to read.
+    pub(super) fn others(
+        &self,
+        texts: &[String],
+        scope: bool,
+        ctx: &Ctx,
+    ) -> Option<BTreeSet<String>> {
+        let mut rest = BTreeSet::new();
+        for t in texts {
+            let t = without_figures(t, ctx)?;
+            rest.extend(readings::entity_words(std::iter::once(t.as_str()), 2, ctx));
+            if scope {
+                rest.extend(terms(&t, ctx).ok()?.words.into_iter().map(|w| w.text));
+            }
+        }
+        rest.retain(|n| {
+            !self.owns(n) && !is_unit(n, ctx) && !(scope && ORDER_WORDS.contains(&n.as_str()))
+        });
+        Some(rest)
     }
+}
+
+/// Words that tell the two operands of a change apart: the earlier and the later reading of one
+/// thing. Any other word that differs between them names another scope.
+const ORDER_WORDS: &[&str] = &[
+    "now",
+    "base",
+    "current",
+    "previous",
+    "prior",
+    "before",
+    "after",
+    "new",
+    "old",
+    "latest",
+    "earlier",
+    "later",
+    "initial",
+    "final",
+    "opening",
+    "closing",
+    "start",
+    "end",
+    "beginning",
+    "present",
+    "past",
+    "baseline",
+    "ปัจจุบัน",
+    "ก่อน",
+    "หลัง",
+    "เดิม",
+    "ใหม่",
+];
+
+/// Whether the scanner reads `word` as a unit or a currency (`THB`) or a points word (`pts`).
+fn is_unit(word: &str, ctx: &Ctx) -> bool {
+    let chars: Vec<char> = word.chars().collect();
+    points::suffix(&chars, 0).is_some_and(|(_, end)| end == chars.len())
+        || find_numbers(&format!("1 {word}"), ctx)
+            .is_ok_and(|f| f.iter().any(|n| n.value.unit.is_some()))
+}
+
+/// `text` with every figure and the points word after it blanked, `None` when it is too long.
+fn without_figures(text: &str, ctx: &Ctx) -> Option<String> {
+    let mut chars: Vec<char> = text.chars().collect();
+    for n in find_numbers(text, ctx).ok()? {
+        let end = points::suffix(&chars, n.end as usize).map_or(n.end as usize, |(_, end)| end);
+        for c in chars.iter_mut().take(end).skip(n.start as usize) {
+            *c = ' ';
+        }
+    }
+    Some(chars.into_iter().collect())
 }
 
 /// The subject of a claim text: every date `find_dates` finds is cut out and goes to `periods`;
@@ -270,11 +341,12 @@ pub fn terms(claim_text: &str, ctx: &Ctx) -> Result<Subject, TooLong> {
         })
         .collect();
     // The words the scanner reads as a unit or currency (`THB`) name no entity.
-    let is_unit = |w: &String| {
-        find_numbers(&format!("1 {w}"), ctx).is_ok_and(|f| f.iter().any(|n| n.value.unit.is_some()))
-    };
-    let acronyms = readings::entity_words(std::iter::once(claim_text), 2);
-    let names = acronyms.iter().filter(|w| !is_unit(w)).cloned().collect();
+    let acronyms = readings::entity_words(std::iter::once(claim_text), 2, ctx);
+    let names = acronyms
+        .iter()
+        .filter(|w| !is_unit(w, ctx))
+        .cloned()
+        .collect();
     Ok(Subject {
         words,
         periods,

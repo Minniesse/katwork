@@ -4,6 +4,8 @@
 use std::collections::{BTreeSet, HashSet};
 use std::hash::Hash;
 
+use katwork_thai::{Ctx, find_dates};
+
 use super::Group;
 
 /// Words that name an entity by themselves: a region of the world. A reading tells itself from
@@ -34,12 +36,14 @@ pub(in crate::evidence::verify) fn capitalised(
         .collect()
 }
 
-/// The entity words of some texts: their capitalised words that are no period code (a digit)
-/// no month. A word in capitals counts when it has `shortest_caps` letters or more (`FRANCE`
-/// at 4, `UK` and `THB` at 2).
+/// The entity words of some texts: their capitalised words that no period binder reads as a
+/// date and that are no month. Dotted initials (`N.`) and names with a digit (`G7`) are part of
+/// a name. A word in capitals counts when it has `shortest_caps` letters or more (`FRANCE` at 4,
+/// `UK` and `THB` at 2).
 pub(in crate::evidence::verify) fn entity_words<'a>(
     texts: impl Iterator<Item = &'a str>,
     shortest_caps: usize,
+    ctx: &Ctx,
 ) -> BTreeSet<String> {
     const MONTHS: [&str; 12] = [
         "january",
@@ -55,11 +59,44 @@ pub(in crate::evidence::verify) fn entity_words<'a>(
         "november",
         "december",
     ];
-    let words = texts
-        .flat_map(|t| t.split(|c: char| !c.is_alphanumeric()))
-        .filter(|w| !w.chars().any(char::is_numeric))
-        .filter(|w| w.chars().any(char::is_lowercase) || w.chars().count() >= shortest_caps);
-    capitalised(words.map(str::to_owned))
+    let mut words = Vec::new();
+    for text in texts {
+        let chars: Vec<char> = text.chars().collect();
+        let mut dated = vec![false; chars.len()];
+        for d in find_dates(text, ctx).unwrap_or_default() {
+            dated
+                .iter_mut()
+                .take(d.end as usize)
+                .skip(d.start as usize)
+                .for_each(|c| *c = true);
+        }
+        let mut i = 0;
+        while i < chars.len() {
+            if !chars[i].is_alphanumeric() {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < chars.len() && chars[i].is_alphanumeric() {
+                i += 1;
+            }
+            let word: String = chars[start..i].iter().collect();
+            let initial =
+                i - start == 1 && chars[start].is_uppercase() && chars.get(i) == Some(&'.');
+            let long =
+                word.chars().any(char::is_lowercase) || word.chars().count() >= shortest_caps;
+            // A code with a digit is a period when the binder reads it as one (`Q1`, given a year).
+            let period = word.chars().any(char::is_numeric)
+                && find_dates(&format!("{word} 2000"), ctx)
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|d| d.start == 0);
+            if !dated[start..i].iter().any(|d| *d) && !period && (initial || long) {
+                words.push(word);
+            }
+        }
+    }
+    capitalised(words.into_iter())
         .into_iter()
         .filter(|w| !MONTHS.contains(&w.as_str()))
         .collect()

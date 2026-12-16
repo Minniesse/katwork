@@ -1073,7 +1073,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
             let (s, joined, met, texts, _) = tried.swap_remove(found);
             // Another reading of the claim's fact with another value holds the claim open.
             // A cell has no label of its own: its headers say who it is about.
-            if eligible && s.index.is_none() && claim.subject.partial(&scan.field_texts()) {
+            if eligible && s.index.is_none() && claim.subject.partial(&scan.field_texts(), ctx) {
                 return hold("number_ambiguous", json!({"reason": "entity"}));
             }
             if eligible && let Some(i) = s.index {
@@ -1093,7 +1093,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                     .map(|(_, sides)| sides);
                 let me = scan.part(i).map(|sides| scan.sides_text(&sides));
                 // A claim naming part of the entity (`Guinea`, `Papua New Guinea`) is partial.
-                if me.as_ref().is_some_and(|t| claim.subject.partial(t)) {
+                if me.as_ref().is_some_and(|t| claim.subject.partial(t, ctx)) {
                     return hold("number_ambiguous", json!({"reason": "entity"}));
                 }
                 let me = me.map(|t| claim.subject.identity(&t));
