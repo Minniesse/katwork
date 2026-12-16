@@ -1,0 +1,32 @@
+# Compares Sigstore's current trusted root with the one compiled into katwork-craft. A difference
+# fails the run and uploads the new root and its SHA-256 for review; nothing is committed or opened.
+# It signs and publishes nothing, and runs on a GitHub-hosted runner.
+name: craft-trusted-root
+
+on:
+  schedule:
+    - cron: "17 3 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6
+      - name: Compare the current root with the pinned one
+        run: bash scripts/craft-trusted-root.sh "$(command -v cosign)" docker/sigstore-trusted-root.json "$RUNNER_TEMP/trusted-root"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: craft-trusted-root
+          path: ${{ runner.temp }}/trusted-root
+          if-no-files-found: ignore
