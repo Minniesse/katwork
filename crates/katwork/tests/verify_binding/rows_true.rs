@@ -52,9 +52,11 @@ pub(super) fn true_claims(o: &mut Out) {
         &[("ประชุม 1 ต.ค. 2568", "สัมมนาเลื่อน ประชุม 1 ต.ค. 2568")],
     );
     o.selves("T06a", NUM, &["Total revenue: THB 1,250 million."]);
+    // Held since round 6: the `(1)` before the label is a figure glued to it, and `costs
+    // unchanged` is a figureless segment next to the figure.
     o.numbers(
         "T06b",
-        NUM,
+        Want::Held("number_ambiguous"),
         &[(
             "revenue 1,250 baht",
             "(1) Revenue 1,250 baht: costs unchanged",
@@ -228,9 +230,10 @@ pub(super) fn true_claims(o: &mut Out) {
         DATE,
         &[("ประชุม 1 ต.ค. 2568", "ประชุมใหญ่ 1 ต.ค. 2568")],
     );
+    // Held since round 6: `Thailand` is a word of the segment the claim does not state.
     o.numbers(
         "T23",
-        NUM,
+        Want::Held("number_ambiguous"),
         &[(
             "revenue 1,250 million baht",
             "In Thailand, revenue was 1,250 million baht",

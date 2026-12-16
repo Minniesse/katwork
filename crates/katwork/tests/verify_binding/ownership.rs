@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 const NUM: Want = Want::Pass(CheckMethod::Number, Basis::Exact);
 const DATE: Want = Want::Pass(CheckMethod::Date, Basis::Exact);
 const SUBJECT: Want = Want::Held("subject_not_in_source");
+const HELD: Want = Want::Held("number_ambiguous");
 
 fn run(rows: Vec<(&str, ClaimInput, Want)>) {
     let failures: Vec<String> = rows
@@ -60,7 +61,8 @@ fn spaced_entity_label_reaches_by_contiguity() {
     let text = "ฝ่าย ข งบประมาณ 1,250 ล้านบาท";
     run(vec![
         ("T05a", number(text, text), NUM),
-        ("T05c", number("ข งบประมาณ 1,250 ล้านบาท", text), NUM),
+        // Held since round 6: `ฝ่าย` is a word of the segment the claim does not state.
+        ("T05c", number("ข งบประมาณ 1,250 ล้านบาท", text), HELD),
         ("T05d", number("ฝ่าย งบประมาณ 1,250 ล้านบาท", text), SUBJECT),
     ]);
 }
@@ -100,9 +102,15 @@ fn coordinator_inside_one_gap_is_a_joint_label() {
 #[test]
 fn coordinator_after_a_figure_is_not_joint() {
     run(vec![
-        ("A", number("revenue 1,250", "cost 900, revenue 1,250"), NUM),
-        ("B", number("managers 3", "5 staff and 3 managers"), NUM),
-        ("C", number("staff 5", "5 staff and 3 managers"), NUM),
+        // Held since round 6: every word of the segment is in scope, the other figure's too, so
+        // a claim that wants one figure out of a list must name the whole segment.
+        (
+            "A",
+            number("revenue 1,250", "cost 900, revenue 1,250"),
+            HELD,
+        ),
+        ("B", number("managers 3", "5 staff and 3 managers"), HELD),
+        ("C", number("staff 5", "5 staff and 3 managers"), HELD),
     ]);
 }
 
@@ -131,7 +139,9 @@ fn unseparated_gap_is_disputed_on_the_far_side() {
                 "Global revenue 1,250 baht",
                 "Global revenue 1,250 baht Europe revenue 900 baht in FY2026",
             ),
-            NUM,
+            // Held since round 6: the words after the figure, and the figure glued to them,
+            // are in its segment.
+            HELD,
         ),
     ]);
 }
@@ -166,7 +176,8 @@ fn label_value_colon() {
                 "revenue 1,250 baht",
                 "(1) Revenue 1,250 baht: costs unchanged",
             ),
-            NUM,
+            // Held since round 6: the `(1)` is a figure glued to the label.
+            HELD,
         ),
     ]);
 }
@@ -196,7 +207,8 @@ fn ownership_is_claim_independent() {
     // owned spans: a claim that holds a Thai space reaches the label only by reproducing it.
     let block = "ยอดขายคงที่ เงินเดือน 1,250";
     run(vec![
-        ("near", number("เงินเดือน 1,250", block), NUM),
+        // Held since round 6: `ยอดขายคงที่` is a word of the segment the claim does not state.
+        ("near", number("เงินเดือน 1,250", block), HELD),
         ("far", number("ยอดขาย 1,250", block), SUBJECT),
         ("both", number("ยอดขายคงที่ เงินเดือน 1,250", block), NUM),
     ]);

@@ -292,9 +292,14 @@ fn only_marks_a_rule_reads_stand_beside_a_figure() {
         let text = format!("sales increased {c}50%");
         never_passes(&text, &rise(&text));
     }
+    // Held since round 6: the word after the figure is a word the claim does not state.
+    never_passes(
+        "an accented word after the figure",
+        &number("sales 50 baht", "sales 50 baht cafe\u{301}"),
+    );
     passes(
         "control: an accent on its letter",
-        number("sales 50 baht", "sales 50 baht cafe\u{301}"),
+        number("sales 50 baht cafe\u{301}", "sales 50 baht cafe\u{301}"),
     );
     passes(
         "control: an accent before the figure",
@@ -493,16 +498,27 @@ fn a_minus_behind_a_plus_short_capitals_and_a_trailing_dash_hold() {
             "US Virgin Islands sales 15",
         ),
     );
+    // Held since round 6: `total` is a word the claim does not state.
+    never_passes(
+        "a word before a currency code",
+        &number("Revenue: THB 1,250", "Total revenue: THB 1,250"),
+    );
     passes(
         "control: a currency code",
-        number("Revenue: THB 1,250", "Total revenue: THB 1,250"),
+        number("Total revenue: THB 1,250", "Total revenue: THB 1,250"),
     );
     passes(
         "control: an acronym entity",
         number("US revenue 50", "US revenue 50"),
     );
-    passes(
-        "control: a dash before text",
-        number("sales 50 baht", "sales 50 baht - audited"),
+    // Held since round 6: `audited` is a word the claim does not state.
+    never_passes(
+        "a dash before unstated text",
+        &number("sales 50 baht", "sales 50 baht - audited"),
+    );
+    // The claim that states the word after the dash is held too (the post ends at the dash).
+    never_passes(
+        "a dash before stated text",
+        &number("sales 50 baht - audited", "sales 50 baht - audited"),
     );
 }

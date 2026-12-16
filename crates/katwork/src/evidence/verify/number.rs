@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 pub(super) use super::bind::points::Per;
 use super::bind::points::{self, WINDOW};
+use super::bind::scope::{SCALE_WORDS, SIGN_WORDS};
 use super::bind::sign::{self, Sign};
 use super::bind::{self, readings, steps};
 use super::cell::{self, CellValue, cell_per};
@@ -131,20 +132,6 @@ pub(super) fn context(r: &ResolvedRef, ctx: &Ctx) -> Context {
         })
     })
 }
-
-/// Scale words a unit text may state that `find_numbers` does not read after `1` ("in
-/// thousands", "(Millions of Baht)", "THB thousands", "Unit: millions").
-const SCALE_WORDS: &[&str] = &[
-    "thousand",
-    "thousands",
-    "million",
-    "millions",
-    "billion",
-    "billions",
-    "mn",
-    "bn",
-    "000",
-];
 
 /// Whether the ref states a scale that no reading could read: its context read nothing, and its
 /// header unit, unit context or row or column header (each not instruction-like) holds a scale
@@ -622,21 +609,6 @@ fn only_bracketed(words: &[subject::Term], texts: &[String], ctx: &Ctx) -> bool 
         .any(|w| inside.has(w, RunEnd::AtRunEnd) && !outside.has(w, RunEnd::AtRunEnd))
 }
 
-/// The words that make a sign-only difference a matter of wording ("a loss of 1,250" against
-/// "(1,250)"), not a contradiction.
-const SIGN_WORDS: &[&str] = &[
-    "ขาดทุน",
-    "ติดลบ",
-    "ลบ",
-    "ลดลง",
-    "loss",
-    "losses",
-    "deficit",
-    "negative",
-    "decrease",
-    "decline",
-];
-
 /// Whether `text` holds a word of `list`: a Latin word, or a Thai word of at most 3 code
 /// points, as a whole word; a longer Thai word inside the text's match key.
 pub(super) fn has_word(text: &str, list: &[&str]) -> bool {
@@ -1026,6 +998,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
     let numbered = |verdict, code, detail| note(CheckMethod::Number, verdict, code, detail);
     let settled = |compared, met, detail| settle(compared, met, CheckMethod::Number, at, detail);
     let mut out = Vec::new();
+    let mut deferred = None;
     match decide(mine, &sources, sign_words) {
         Decision::Equal => {
             // The first equal figure that is eligible is the match (its part meets the subject,
@@ -1076,9 +1049,6 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
             if eligible && s.index.is_none() && claim.subject.partial(&scan.field_texts(), ctx) {
                 return hold("number_ambiguous", json!({"reason": "entity"}));
             }
-            if eligible && let Some(why) = claim.subject.unread(&scan.scope(s.index, ctx), false) {
-                return hold("number_ambiguous", why);
-            }
             if eligible && let Some(i) = s.index {
                 let outside = scan.outside();
                 steps(sources.len() + outside.len());
@@ -1126,7 +1096,16 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                     detail["origin"] = json!("cell");
                 }
             }
-            out.push(settled(Compared::Equal(Basis::Exact), met, detail));
+            // A figure whose scope holds something unread is no support: its check is held,
+            // after the qualifier checks that already held it for another reason.
+            let unread = if met.is_ok() && joined.is_none() {
+                claim.subject.unread(&scan.scope(s.index, ctx), false)
+            } else {
+                None
+            };
+            if unread.is_none() {
+                out.push(settled(Compared::Equal(Basis::Exact), met, detail));
+            }
             let mismatch = |detail| {
                 let verdict = CheckVerdict::Inconclusive;
                 note(
@@ -1152,6 +1131,8 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
                     })));
                 }
             }
+            deferred =
+                unread.map(|why| numbered(CheckVerdict::Inconclusive, "number_ambiguous", why));
         }
         Decision::Contradicts(code) => {
             // The one source figure contradicts only through its own part.
@@ -1171,6 +1152,7 @@ pub(super) fn check(claim: &ClaimSide, scan: &Scan, ctx: &Ctx) -> Vec<CheckOutco
         }
     }
     out.extend(field_qualifiers(&claim.counts, scan));
+    out.extend(deferred);
     out
 }
 

@@ -133,7 +133,7 @@ fn variants(o: &mut Out) {
             "T06b",
             "revenue 1,250 baht",
             "(1) Revenue 1,250 baht: costs unchanged",
-            NUM,
+            Want::Held("number_ambiguous"),
         ),
         (
             "T15a",

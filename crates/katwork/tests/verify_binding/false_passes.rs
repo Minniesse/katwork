@@ -118,9 +118,14 @@ fn a_reporting_phrase_does_not_hide_a_conflicting_reading() {
             "revenue 1250 as restated; revenue 1300 as originally reported",
         ),
     );
+    // Held since round 6: `reported` is a word nobody reads. A claim that states it passes.
+    never_passes(
+        "a reporting phrase alone",
+        &number("revenue 1250", "revenue 1250 as reported"),
+    );
     passes(
-        "control: a reporting phrase alone",
-        number("revenue 1250", "revenue 1250 as reported"),
+        "control: a reporting phrase the claim states",
+        number("revenue 1250 as reported", "revenue 1250 as reported"),
     );
     // Another entity or period is another fact: the figure still passes.
     passes(

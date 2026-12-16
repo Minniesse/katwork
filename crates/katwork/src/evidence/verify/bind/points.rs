@@ -25,7 +25,7 @@ impl Per {
 }
 
 /// The words, longest first so a longer one wins over its prefix.
-const WORDS: &[(&str, Per)] = &[
+pub(super) const WORDS: &[(&str, Per)] = &[
     ("percentage points", Per::Points),
     ("percentage point", Per::Points),
     ("basis points", Per::Basis),
@@ -45,7 +45,7 @@ const WORDS: &[(&str, Per)] = &[
 ];
 
 /// A percent word that may stand between a figure and its points word (`2.5 percent points`).
-const PERCENT: &[&str] = &["%", "percent", "per cent", "pct", "เปอร์เซ็นต์", "เปอร์เซนต์"];
+pub(super) const PERCENT: &[&str] = &["%", "percent", "per cent", "pct", "เปอร์เซ็นต์", "เปอร์เซนต์"];
 
 /// How far after the figure the suffix is looked for.
 pub(in crate::evidence::verify) const WINDOW: usize = 48;

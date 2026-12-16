@@ -9,7 +9,7 @@ use katwork_thai::{
 };
 use serde_json::{Value, json};
 
-use super::bind::scope::Scope;
+use super::bind::scope::{self, Scope, Unread};
 use super::bind::{points, readings};
 use super::{CheckVerdict, ResolvedRef, qualifier};
 use crate::evidence::instruction::instruction_like;
@@ -142,7 +142,7 @@ const SLOT_NOUNS: &[&str] = &[
 /// (`บริษัทมีรายได้`): the source run starts with one and the claim's run starts right after it.
 /// Words that begin common words (`ที่ดิน`, `ในการ`, `ได้แก่`, `เป็นต้น`) and coordinators are not
 /// here.
-const THAI_PREFIXES: &[&str] = &["บริษัทมี", "มี", "ของ", "จาก", "สำหรับ", "โดย", "ซึ่ง", "ไม่"];
+pub(super) const THAI_PREFIXES: &[&str] = &["บริษัทมี", "มี", "ของ", "จาก", "สำหรับ", "โดย", "ซึ่ง", "ไม่"];
 
 /// A claim's Thai run needs at least this many code points to be anchored to a source run;
 /// shorter ones keep the whole-word rule.
@@ -168,6 +168,10 @@ pub struct Term {
     pub alone: bool,
     /// Where the word starts in the text it was read from, in code points.
     pub at: usize,
+    /// Where the word ends in the text it was read from, in code points.
+    pub end: usize,
+    /// The word was written in capitals, two letters or more (`ON`, `UK`).
+    pub caps: bool,
     /// For a small `a` kept as a word, the words on each side of it: it is found where the
     /// source holds the same three words, or a capital `A` standing alone.
     pub around: Option<(String, String)>,
@@ -188,6 +192,8 @@ pub struct Subject {
     names: BTreeSet<String>,
     /// The same with the short acronyms too (`THB`, `UK`).
     acronyms: BTreeSet<String>,
+    /// Stop words the claim writes in capitals (`ON`, `IN`): names, not function words.
+    caps_stops: BTreeSet<String>,
 }
 
 impl Subject {
@@ -215,12 +221,72 @@ impl Subject {
     }
 
     /// `None` when every word and mark of `scope` is read against this claim; else the detail of
-    /// the first that is not. `order` admits the words that order the two operands of a change.
-    pub(super) fn unread(&self, scope: &Scope, _order: bool) -> Option<Value> {
-        scope
-            .unread
-            .as_ref()
-            .map(|u| json!({"reason": "unread", "unread": u.detail()}))
+    /// the first that is not. A word is read when it is a claim word (whole surface, case
+    /// folded), the other word of a sign pair the claim names, or, with `order` (the operands of
+    /// a change), a word that orders the operands. A Thai cluster is read when it is an exact
+    /// concatenation of read pieces.
+    pub(super) fn unread(&self, scope: &Scope, order: bool) -> Option<Value> {
+        let held = |u: Unread| Some(json!({"reason": "unread", "unread": u.detail()}));
+        if let Some(u) = &scope.unread {
+            return held(u.clone());
+        }
+        let claims = |word: &str| self.words.iter().any(|t| t.text == word);
+        let claim_thai: Vec<&str> = self
+            .words
+            .iter()
+            .map(|t| t.text.as_str())
+            .filter(|t| t.chars().any(is_thai))
+            .collect();
+        let mut extra: Vec<Vec<char>> = Vec::new();
+        for (a, b) in super::bind::SIGN_PAIRS {
+            for (word, other) in [(a, b), (b, a)] {
+                if word.chars().any(is_thai) && claim_thai.iter().any(|t| t.contains(other)) {
+                    extra.push(word.chars().collect());
+                }
+            }
+        }
+        if order {
+            extra.extend(
+                ORDER_WORDS
+                    .iter()
+                    .filter(|w| w.chars().any(is_thai))
+                    .map(|w| w.chars().collect()),
+            );
+        }
+        let claim_runs: Vec<Vec<char>> = claim_thai.iter().map(|t| t.chars().collect()).collect();
+        let mut at = 0;
+        while at < scope.words.len() {
+            let w = &scope.words[at];
+            if w.thai {
+                let mut end = at + 1;
+                while scope.words.get(end).is_some_and(|n| n.joins) {
+                    end += 1;
+                }
+                let (mut cluster, mut starts) = (Vec::new(), Vec::new());
+                for run in &scope.words[at..end] {
+                    starts.extend((0..run.text.chars().count()).map(|i| i == 0));
+                    cluster.extend(run.text.chars());
+                }
+                if !scope::thai_reads(&cluster, &starts, &claim_runs, &extra) {
+                    let text: String = cluster.iter().collect();
+                    return held(Unread::Word(text));
+                }
+                at = end;
+                continue;
+            }
+            let pair = super::bind::SIGN_PAIRS
+                .iter()
+                .any(|(a, b)| (w.text == *a && claims(b)) || (w.text == *b && claims(a)));
+            let read = claims(&w.text)
+                || (w.caps && self.caps_stops.contains(&w.text))
+                || pair
+                || (order && ORDER_WORDS.contains(&w.text.as_str()));
+            if !read {
+                return held(Unread::Word(w.text.clone()));
+            }
+            at += 1;
+        }
+        None
     }
 
     /// What an operand's texts (its owned label and headers) are about beyond the claim: its
@@ -335,6 +401,11 @@ pub fn terms(claim_text: &str, ctx: &Ctx) -> Result<Subject, TooLong> {
         .map(|(c, cut)| if *cut { ' ' } else { *c })
         .collect();
     let all = runs(&rest);
+    let caps_stops = all
+        .iter()
+        .filter(|t| t.caps && STOP_WORDS.contains(&t.text.as_str()))
+        .map(|t| t.text.clone())
+        .collect();
     // A lowercase `a` between two words may be an entity letter typed small ("plan a budget"):
     // it stays; anywhere else it is the article.
     let between = |i: usize| i > 0 && i + 1 < all.len();
@@ -362,6 +433,7 @@ pub fn terms(claim_text: &str, ctx: &Ctx) -> Result<Subject, TooLong> {
         periods,
         names,
         acronyms,
+        caps_stops,
     })
 }
 
@@ -495,11 +567,16 @@ fn join_hyphens(chars: &[char]) -> Vec<Class> {
             let after = (i + 1..chars.len())
                 .find(|j| !chars[*j].is_alphabetic())
                 .unwrap_or(chars.len());
-            if chars[i] == '-'
+            // An apostrophe between two letters belongs to the word (`acme's`).
+            let apostrophe = matches!(chars[i], '\'' | '\u{2019}')
                 && letter(i.checked_sub(1))
-                && letter(Some(i + 1))
-                && !coordinator(before, i)
-                && !coordinator(i + 1, after)
+                && letter(Some(i + 1));
+            if apostrophe
+                || (chars[i] == '-'
+                    && letter(i.checked_sub(1))
+                    && letter(Some(i + 1))
+                    && !coordinator(before, i)
+                    && !coordinator(i + 1, after))
             {
                 Class::Word
             } else {
@@ -542,8 +619,15 @@ pub(super) fn runs(text: &str) -> Vec<Term> {
         let gap = |at: Option<&char>| at.is_none_or(|c| class(*c) == Class::Gap);
         let alone = gap(start.checked_sub(1).and_then(|p| chars.get(p))) && gap(chars.get(i));
         let mut text: String = chars[start..i].iter().collect();
-        let at = normalized.source_range(start, i).start as usize;
+        let range = normalized.source_range(start, i);
+        let (at, end) = (range.start as usize, range.end as usize);
         let how = written(start, i);
+        let letters = how.iter().filter(|c| c.is_alphabetic()).count();
+        let caps = letters >= 2
+            && how
+                .iter()
+                .filter(|c| c.is_alphabetic())
+                .all(|c| c.is_uppercase());
         let capital = how.first().is_some_and(|c| c.is_uppercase());
         let upper_letter = how.len() == 1 && capital;
         // A letter written in another script or width (`Ａ`) is not the identifier it folds to.
@@ -578,6 +662,8 @@ pub(super) fn runs(text: &str) -> Vec<Term> {
             text,
             alone,
             at,
+            end,
+            caps,
             around: None,
             parts: Vec::new(),
             bridged,
@@ -605,6 +691,7 @@ pub(super) fn runs(text: &str) -> Vec<Term> {
             && let Some(letter) = letter
         {
             let mut term = out[at].clone();
+            term.end = letter.end;
             term.parts = vec![term.text.clone(), letter.text.clone()];
             term.text = format!("{} {}", term.text, letter.text.to_lowercase());
             term.alone = false;
@@ -1254,7 +1341,8 @@ mod tests {
         ));
         // (`plan`, not `Plan`: a capitalised word the claim lacks beside the claim's `Entity`
         // is a partial entity since round 4; this row tests the letter pairing only.)
-        assert!(number_passes(
+        // Held since round 6: `plan B` is a word of the segment the claim does not state.
+        assert!(!number_passes(
             "Entity A revenue 1,250",
             "plan B Entity A revenue 1,250"
         ));

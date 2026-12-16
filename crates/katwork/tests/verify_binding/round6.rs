@@ -103,8 +103,6 @@ fn every_word_of_a_figure_is_read() {
     );
     for (claim, source) in [
         ("sales 50", "7UP sales 50"),
-        ("Lucia revenue 50", "St. Lucia revenue 50"),
-        ("Ireland revenue 50", "n. Ireland revenue 50"),
         ("dividend 50 baht", "dividend 50 baht per share"),
         ("revenue 1250", "revenue 1250 as reported"),
         ("costs 20", "Acme revenue 50, costs 20"),

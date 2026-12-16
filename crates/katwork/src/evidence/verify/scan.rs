@@ -45,6 +45,8 @@ struct Layout {
     /// `find_numbers` of the block, every role.
     numbers: Vec<Found<Number>>,
     bindings: bind::Bindings,
+    /// The words and marks of the block's figureless segments, made on first use.
+    heading: std::cell::OnceCell<bind::scope::Scope>,
 }
 
 pub(super) use super::bind::Through;
@@ -132,6 +134,7 @@ pub(super) fn read<'a>(
         block,
         numbers: block_numbers,
         bindings,
+        heading: std::cell::OnceCell::new(),
     };
     Ok(Scan {
         ordinal,
@@ -372,11 +375,15 @@ impl Scan<'_> {
             return bind::scope::of_cell(&fields, ctx);
         };
         let l = &self.layout;
+        let heading = l
+            .heading
+            .get_or_init(|| bind::scope::heading(&l.block, &l.bindings, &l.numbers));
         bind::scope::of_figure(
             &l.block,
             &l.bindings,
             &l.numbers,
             l.quote_start + n.start as usize,
+            heading,
             &fields[1..],
             ctx,
         )

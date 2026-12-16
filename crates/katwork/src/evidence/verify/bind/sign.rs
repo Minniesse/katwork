@@ -67,7 +67,7 @@ fn long_dash(c: char) -> bool {
 }
 
 /// Words that state a sign: a figure after one has no sign the scanner resolved.
-const SIGN_WORDS: [&str; 3] = ["minus", "negative", "\u{e25}\u{e1a}"];
+pub(super) const SIGN_WORDS: [&str; 3] = ["minus", "negative", "\u{e25}\u{e1a}"];
 
 /// Text that may stand between a sign and its figure or after the figure: no digit, no sign,
 /// no clause end (`.`, `;`, `,`, `:`).

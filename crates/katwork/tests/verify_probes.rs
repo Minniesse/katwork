@@ -523,6 +523,118 @@ const BASELINE: &str = include_str!("data/verify_probes_2ae830c.txt");
 /// probe adds it here in the same commit. At merge this is the table of every changed probe.
 const CHANGED_PROBES: &[(&str, &str)] = &[
     (
+        "F2",
+        "the figure's scope holds something unread (round 6): its figure check is held (number_ambiguous), the roll-up code stays qualifier_mismatch",
+    ),
+    (
+        "F16",
+        "a word, mark or figure of the figure's scope that the claim does not state is unread (round 6): the figure is held (number_ambiguous)",
+    ),
+    (
+        "L2",
+        "the figure's scope holds something unread (round 6): its figure check is held (number_ambiguous), the roll-up code stays qualifier_mismatch",
+    ),
+    (
+        "L3",
+        "the figure's scope holds something unread (round 6): its figure check is held (number_ambiguous), the roll-up code stays qualifier_mismatch",
+    ),
+    (
+        "L4",
+        "the figure's scope holds something unread (round 6): its figure check is held (number_ambiguous), the roll-up code stays qualifier_mismatch",
+    ),
+    (
+        "M5",
+        "the figure's scope holds something unread (round 6): its figure check is held (number_ambiguous), the roll-up code stays qualifier_mismatch",
+    ),
+    (
+        "M6",
+        "the figure's scope holds something unread (round 6): its figure check is held (number_ambiguous), the roll-up code stays qualifier_mismatch",
+    ),
+    (
+        "M12",
+        "a word, mark or figure of the figure's scope that the claim does not state is unread (round 6): the figure is held (number_ambiguous)",
+    ),
+    (
+        "M13",
+        "a word, mark or figure of the figure's scope that the claim does not state is unread (round 6): the figure is held (number_ambiguous)",
+    ),
+    (
+        "M14",
+        "the figure's scope holds something unread (round 6): its figure check is held (number_ambiguous), the roll-up code stays qualifier_mismatch",
+    ),
+    (
+        "N-M5",
+        "a word, mark or figure of the figure's scope that the claim does not state is unread (round 6): the figure is held (number_ambiguous)",
+    ),
+    (
+        "N-J4",
+        "the figure's scope holds something unread (round 6): its figure check is held (number_ambiguous), the roll-up code stays qualifier_mismatch",
+    ),
+    (
+        "N-J6",
+        "the figure's scope holds something unread (round 6): its figure check is held (number_ambiguous), the roll-up code stays qualifier_mismatch",
+    ),
+    (
+        "N-J8",
+        "the figure's scope holds something unread (round 6): its figure check is held (number_ambiguous), the roll-up code stays qualifier_mismatch",
+    ),
+    (
+        "X-J14",
+        "a word, mark or figure of the figure's scope that the claim does not state is unread (round 6): the figure is held (number_ambiguous)",
+    ),
+    (
+        "X-J16",
+        "a word, mark or figure of the figure's scope that the claim does not state is unread (round 6): the figure is held (number_ambiguous)",
+    ),
+    (
+        "X-J17",
+        "a word, mark or figure of the figure's scope that the claim does not state is unread (round 6): the figure is held (number_ambiguous)",
+    ),
+    (
+        "X-J18",
+        "a word, mark or figure of the figure's scope that the claim does not state is unread (round 6): the figure is held (number_ambiguous)",
+    ),
+    (
+        "X-J19",
+        "a word, mark or figure of the figure's scope that the claim does not state is unread (round 6): the figure is held (number_ambiguous)",
+    ),
+    (
+        "X-U7",
+        "a word, mark or figure of the figure's scope that the claim does not state is unread (round 6): the figure is held (number_ambiguous)",
+    ),
+    (
+        "X-S1",
+        "a word, mark or figure of the figure's scope that the claim does not state is unread (round 6): the figure is held (number_ambiguous)",
+    ),
+    (
+        "X-A1",
+        "a word, mark or figure of the figure's scope that the claim does not state is unread (round 6): the figure is held (number_ambiguous)",
+    ),
+    (
+        "TX1",
+        "a word, mark or figure of the figure's scope that the claim does not state is unread (round 6): the figure is held (number_ambiguous)",
+    ),
+    (
+        "TX3",
+        "a word, mark or figure of the figure's scope that the claim does not state is unread (round 6): the figure is held (number_ambiguous)",
+    ),
+    (
+        "TX5",
+        "a word, mark or figure of the figure's scope that the claim does not state is unread (round 6): the figure is held (number_ambiguous)",
+    ),
+    (
+        "TX7",
+        "a word, mark or figure of the figure's scope that the claim does not state is unread (round 6): the figure is held (number_ambiguous)",
+    ),
+    (
+        "CT6",
+        "a word, mark or figure of the figure's scope that the claim does not state is unread (round 6): the figure is held (number_ambiguous)",
+    ),
+    (
+        "R6-T2",
+        "a word, mark or figure of the figure's scope that the claim does not state is unread (round 6): the figure is held (number_ambiguous)",
+    ),
+    (
         "X-J6",
         "an equals sign is a mark no rule reads (round 6): the figure holds as number_ambiguous (unread), still held",
     ),
@@ -674,8 +786,10 @@ const STILL_PASSING: &[(&str, &str)] = &[
     ),
 ];
 
-/// True probes that may stop passing. Empty: a true claim never gets lost.
-const TRUE_LOST: &[&str] = &[];
+/// True probes that may stop passing: true claims whose figure has a word, mark or figure in its
+/// scope that the claim does not state (founder ruling of 2026-12-16: more false holds, no wrong
+/// pass).
+const TRUE_LOST: &[&str] = &["CT6", "TX1", "TX3", "TX5", "TX7"];
 
 /// Probes that fail at the baseline and may stop failing, each a case where a contradiction was
 /// about a fact that is not identified (an other clause's date).

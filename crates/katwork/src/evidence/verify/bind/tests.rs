@@ -310,7 +310,8 @@ fn ownership_is_claim_independent() {
             [
                 // Round 5: a claim that names no entity does not win a figure whose label names one.
                 ("revenue 1,250 baht", false),
-                ("Global revenue 1,250 baht", true),
+                // Round 6: the words of the other figure in the segment are in scope too.
+                ("Global revenue 1,250 baht", false),
                 ("Revenue, Global revenue 1,250 baht", false),
                 ("Revenue was 1,250 baht in Europe", false),
             ],
@@ -319,7 +320,8 @@ fn ownership_is_claim_independent() {
             "ยอดขายคงที่ เงินเดือน 1,250",
             "1,250",
             [
-                ("เงินเดือน 1,250", true),
+                // Round 6: `ยอดขายคงที่` is a word of the segment the claim does not state.
+                ("เงินเดือน 1,250", false),
                 ("ยอดขายคงที่ เงินเดือน 1,250", true),
                 ("ยอดขาย 1,250", false),
                 ("ยอดขายคงที่, เงินเดือน 1,250", true),

@@ -118,13 +118,21 @@ fn a_scan_that_ends_before_a_boundary_holds() {
             "sales 50 baht as of close on the last trading day \u{2212}",
         ),
     );
+    // Held since round 6: the words of the tail are words the claim does not state.
+    never_passes(
+        "tail ends, unstated",
+        &number("sales 50 baht", "sales 50 baht as of close."),
+    );
     passes(
         "tail ends",
-        number("sales 50 baht", "sales 50 baht as of close."),
+        number("sales 50 baht as of close", "sales 50 baht as of close."),
     );
     passes(
         "tail comma",
-        number("sales 50 baht", "sales 50 baht as of close, audited"),
+        number(
+            "sales 50 baht as of close, audited",
+            "sales 50 baht as of close, audited",
+        ),
     );
 }
 
@@ -154,9 +162,19 @@ fn approximation_and_footnote_marks_hold() {
         let source = format!("sales 50 baht {tail}");
         never_passes(&source, &number("sales 50 baht", &source));
     }
+    // Held since round 6: `audited` is a word the claim does not state.
+    never_passes(
+        "a word after the figure, unstated",
+        &number("sales 50 baht", "sales 50 baht (audited)"),
+    );
+    // The claim that states the bracketed word is held too (the post ends at the bracket).
+    never_passes(
+        "a bracketed word after the figure, stated",
+        &number("sales 50 baht (audited)", "sales 50 baht (audited)"),
+    );
     passes(
-        "a word after the figure",
-        number("sales 50 baht", "sales 50 baht (audited)"),
+        "a word after the figure, stated",
+        number("sales 50 baht audited", "sales 50 baht audited"),
     );
 }
 
