@@ -198,13 +198,14 @@ fn a_narrow_quote_keeps_the_blocks_conflicting_reading() {
 
 #[test]
 fn readings_of_another_entity_are_other_facts() {
-    passes(
+    // a claim that names no entity does not match a figure that names one.
+    never_passes(
         "two entities",
-        number("revenue 1250", "Europe revenue 1250; Asia revenue 1300"),
+        &number("revenue 1250", "Europe revenue 1250; Asia revenue 1300"),
     );
-    passes(
+    never_passes(
         "two entities, reversed",
-        number("revenue 1250", "Asia revenue 1300; Europe revenue 1250"),
+        &number("revenue 1250", "Asia revenue 1300; Europe revenue 1250"),
     );
     passes(
         "the claim names the entity",
@@ -396,9 +397,9 @@ fn two_modifiers_are_no_two_entities() {
         never_passes(source, &number("revenue 1250", source));
     }
     // Names of places and organisations are entities.
-    passes(
-        "control: places",
-        number("revenue 1250", "Europe revenue 1250; Asia revenue 1300"),
+    never_passes(
+        "places (round 5: the claim names none)",
+        &number("revenue 1250", "Europe revenue 1250; Asia revenue 1300"),
     );
 }
 

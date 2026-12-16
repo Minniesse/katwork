@@ -204,9 +204,11 @@ pub(super) fn true_claims(o: &mut Out) {
         NUM,
         &[("รายได้ 1,250 ล้านบาท", "บริษัทมีรายได้ 1,250 ล้านบาท")],
     );
+    // A known gap since round 5: a claim that names no entity holds against a figure whose label
+    // opens with a capitalised word (`Operating`); sentence case and a name look the same.
     o.numbers(
         "T20",
-        NUM,
+        Want::Gap(ClaimStatus::Unverified, "number_ambiguous"),
         &[(
             "revenue 1,250 baht",
             "Revenue grew. Operating revenue 1,250 baht",

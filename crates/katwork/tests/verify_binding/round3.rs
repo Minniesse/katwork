@@ -184,9 +184,9 @@ fn an_unknown_capitalised_word_leaves_the_identity_open() {
             &number("revenue \u{ff11}\u{ff12}\u{ff15}\u{ff10}", src),
         );
     }
-    passes(
-        "control: two known entities",
-        number("revenue 1250", "Europe revenue 1250; Asia revenue 1300"),
+    never_passes(
+        "two known entities (round 5: the claim names none)",
+        &number("revenue 1250", "Europe revenue 1250; Asia revenue 1300"),
     );
     passes(
         "control: the claim names it",
