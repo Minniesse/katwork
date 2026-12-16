@@ -166,3 +166,21 @@ fn a_mark_before_a_long_label_holds() {
     let source = "sales \u{2212} as of close on the last trading day of the month 50";
     never_passes(source, &number("sales 50", source));
 }
+
+#[test]
+fn full_width_operators_and_ellipses_beside_a_figure_hold() {
+    for (claim, source) in [
+        ("sales 50", "sales \u{ff3e}50"),
+        ("sales 50", "sales \u{ff0a}50"),
+        ("sales 50", "sales 50\u{ff0a}"),
+        ("sales 50", "sales \u{ff5e}50"),
+        ("sales 50", "sales \u{ff03}50"),
+        ("sales 50 baht", "sales \u{2026}50 baht"),
+    ] {
+        never_passes(source, &number(claim, source));
+    }
+    never_passes(
+        "operand",
+        &change("revenue increased 50%", "revenue \u{ff3e}10", "revenue 15"),
+    );
+}
