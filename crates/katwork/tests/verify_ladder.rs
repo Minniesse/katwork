@@ -1994,7 +1994,7 @@ fn check_outcome_wire_names_match_serde() {
         .map(|m| m.wire())
         .collect();
     assert_eq!(names, ["neg", "le", "ge", "lt", "gt", "approx", "nearly"]);
-    assert_eq!(VERIFIER_VERSION, 1);
+    assert_eq!(VERIFIER_VERSION, 2);
 }
 
 #[test]

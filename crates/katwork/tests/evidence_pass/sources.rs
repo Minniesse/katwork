@@ -211,7 +211,9 @@ async fn extractor_version_bump_relocates_the_quote(opts: PgPoolOptions, conn: P
     let pool = crate::pool::patient(opts, conn).await;
     let env = Env::new(pool).await;
     let key = "word/document.xml";
-    let original = "ก่อน รายได้ 1,250 ล้านบาท หลัง";
+    // The context words are function words the verifier reads: any other word of the block's
+    // segment would hold the figure (round 6).
+    let original = "นี้ รายได้ 1,250 ล้านบาท นั้น";
     let docx = ExtractorId {
         name: "docx-accepted".into(),
         version: 1,
@@ -253,12 +255,7 @@ async fn extractor_version_bump_relocates_the_quote(opts: PgPoolOptions, conn: P
             claim_row(env, version, quote).await
         }
     };
-    let moved = verdict(with(
-        v2.clone(),
-        key,
-        "ข้อความใหม่ ก่อน รายได้ 1,250 ล้านบาท หลัง",
-    ))
-    .await;
+    let moved = verdict(with(v2.clone(), key, "ที่ นี้ รายได้ 1,250 ล้านบาท นั้น")).await;
     assert_eq!(moved["status"], "passed", "{moved}");
     assert_eq!(moved["refs"][0]["exact"], quote);
     let after: String = sqlx::query_scalar("SELECT source_ref::text FROM claim_refs LIMIT 1")
@@ -280,19 +277,12 @@ async fn extractor_version_bump_relocates_the_quote(opts: PgPoolOptions, conn: P
         &verdict(with(
             v2.clone(),
             key,
-            "x ก่อน รายได้ 1,250 ล้านบาท หลัง ก่อน รายได้ 1,250 ล้านบาท หลัง",
+            "x นี้ รายได้ 1,250 ล้านบาท นั้น นี้ รายได้ 1,250 ล้านบาท นั้น",
         ))
         .await,
     );
     // (c) the quote edited
-    stale(
-        &verdict(with(
-            v2.clone(),
-            key,
-            "ข้อความใหม่ ก่อน รายได้ 1,251 ล้านบาท หลัง",
-        ))
-        .await,
-    );
+    stale(&verdict(with(v2.clone(), key, "ข้อความใหม่ นี้ รายได้ 1,251 ล้านบาท นั้น")).await);
     // (d) the block is somewhere else
     stale(&verdict(with(v2.clone(), "word/header1.xml", original)).await);
     // (e) another reader

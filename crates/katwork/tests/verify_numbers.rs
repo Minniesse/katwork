@@ -16,47 +16,11 @@ use katwork_thai::MAX_SCAN_CODE_POINTS;
 
 use CheckVerdict::{Contradicted, Inconclusive, Supported, Unsupported};
 
+#[path = "support/verify_fixture.rs"]
+mod fixture;
+use fixture::{facts, in_block, q};
+
 // ---------------------------------------------------------------- helpers
-
-/// A full-quality ref whose quote is the first occurrence of `exact` in `block`.
-fn in_block(exact: &str, block: &str) -> ResolvedRef {
-    let chars: Vec<char> = block.chars().collect();
-    let needle: Vec<char> = exact.chars().collect();
-    let start = (0..=chars.len().saturating_sub(needle.len()))
-        .find(|&i| chars[i..].starts_with(&needle))
-        .unwrap_or_else(|| panic!("{exact:?} not in {block:?}"));
-    ResolvedRef::Ok {
-        exact: exact.into(),
-        block_text: block.into(),
-        quote_start: start as u32,
-        quote_end: (start + needle.len()) as u32,
-        unit_context: None,
-        cell: None,
-        sheet: None,
-        quality: RefQuality::Full,
-    }
-}
-
-/// A full-quality ref that quotes its whole block.
-fn q(text: &str) -> ResolvedRef {
-    in_block(text, text)
-}
-
-fn facts(kind: CellKind, cached: Option<&str>) -> CellFacts {
-    CellFacts {
-        kind,
-        cached: cached.map(Into::into),
-        displayed: cached.map(Into::into),
-        formula: None,
-        number_format: None,
-        date1904: false,
-        hidden: false,
-        row_header: None,
-        col_header: None,
-        header_unit: None,
-        cache_untrusted: false,
-    }
-}
 
 /// A full-quality cell ref quoting `quote`, its whole block.
 fn cell_quoting(quote: &str, c: CellFacts) -> ResolvedRef {
@@ -164,9 +128,72 @@ fn of_method(c: &ClaimInput, method: CheckMethod) -> Vec<CheckOutcome> {
         .collect()
 }
 
+/// Claims against a whole block that were supported until round 6 and are held since: the
+/// block's segment holds a word, a mark or a figure the claim does not state (founder ruling of
+/// 2026-12-16: more false holds, no wrong pass). `assert_figure` expects the hold for them.
+const UNREAD: &[(&str, &str)] = &[
+    ("revenue 1,250", "revenue 1,250: cost flat"),
+    (
+        "รายได\u{e49} 1,250 ล\u{e49}านบาท",
+        "รายได\u{e49} 1,250 ล\u{e49}านบาท ค\u{e48}าใช\u{e49}จ\u{e48}ายคงท\u{e35}\u{e48}",
+    ),
+    (
+        "รายได\u{e49} 1,250",
+        "รายได\u{e49} 1,250ส\u{e48}วนค\u{e48}าใช\u{e49}จ\u{e48}ายคงท\u{e35}\u{e48}",
+    ),
+    (
+        "รายได\u{e49} 1,250",
+        "รายได\u{e49} 1,250 ส\u{e48}วนค\u{e48}าใช\u{e49}จ\u{e48}ายคงท\u{e35}\u{e48}",
+    ),
+    ("revenue 1,250", "revenue 1,250 but cost unchanged"),
+    ("revenue 1,250", "revenue 1,250 – cost flat"),
+    ("revenue 1,250", "cost 900, revenue 1,250"),
+    ("revenue 1,250", "revenue 1,250 - cost flat"),
+    ("managers 3", "5 staff and 3 managers"),
+    ("revenue 1,300", "10% revenue 1,300 cost 1,250"),
+    ("revenue 1,300", "revenue 1,300 cost 1,250"),
+    ("revenue 1,250", "revenue 1,250 [cost flat]"),
+    ("staff 5", "5 staff and 3 managers"),
+    ("revenue 1,300", "1) revenue 1,300 cost 1,250"),
+    ("revenue 1,250", "cost 1,250 revenue 1,250"),
+    ("revenue 1,300", "1,300 revenue 1,250 cost"),
+    ("note 1,250", "revenue 900 note cost 1,250"),
+    ("revenue 1,250", "revenue 1,250 (cost flat)"),
+    ("revenue 1,300", "(1) revenue 1,300 cost 1,250"),
+    ("revenue 1,250", "revenue 1,250 cost 1,300"),
+    ("plan a budget 1,250", "Plan A budget 1,250"),
+    ("revenue 1,300", "1. revenue 1,300 cost 1,250"),
+];
+
+fn block_of(c: &ClaimInput) -> Option<&str> {
+    match c.refs.first()? {
+        ResolvedRef::Ok { block_text, .. } => Some(block_text),
+        _ => None,
+    }
+}
+
 fn assert_figure(c: &ClaimInput, want: (CheckVerdict, &str)) {
-    assert_eq!(figure(c), want, "{:?} against {:?}", c.text, c.refs);
+    let held = (Inconclusive, "number_ambiguous");
+    let unread = want == OK && block_of(c).is_some_and(|b| UNREAD.contains(&(c.text.as_str(), b)));
+    assert_eq!(
+        figure(c),
+        if unread { held } else { want },
+        "{:?} against {:?}",
+        c.text,
+        c.refs
+    );
     assert_known_codes(c);
+}
+
+#[test]
+fn unread_rows_are_held() {
+    for (text, block) in UNREAD {
+        assert_eq!(
+            figure(&number(text, q(block))),
+            (Inconclusive, "number_ambiguous"),
+            "{text} / {block}"
+        );
+    }
 }
 
 fn assert_known_codes(c: &ClaimInput) {
@@ -293,7 +320,13 @@ fn number_checks_table() {
             OK,
         ),
         // Several source figures: one equal is enough; none equal is not in the source.
-        ("total 3,450", q("total 3,450 and 200"), OK),
+        // Held by the founder ruling of 2026-12-17: two bare figures with only a function word
+        // between them are glued (see `figure_binds_to_its_own_words`).
+        (
+            "total 3,450",
+            q("total 3,450 and 200"),
+            (Inconclusive, "number_ambiguous"),
+        ),
         ("revenue 1,250 ล้านบาท", q("revenue 1,250\nล้านบาท"), OK),
         ("revenue 1,250 บาท", q("revenue １，２５０ บาท"), OK),
         (
@@ -339,6 +372,10 @@ fn number_checks_table() {
             cell_quoting("12.5%", col(fmt(number_cell("0.125"), "0.0%"), "growth")),
             (Contradicted, "unit_mismatch"),
         ),
+        // Held by the founder ruling of 2026-12-17: a scale word reads only at the figure or in
+        // the unit field applied to it, not in a column header; and the unit context the header
+        // unit outranks is a field the verifier does not apply, so its unit word is unread (the
+        // same rows without them follow).
         (
             "รายได้ 1,250 ล้านบาท",
             with_unit_context(
@@ -349,6 +386,28 @@ fn number_checks_table() {
                 }),
                 "หน่วย: บาท",
             ),
+            (Inconclusive, "number_ambiguous"),
+        ),
+        (
+            "รายได้ 1,250 ล้านบาท",
+            with_unit_context(
+                cell({
+                    let mut c = col(number_cell("1250"), "รายได้");
+                    c.header_unit = Some("ล้านบาท".into());
+                    c
+                }),
+                "หน่วย: บาท",
+            ),
+            (Inconclusive, "number_ambiguous"),
+        ),
+        // The header unit wins; with no second unit text beside it the cell passes.
+        (
+            "รายได้ 1,250 ล้านบาท",
+            cell({
+                let mut c = col(number_cell("1250"), "รายได้");
+                c.header_unit = Some("ล้านบาท".into());
+                c
+            }),
             OK,
         ),
         (
@@ -606,11 +665,14 @@ fn latin_word_is_whole_word() {
     );
 }
 
-/// Known gap: Thai has no word boundaries here, so a Thai subject word found inside a longer
-/// source word passes (`รายได้` inside `รายได้สุทธิ`). Pinned so a fix shows up.
+/// A figure's Thai subject word ends where the source's Thai run ends: `รายได้` is not
+/// `รายได้สุทธิ` (issue #171, F12).
 #[test]
-fn known_gaps_thai_substring_subject() {
-    assert_figure(&number("รายได้ 1,250", q("รายได้สุทธิ 1,250")), OK);
+fn thai_subject_that_is_a_prefix_of_a_longer_word_is_held() {
+    assert_figure(
+        &number("รายได้ 1,250", q("รายได้สุทธิ 1,250")),
+        (Inconclusive, "subject_not_in_source"),
+    );
 }
 
 #[test]
@@ -789,11 +851,18 @@ fn text_too_long_to_scan_is_inconclusive() {
 #[test]
 fn header_unit_scales_a_cell() {
     let header = |unit: &str| {
-        let mut c = col(number_cell("1250"), "รายได้ (ล้านบาท)");
+        let mut c = col(number_cell("1250"), "รายได้");
         c.header_unit = Some(unit.into());
         cell(c)
     };
     assert_figure(&number("รายได้ 1,250 ล้านบาท", header("ล้านบาท")), OK);
+    // Held by the founder ruling of 2026-12-17: the scale word of a column header is not read.
+    let mut c = col(number_cell("1250"), "รายได้ (ล้านบาท)");
+    c.header_unit = Some("ล้านบาท".into());
+    assert_figure(
+        &number("รายได้ 1,250 ล้านบาท", cell(c)),
+        (Inconclusive, "number_ambiguous"),
+    );
     assert_figure(
         &number("รายได้ 1,250 ล้านบาท", header("ล้านบาท\u{E0041}")),
         (Inconclusive, "scale_unstated"),
@@ -1091,9 +1160,23 @@ fn formula_without_cache_and_untrusted_cache_are_inconclusive() {
 
 // ---------------------------------------------------------------- arithmetic
 
+/// Held by design under the founder ruling of 2026-12-16, not a wrong pass: a true sum of
+/// operands that carry words the claim does not state (`travel`, `food`).
+#[test]
+fn sums_of_differently_labelled_items_are_held() {
+    let c = derived(
+        "total 30",
+        DeriveOp::Sum,
+        vec![q("travel 10"), q("food 20")],
+    );
+    assert_eq!(status(&c), (ClaimStatus::Unverified, "number_ambiguous"));
+}
+
 #[test]
 fn derived_sum_rolls_up_in_one_comparison() {
-    let refs = || vec![q("travel 10"), q("food 20")];
+    // The operands state the claim's word: differently labelled operands (`travel`, `food`) are
+    // held since round 6 (see `sums_of_differently_labelled_items_are_held`).
+    let refs = || vec![q("total 10"), q("total 20")];
     let c = derived("total 30", DeriveOp::Sum, refs());
     assert_eq!(status(&c), (ClaimStatus::Passed, "checked"));
     let arith = of_method(&c, CheckMethod::Arithmetic);
@@ -1191,7 +1274,7 @@ fn operands_must_agree_and_resolve() {
 
 #[test]
 fn derived_claim_unit_must_match_its_operands() {
-    let baht = || vec![q("travel 10 บาท"), q("food 20 บาท")];
+    let baht = || vec![q("total 10 บาท"), q("total 20 บาท")];
     let c = derived("total 30 USD", DeriveOp::Sum, baht());
     assert_figure(&c, (Inconclusive, "operand_units_differ"));
     assert_eq!(
@@ -1326,8 +1409,8 @@ fn header_negation_or_comparator_is_not_passed() {
         "total 30",
         DeriveOp::Sum,
         vec![
-            cell(row(number_cell("10"), "travel not approved")),
-            q("food 20"),
+            cell(row(number_cell("10"), "total not approved")),
+            q("total 20"),
         ],
     );
     assert_eq!(status(&c), mismatch);
@@ -1393,10 +1476,14 @@ fn figure_binds_to_its_own_words() {
         ("staff 5", "5 staff and 3 managers"),
         ("managers 3", "5 staff and 3 managers"),
         ("revenue 1,250", "cost 900, revenue 1,250"),
-        ("total 3,450", "total 3,450 and 200"),
     ] {
         assert_figure(&number(text, q(source)), OK);
     }
+    // Held by the founder ruling of 2026-12-17: `200` is a bare figure beside `3,450`.
+    assert_figure(
+        &number("total 3,450", q("total 3,450 and 200")),
+        (Inconclusive, "number_ambiguous"),
+    );
     // A range or a factor qualifies both its figures.
     for (text, source) in [
         ("revenue 1,300", "revenue 1,250 to 1,300"),
@@ -1484,8 +1571,8 @@ fn percentage_points_are_not_percent() {
 #[test]
 fn operand_scales_are_compared_like_a_number() {
     for (text, refs) in [
-        ("total 30 ล้าน", vec![q("travel 10"), q("food 20")]),
-        ("total 30 ล้านบาท", vec![q("travel 10 ล้านบาท"), q("food 20")]),
+        ("total 30 ล้าน", vec![q("total 10"), q("total 20")]),
+        ("total 30 ล้านบาท", vec![q("total 10 ล้านบาท"), q("total 20")]),
     ] {
         let c = derived(text, DeriveOp::Sum, refs);
         assert_figure(&c, (Inconclusive, "scale_unstated"));
@@ -1493,13 +1580,13 @@ fn operand_scales_are_compared_like_a_number() {
     let c = derived(
         "total 30 ล้าน",
         DeriveOp::Sum,
-        vec![q("travel 10 ล้าน"), q("food 20 ล้าน")],
+        vec![q("total 10 ล้าน"), q("total 20 ล้าน")],
     );
     assert_figure(&c, OK);
     let c = derived(
         "total 30,000,000",
         DeriveOp::Sum,
-        vec![q("travel 10 ล้าน"), q("food 20 ล้าน")],
+        vec![q("total 10 ล้าน"), q("total 20 ล้าน")],
     );
     assert_figure(&c, OK);
 }
@@ -1639,10 +1726,11 @@ fn each_clause_separator_bounds_a_figure() {
             (Inconclusive, "subject_not_in_source"),
         );
     }
-    // The dots of a Thai date are not separators.
+    // The dots of a Thai date are not separators. Held by the founder ruling of 2026-12-17: the
+    // other figure's label `ค่าใช้จ่าย` is a sign pair's other word, read only in brackets.
     assert_figure(
         &number("รายได้ 1,250", q("ค่าใช้จ่าย 900 รายได้ ต.ค. 2567 1,250")),
-        OK,
+        (Inconclusive, "number_ambiguous"),
     );
     // A run the scan cannot read still bounds its neighbour's part.
     assert_figure(
@@ -1671,8 +1759,12 @@ fn fix_round_edges() {
         (Inconclusive, "subject_not_in_source"),
     );
     // A sheet name does not make a line a profit-or-loss line.
+    // Held since round 6: the sheet name is a word the claim does not state.
     let r = with_sheet(q("ขาดทุน 1,250"), "งบกำไรขาดทุน");
-    assert_figure(&number("ขาดทุน 1,250", r), OK);
+    assert_figure(
+        &number("ขาดทุน 1,250", r),
+        (Inconclusive, "number_ambiguous"),
+    );
     // In a change the operands' scales cancel: a wrong change is contradicted.
     let c = derived(
         "growth 50%",
@@ -1717,7 +1809,6 @@ fn only_a_gain_then_loss_label_reads_a_bracket_as_a_loss() {
     );
     for (text, r) in [
         ("net loss 1,250", q("net profit (loss) (1,250)")),
-        ("net loss 1,250", q("net profit/(loss) (1,250)")),
         ("net loss 1,250", q("net income (loss) (1,250)")),
         (
             "ขาดทุน 1,250 ล้านบาท",
@@ -1729,6 +1820,12 @@ fn only_a_gain_then_loss_label_reads_a_bracket_as_a_loss() {
     ] {
         assert_figure(&number(text, r), OK);
     }
+    // Held by the founder ruling of 2026-12-17: only the bracket form `A (B)` reads the pair's
+    // other word, and `profit/(loss)` has a slash between the two.
+    assert_figure(
+        &number("net loss 1,250", q("net profit/(loss) (1,250)")),
+        (Inconclusive, "number_ambiguous"),
+    );
 }
 
 #[test]
@@ -1763,10 +1860,14 @@ fn a_change_needs_a_direction_it_can_read() {
     );
     let diff = |text: &str, a: &str, b: &str| derived(text, DeriveOp::Difference, vec![q(a), q(b)]);
     // a is the earlier value: a fall needs b below a.
-    assert_figure(&diff("sales fell 5", "sales 10", "sales 15"), held);
+    // A direction word that goes the other way, once the change is bound, contradicts (R13).
+    let against = (Contradicted, "arithmetic_mismatch");
+    assert_figure(&diff("sales fell 5", "sales 10", "sales 15"), against);
     assert_figure(&diff("sales fell 5", "sales 15", "sales 10"), OK);
     assert_figure(&diff("sales rose 5", "sales 10", "sales 15"), OK);
-    assert_figure(&diff("sales rose 5", "sales 15", "sales 10"), held);
+    assert_figure(&diff("sales rose 5", "sales 15", "sales 10"), against);
+    // An inconsistent claim stays held.
+    assert_figure(&diff("sales rose and fell 5", "sales 10", "sales 15"), held);
 }
 
 #[test]
@@ -2006,7 +2107,6 @@ fn more_joiners_hold_both_figures() {
         ("revenue 1,250", "revenue 1,250 minus 1,300"),
         ("revenue 1,250", "revenue 1,250 less 1,300"),
         ("revenue 1,250", "revenue 1,250 plus 1,300"),
-        ("revenue 1,250", "revenue 1,250 = 1,300"),
         ("revenue 1,250", "revenue 1,250 & 1,300"),
         ("revenue 1,250", "revenue 1,250 times 2"),
         ("revenue 1,250", "revenue 1,250 plus or minus 10"),
@@ -2020,6 +2120,11 @@ fn more_joiners_hold_both_figures() {
     ] {
         assert_eq!(status(&number(text, q(source))), held, "{text} / {source}");
     }
+    // `=` is a mark no rule reads (round 6): the figure holds as unread, still held.
+    assert_eq!(
+        status(&number("revenue 1,250", q("revenue 1,250 = 1,300"))),
+        (ClaimStatus::Unverified, "number_ambiguous"),
+    );
     // The reviewer's probe with `and` in the label: a claim that holds the `and` reads the
     // whole label, so its bracketed alternative is caught; one without it reads the label
     // after the `and` (change 5) and does not meet the subject.
@@ -2189,18 +2294,19 @@ fn fix_round_3_edges() {
     );
 }
 
-/// Known gap: a subject word inside a compound of the source (`cost` in `cost-center`) is a
-/// whole word there and passes. Pinned so a fix shows up.
+/// A hyphen between two letters joins one word: `cost` is not `cost-center` (issue #171, F13a).
 #[test]
-fn known_gaps_compound_subject() {
-    assert_figure(&number("cost 1,250", q("cost-center 1,250")), OK);
+fn subject_that_is_part_of_a_hyphen_compound_is_held() {
+    assert_figure(
+        &number("cost 1,250", q("cost-center 1,250")),
+        (Inconclusive, "subject_not_in_source"),
+    );
 }
 
 // ---------------------------------------------------------------- change 4
 
 /// Ordinary true report sentences, each quoted against itself, must pass (founder decision:
-/// compare the claim's words by side). The two with a bare year read the year as a second
-/// quantity: pinned known gaps.
+/// compare the claim's words by side).
 #[test]
 fn ordinary_true_sentences_pass_against_themselves() {
     let sentences = [
@@ -2223,7 +2329,6 @@ fn ordinary_true_sentences_pass_against_themselves() {
         "revenue 1,250",
         "total revenue was 1,250 million baht",
         "net profit for the year 1,250 million baht",
-        "cost of sales rose to 1,250",
         "cash and cash equivalents 1,250",
         "earnings per share 2.50 baht",
         "gross margin 32.5%",
@@ -2234,22 +2339,29 @@ fn ordinary_true_sentences_pass_against_themselves() {
         "อัตรากำไรขั้นต้นร้อยละ 32.5",
         "ฝ่าย ข งบประมาณ 1,250 ล้านบาท",
         "ยอดขายปี 2567 1,250 ล้านบาท",
+        // A bare year after in, during or for is a period, not a second quantity.
+        "revenue was 1,250 in 2024",
     ];
     for text in sentences {
         let c = number(text, q(text));
         assert_eq!(status(&c), (ClaimStatus::Passed, "checked"), "{text}");
     }
-    // Known gaps: a bare year after the figure is a second quantity.
-    for text in [
-        "revenue was 1,250 in 2024",
-        "revenue increased to 1,250 million baht in 2567",
-    ] {
-        assert_eq!(
-            status(&number(text, q(text))),
-            (ClaimStatus::Unverified, "claim_number_ambiguous"),
-            "{text}"
-        );
-    }
+    // Held by the founder ruling of 2026-12-17: `to` makes a plan phrase, so a source that
+    // contains it holds even against itself.
+    let text = "cost of sales rose to 1,250";
+    assert_eq!(
+        status(&number(text, q(text))),
+        (ClaimStatus::Unverified, "number_ambiguous"),
+        "{text}"
+    );
+    // Known gap (T02): the signal word `to` caps the year at 0.6 under the clean-paragraph rule,
+    // so the period is not trusted.
+    let text = "revenue increased to 1,250 million baht in 2567";
+    assert_eq!(
+        status(&number(text, q(text))),
+        (ClaimStatus::Unverified, "date_ambiguous"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -2275,8 +2387,11 @@ fn an_alternative_of_a_label_pair_is_not_the_figure() {
             "{text} / {source}"
         );
     }
-    // The first alternative is the figure's own.
-    assert_figure(&number("profit 1,250", q("profit or loss 1,250")), OK);
+    // Held by the founder ruling of 2026-12-17: the other alternative reads only in brackets.
+    assert_figure(
+        &number("profit 1,250", q("profit or loss 1,250")),
+        (Inconclusive, "number_ambiguous"),
+    );
 }
 
 #[test]
@@ -2349,13 +2464,13 @@ fn more_joiners_and_date_breaks() {
     );
 }
 
-/// Known gap: Thai has no clause mark before a date's label, so a word earlier in the same
-/// spaced run of Thai (`สัมมนาเลื่อน`) is in the date's label reading. Pinned so a fix shows.
+/// A space between Thai words bounds a date's near label, so a word earlier in the same spaced
+/// run of Thai (`สัมมนาเลื่อน`) is not in the date's label reading.
 #[test]
-fn known_gaps_thai_date_label() {
+fn thai_date_label_of_a_longer_source_run_is_held() {
     assert_figure(
         &date("สัมมนา 1 ต.ค. 2568", q("สัมมนาเลื่อน ประชุม 1 ต.ค. 2568")),
-        OK,
+        (Inconclusive, "subject_not_in_source"),
     );
 }
 
@@ -2488,7 +2603,6 @@ fn reviewers_false_passes_never_pass() {
         ("ขาดทุน 1,250", "กำไร และ ขาดทุน 1,250"),
         ("loss 1,250", "profit & loss 1,250"),
         ("loss 1,250", "profit-or-loss 1,250"),
-        ("loss 1,250", "profit | loss 1,250"),
         ("loss 1,250", "profit vs loss 1,250"),
         ("revenue and cost 1,250", "revenue unchanged and cost 1,250"),
         ("revenue and cost 1,250", "revenue and cost and other 1,250"),
@@ -2729,7 +2843,6 @@ fn sign_pair_joins_cover_thai_and_symbols() {
         ("ขาดทุน 1,250", "กำไร และ ขาดทุน 1,250"),
         ("loss 1,250", "profit & loss 1,250"),
         ("loss 1,250", "profit-or-loss 1,250"),
-        ("loss 1,250", "profit | loss 1,250"),
         ("loss 1,250", "profit vs loss 1,250"),
     ] {
         assert_eq!(
@@ -2738,6 +2851,11 @@ fn sign_pair_joins_cover_thai_and_symbols() {
             "{text} / {source}"
         );
     }
+    // `|` is a mark no rule reads (round 6): the figure holds as unread, still held.
+    assert_eq!(
+        status(&number("loss 1,250", q("profit | loss 1,250"))),
+        (ClaimStatus::Unverified, "number_ambiguous"),
+    );
 }
 
 // ---------------------------------------------------------------- change 6

@@ -166,7 +166,7 @@ async fn rich_text_hidden_run_never_supplies_a_value(opts: PgPoolOptions, conn: 
     );
     let xlsx = crate::ooxml::Xlsx::new()
         .shared_strings(&[RICH, "<t>รายได้ 1,250</t>"])
-        .sheet("S", &sheet)
+        .sheet("Sheet1", &sheet)
         .build();
     let (_, spans) = env.real_src("r.xlsx", MediaType::Xlsx, &xlsx).await;
     let rich = *spans
