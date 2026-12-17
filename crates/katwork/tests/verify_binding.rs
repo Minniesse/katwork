@@ -23,6 +23,8 @@ mod round4;
 mod round5;
 #[path = "verify_binding/round6.rs"]
 mod round6;
+#[path = "verify_binding/round7.rs"]
+mod round7;
 
 use std::collections::BTreeSet;
 
