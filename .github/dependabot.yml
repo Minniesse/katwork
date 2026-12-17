@@ -4,8 +4,14 @@ updates:
     directories:
       - "/"
       - "/fuzz"
+    # #331: the first run opened seven PRs at once and overloaded the 4 CI runners. Sunday 06:00
+    # Bangkok is outside the working day and after the nightly fuzz job (02:17, up to 90 min).
     schedule:
       interval: weekly
+      day: sunday
+      time: "06:00"
+      timezone: Asia/Bangkok
+    open-pull-requests-limit: 2
     # #330: unicode-properties 0.1.4+ reports a newer Unicode version than caseless covers; ignored
     # until caseless supports it (guard: name_unicode_repertoire_does_not_exceed_case_fold_tables).
     ignore:

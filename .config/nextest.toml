@@ -1,0 +1,4 @@
+[profile.ci]
+fail-fast = false
+# Report a slow test every 60 s; no terminate-after, so nothing is killed.
+slow-timeout = { period = "60s" }
