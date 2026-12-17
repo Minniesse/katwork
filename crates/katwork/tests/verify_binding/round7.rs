@@ -294,3 +294,48 @@ fn sign_words_the_claim_states_still_pass() {
         number("net loss 1,254", "net profit (loss) (1,254)"),
     );
 }
+
+#[test]
+fn sign_pair_words_read_only_in_brackets() {
+    let rows = vec![
+        num("ขาดทุนสุทธิ 50", "กำไร ขาดทุนสุทธิ 50"),
+        cel("ขาดทุนสุทธิ 50", "กำไร ขาดทุนสุทธิ", None, None),
+        num("รายได้ค่าเช่า 50", "ค่าใช้จ่าย รายได้ค่าเช่า 50"),
+        num("ค่าใช้จ่ายพนักงาน 50", "รายได้ ค่าใช้จ่ายพนักงาน 50"),
+        num("กำไรสะสม 50", "ขาดทุน กำไรสะสม 50"),
+        num("กำไร 50", "ขาดทุน กำไร 50"),
+        num("รายได้ 50", "ค่าใช้จ่าย รายได้ 50"),
+        num("assets 50", "assets liabilities 50"),
+        cel("assets 50", "assets and liabilities", None, None),
+        num("surplus 50", "surplus deficit 50"),
+        num("income 50", "expense\nincome 50"),
+        num("expense 50", "income\nexpense 50"),
+        num("profit 50", "profit loss 50"),
+        num("net profit 50", "net profit loss 50"),
+        // The bracket rule is exact runs, and the other word needs the bracket.
+        num("ขาดทุนอื่น 50", "กำไร (ขาดทุนอื่น) 50"),
+        num("ขาดทุนอื่น 50", "กำไร ขาดทุนอื่น 50"),
+        num("profit 50", "profit or loss 50"),
+        num("profit 50", "profit/loss 50"),
+        num("กำไร 50", "กำไร (ขาดทุน) (ขาดทุน) 50"),
+    ];
+    none_pass(rows);
+}
+
+#[test]
+fn sign_pairs_in_brackets_still_pass() {
+    for (claim, source) in [
+        ("gain 50", "gain (loss) 50"),
+        ("increase 50", "increase (decrease) 50"),
+        ("profit 50", "profit (loss) 50"),
+        ("surplus 50", "surplus (deficit) 50"),
+        ("กำไร 50", "กำไร (ขาดทุน) 50"),
+        ("net loss 1,254", "net profit (loss) (1,254)"),
+        (
+            "ขาดทุนสุทธิ 1.25 พันล้านบาท",
+            "กำไร (ขาดทุน) สุทธิ \u{2212}1,254 ล้านบาท",
+        ),
+    ] {
+        passes(&format!("{claim} | {source}"), number(claim, source));
+    }
+}

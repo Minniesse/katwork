@@ -462,7 +462,7 @@ type Shape = (
 
 #[test]
 fn work_is_linear() {
-    let shapes: [Shape; 15] = [
+    let shapes: [Shape; 16] = [
         (
             "P01",
             "margin 2.5 pp.",
@@ -599,6 +599,17 @@ fn work_is_linear() {
             None,
             "Passed checked",
             "รายได้ 1;",
+        ),
+        // Many bracketed sign pairs in one Thai cluster: only the first pair is tried, so the
+        // cluster's split stays bounded work.
+        (
+            "P15",
+            "กำไร (ขาดทุน)",
+            ClaimKind::Number,
+            "กำไร 1",
+            None,
+            "Unverified number_ambiguous",
+            "กำไร 1;",
         ),
         // One long joined series: every figure shares one group.
         (
