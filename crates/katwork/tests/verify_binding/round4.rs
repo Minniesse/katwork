@@ -339,8 +339,18 @@ fn entities_in_capitals_or_in_brackets_are_entities() {
         &number("Guinea revenue 50", "PAPUA NEW GUINEA revenue 50"),
     );
     passes(
-        "control: the same acronym in both",
-        change("revenue increased 50%", "THB revenue 10", "THB revenue 15"),
+        "control: the same acronym in both, stated by the claim",
+        change(
+            "NASA revenue increased 50%",
+            "NASA revenue 10",
+            "NASA revenue 15",
+        ),
+    );
+    // Held by the founder ruling of 2026-12-17: a currency word reads only at its figure, so
+    // `THB` before a label is no acronym the operands share.
+    never_passes(
+        "a currency word before the label in both",
+        &change("revenue increased 50%", "THB revenue 10", "THB revenue 15"),
     );
 }
 

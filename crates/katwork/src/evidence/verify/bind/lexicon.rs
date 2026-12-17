@@ -59,10 +59,6 @@ pub(in crate::evidence::verify) enum Place {
 pub(in crate::evidence::verify) fn anywhere_lists() -> Vec<&'static str> {
     let mut all: Vec<&'static str> = Vec::new();
     all.extend(STOP_WORDS);
-    all.extend(UNIT_WORDS.iter().map(|(w, _, _)| *w));
-    all.extend(points::WORDS.iter().map(|(w, _)| *w));
-    all.extend(points::PERCENT);
-    all.extend(UNIT_TEXT);
     all.extend(SIGN_WORDS);
     all.extend(sign::SIGN_WORDS);
     all
@@ -71,7 +67,12 @@ pub(in crate::evidence::verify) fn anywhere_lists() -> Vec<&'static str> {
 /// Unit, currency, points, percent and unit-text words: read in the unit field (`Unit`,
 /// `Scaled`).
 pub(in crate::evidence::verify) fn unit_lists() -> Vec<&'static str> {
-    Vec::new()
+    let mut all: Vec<&'static str> = Vec::new();
+    all.extend(UNIT_WORDS.iter().map(|(w, _, _)| *w));
+    all.extend(points::WORDS.iter().map(|(w, _)| *w));
+    all.extend(points::PERCENT);
+    all.extend(UNIT_TEXT);
+    all
 }
 
 /// Scale words: read in the unit field only at `Scaled`.
@@ -232,21 +233,13 @@ mod tests {
 
     /// The sorted words read anywhere in a figure's scope, written out. A word added to or removed from a list changes what the verifier reads without the claim stating it: it is a product decision, so this list changes in the same commit, with its reason.
     const ANYWHERE: &[&str] = &[
-        "%",
-        "THB",
-        "USD",
         "a",
         "an",
         "and",
         "are",
         "as",
         "at",
-        "baht",
-        "basis point",
-        "basis points",
         "be",
-        "bp",
-        "bps",
         "by",
         "decline",
         "decrease",
@@ -262,6 +255,47 @@ mod tests {
         "of",
         "on",
         "or",
+        "the",
+        "their",
+        "to",
+        "was",
+        "were",
+        "with",
+        "กับ",
+        "ของ",
+        "ขาดทุน",
+        "คือ",
+        "จาก",
+        "จำนวน",
+        "ซึ่ง",
+        "ติดลบ",
+        "ที่",
+        "นั้น",
+        "นี้",
+        "มี",
+        "ลดลง",
+        "ลบ",
+        "ว่า",
+        "หรือ",
+        "เป็น",
+        "แก่",
+        "และ",
+        "แห่ง",
+        "โดย",
+        "ใน",
+        "ได้",
+    ];
+
+    /// The sorted words read in the unit field applied to a figure, written out.
+    const UNIT: &[&str] = &[
+        "%",
+        "THB",
+        "USD",
+        "baht",
+        "basis point",
+        "basis points",
+        "bp",
+        "bps",
         "pct",
         "per cent",
         "percent",
@@ -273,65 +307,18 @@ mod tests {
         "ppt",
         "pt",
         "pts",
-        "the",
-        "their",
-        "to",
         "unit",
         "units",
-        "was",
-        "were",
-        "with",
-        "กับ",
-        "ของ",
-        "ขาดทุน",
-        "คือ",
-        "จาก",
-        "จำนวน",
         "จุด",
         "จุดร้อยละ",
         "จุดเปอร์เซนต์",
         "จุดเปอร์เซ็นต์",
-        "ซึ่ง",
-        "ติดลบ",
-        "ที่",
-        "นั้น",
-        "นี้",
         "บาท",
         "บาทถ้วน",
-        "มี",
         "ร้อยละ",
-        "ลดลง",
-        "ลบ",
-        "ว่า",
         "หน่วย",
-        "หรือ",
         "เปอร์เซนต์",
         "เปอร์เซ็นต์",
-        "เป็น",
-        "แก่",
-        "และ",
-        "แห่ง",
-        "โดย",
-        "ใน",
-        "ได้",
-    ];
-
-    /// The sorted words read in the unit field applied to a figure, written out.
-    const UNIT: &[&str] = &[];
-
-    /// The sorted scale words, read in the unit field only when it applies a scale, written out.
-    const SCALE: &[&str] = &[
-        "000",
-        "billion",
-        "billions",
-        "bn",
-        "million",
-        "millions",
-        "mn",
-        "thousand",
-        "thousands",
-        "พันล้าน",
-        "ล้าน",
     ];
 
     /// The sign pairs, written out (`bind::SIGN_PAIRS`): a pair added makes the verifier read a

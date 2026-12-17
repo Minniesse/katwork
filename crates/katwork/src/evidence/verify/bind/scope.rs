@@ -108,7 +108,8 @@ pub(super) fn read_text(text: &[char], live: &[bool], place: Place, scope: &mut 
         if live[i] && alone {
             masked.push(' ');
         } else if live[i] {
-            if !mark_read(text, i) {
+            // `%` is read only inside a figure's own span (masked) or the applied unit field.
+            if !mark_read(text, i) || (*c == '%' && place == Place::Scope) {
                 scope.hold(Unread::Mark(*c));
             }
             masked.push(*c);
@@ -164,11 +165,16 @@ fn read_field(text: &str, place: Place, ctx: &Ctx, scope: &mut Scope) {
         .filter(|n| (n.value.role == NumberRole::Quantity || exponent(n)) && !scale_token(n))
         .map(|n| {
             let (s, e) = (n.start as usize, (n.end as usize).min(chars.len()));
-            if n.value.unit.is_some() {
+            let (s, e) = if n.value.unit.is_some() {
                 with_unit_words(&chars, s.min(e), e)
             } else {
                 (s, e)
-            }
+            };
+            // The points word after a figure (`2.5 pp`) is part of its own unit span.
+            (
+                s,
+                super::points::suffix(&chars, e).map_or(e, |(_, end)| end),
+            )
         })
         .chain(dates.iter().map(|d| (d.start as usize, d.end as usize)));
     for (s, e) in spans {

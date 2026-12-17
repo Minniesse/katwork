@@ -367,8 +367,9 @@ fn number_checks_table() {
             (Contradicted, "unit_mismatch"),
         ),
         // Held by the founder ruling of 2026-12-17: a scale word reads only at the figure or in
-        // the unit field applied to it, not in a column header (the same row without the scale
-        // word in the header follows).
+        // the unit field applied to it, not in a column header; and the unit context the header
+        // unit outranks is a field the verifier does not apply, so its unit word is unread (the
+        // same rows without them follow).
         (
             "รายได้ 1,250 ล้านบาท",
             with_unit_context(
@@ -391,6 +392,16 @@ fn number_checks_table() {
                 }),
                 "หน่วย: บาท",
             ),
+            (Inconclusive, "number_ambiguous"),
+        ),
+        // The header unit wins; with no second unit text beside it the cell passes.
+        (
+            "รายได้ 1,250 ล้านบาท",
+            cell({
+                let mut c = col(number_cell("1250"), "รายได้");
+                c.header_unit = Some("ล้านบาท".into());
+                c
+            }),
             OK,
         ),
         (
