@@ -78,6 +78,6 @@ nix = { version = "0.31", default-features = false, features = ["fs"] }
 katwork = { path = ".", features = ["test-support"] }
 # Parse Rust paths and literals in the DOCX reader guard.
 proc-macro2 = "1"
-syn = "2"
+syn = "3"
 tracing-subscriber.workspace = true
 tokio = { workspace = true, features = ["test-util", "io-util"] }
