@@ -1,4 +1,5 @@
 use super::*;
+use crate::docs::admission::{admit_docx, admit_pdf, admit_xlsx};
 use serde_json::json;
 
 fn id() -> CitationId {
@@ -2085,24 +2086,15 @@ fn well_formed_text(rng: &mut Rng) -> String {
 }
 
 fn pdf_chain(content: &DocContent) -> Result<(), String> {
-    let mut content = content.clone();
-    crate::docs::typst_report::strip_word_joiners(&mut content);
-    check_doc(&mut content).map_err(|e| e.0.to_string())?;
-    crate::docs::typst_report::check_pdf_content(&content)?;
-    stray_start_in_doc(&content)?;
-    doubled_mark_in_doc(&content)
+    admit_pdf(content.clone()).map(drop)
 }
 
 fn docx_chain(content: &DocContent) -> Result<(), String> {
-    let mut content = content.clone();
-    check_doc(&mut content).map_err(|e| e.0.to_string())?;
-    thai_mark_checks_in_doc(&content)
+    admit_docx(content.clone()).map(drop)
 }
 
 fn xlsx_chain(sheets: &[SheetSpec]) -> Result<(), String> {
-    let mut sheets = sheets.to_vec();
-    check_sheets(&mut sheets).map_err(|e| e.0.to_string())?;
-    thai_mark_checks_in_sheets(&sheets)
+    admit_xlsx(sheets.to_vec()).map(drop)
 }
 
 fn inline_json(text: &str, cited: bool) -> serde_json::Value {
@@ -2380,4 +2372,49 @@ fn a_word_joiner_does_not_hide_a_sara_am_that_needs_a_reorder_in_any_office_path
             "xlsx name {text:?}"
         );
     }
+}
+
+fn word_joiner_doc() -> DocContent {
+    doc_of(
+        Some("T\u{2060}itle"),
+        json!([
+            {"type": "paragraph", "text": ["pa\u{2060}ra", inline_json("1\u{2060}2.5", true)]},
+            {"type": "table", "header": [["h\u{2060}"]], "rows": [[["c\u{2060}ell"]]]},
+        ]),
+    )
+}
+
+fn all_texts(content: &DocContent) -> Vec<String> {
+    let mut out: Vec<String> = content.title.iter().cloned().collect();
+    let mut run = |inlines: &[Inline]| {
+        for i in inlines {
+            out.push(match i {
+                Inline::Text(t) => t.clone(),
+                Inline::Claim(c) => c.claim.text.clone(),
+            });
+        }
+    };
+    for block in &content.blocks {
+        for r in block_runs(block) {
+            run(r);
+        }
+    }
+    out
+}
+
+#[test]
+fn pdf_admission_strips_word_joiners_from_every_text() {
+    let admitted = admit_pdf(word_joiner_doc()).expect("admitted");
+    let texts = all_texts(&admitted);
+    assert!(texts.iter().all(|t| !t.contains('\u{2060}')), "{texts:?}");
+    assert!(texts.contains(&"12.5".to_owned()), "{texts:?}");
+}
+
+#[test]
+fn office_admission_keeps_word_joiners_in_the_recorded_text() {
+    let doc = word_joiner_doc();
+    assert_eq!(admit_docx(doc.clone()), Ok(doc));
+    let sheets: Vec<SheetSpec> =
+        serde_json::from_value(json!([{"name": "S", "rows": [["a\u{2060}b"]]}])).unwrap();
+    assert_eq!(admit_xlsx(sheets.clone()), Ok(sheets));
 }

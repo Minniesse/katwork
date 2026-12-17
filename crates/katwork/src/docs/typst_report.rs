@@ -77,7 +77,7 @@ pub fn page_estimate(content: &DocContent) -> usize {
 /// Removes the word joiner (U+2060) from every text of `content`. The template adds its own where
 /// it keeps a sign with its digits, the fonts have no glyph for it, and the scanner and `match_key`
 /// read a figure through it, so a joiner a Kat (or a PDF it copied from) wrote is dropped rather
-/// than refused. Run by the tool before `check_doc`, so what is recorded is what is drawn.
+/// than refused. Run by PDF admission before `check_doc`, so what is recorded is what is drawn.
 pub fn strip_word_joiners(content: &mut DocContent) {
     fn strip(text: &mut String) {
         if text.contains('\u{2060}') {

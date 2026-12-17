@@ -6,6 +6,7 @@ use std::{borrow::Cow, ops::Range, sync::Arc};
 use serde::{Deserialize, Serialize};
 use unicode_segmentation::UnicodeSegmentation;
 
+pub mod admission;
 pub mod clock;
 pub mod colour;
 pub mod content;
