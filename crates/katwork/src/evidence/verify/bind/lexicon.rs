@@ -163,6 +163,13 @@ pub(in crate::evidence::verify) fn thai_reads(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
+    use katwork_thai::is_gap;
+
+    use super::super::sign;
+    use crate::evidence::verify::subject::{THAI_PREFIXES, is_thai};
+
     /// The sorted union of every list the scope walk reads, written out. A word added to or
     /// removed from a list changes what the verifier reads without the claim stating it: it is a
     /// product decision, so this list changes in the same commit, with its reason.
@@ -262,11 +269,84 @@ mod tests {
         "ได้",
     ];
 
+    /// The sign pairs, written out (`bind::SIGN_PAIRS`): a pair added makes the verifier read a
+    /// word without the claim stating it.
+    const PAIRS: &[(&str, &str)] = &[
+        ("profit", "loss"),
+        ("profits", "losses"),
+        ("gain", "loss"),
+        ("gains", "losses"),
+        ("income", "expense"),
+        ("income", "loss"),
+        ("surplus", "deficit"),
+        ("inflow", "outflow"),
+        ("inflows", "outflows"),
+        ("receipts", "payments"),
+        ("assets", "liabilities"),
+        ("increase", "decrease"),
+        ("กำไร", "ขาดทุน"),
+        ("รายได้", "ค่าใช้จ่าย"),
+        ("เพิ่มขึ้น", "ลดลง"),
+    ];
+
+    /// The Thai prefixes a source run may start with, written out.
+    const PREFIXES: &[&str] = &["บริษัทมี", "มี", "ของ", "จาก", "สำหรับ", "โดย", "ซึ่ง", "ไม่"];
+
+    /// The words that order the two operands of a change, written out.
+    const ORDER: &[&str] = &[
+        "now",
+        "base",
+        "current",
+        "previous",
+        "prior",
+        "before",
+        "after",
+        "new",
+        "old",
+        "latest",
+        "earlier",
+        "later",
+        "initial",
+        "final",
+        "opening",
+        "closing",
+        "start",
+        "end",
+        "beginning",
+        "present",
+        "past",
+        "baseline",
+        "ปัจจุบัน",
+        "ก่อน",
+        "หลัง",
+        "เดิม",
+        "ใหม่",
+    ];
+
     #[test]
     fn vocabulary_is_closed() {
         let mut all: Vec<&str> = super::lists();
         all.sort_unstable();
         all.dedup();
         assert_eq!(all, CLOSED);
+        assert_eq!(super::super::SIGN_PAIRS, PAIRS);
+        assert_eq!(THAI_PREFIXES, PREFIXES);
+        assert_eq!(crate::evidence::verify::subject::ORDER_WORDS, ORDER);
+        // The mark set, by enumeration: a change to `mark_read` changes this set.
+        let mut marks: BTreeSet<char> = BTreeSet::new();
+        for c in (0..=0x2ffff).filter_map(char::from_u32) {
+            if !c.is_alphanumeric() && !is_thai(c) && !is_gap(c) && !sign::is_sign(c) {
+                if super::mark_read(&['a', c, 'a'], 1) || super::mark_read(&['1', c, '1'], 1) {
+                    marks.insert(c);
+                }
+            }
+        }
+        let mut want: BTreeSet<char> = BTreeSet::new();
+        want.extend(super::MARKS);
+        want.extend(super::OPEN);
+        want.extend(super::CLOSE);
+        want.extend(['\'', '\u{2019}', '\u{d7}', '\u{f7}']);
+        want.extend(('\u{300}'..='\u{36f}').filter(|c| !c.is_alphanumeric() && !is_gap(*c)));
+        assert_eq!(marks, want);
     }
 }
