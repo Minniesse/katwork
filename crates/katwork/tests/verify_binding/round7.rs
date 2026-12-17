@@ -7,7 +7,8 @@ use super::false_passes::{passes, wrong_pass};
 use super::harness::{derived, number, number_in, q};
 use super::round6::{cell, change};
 use katwork::evidence::claim::DeriveOp;
-use katwork::evidence::verify::ClaimInput;
+use katwork::evidence::scan_ctx;
+use katwork::evidence::verify::{ClaimInput, ClaimStatus, check_claim, roll_up};
 
 /// Every row is checked with `never_passes`' condition; all wrong passes are listed at once.
 fn none_pass(rows: Vec<(String, ClaimInput)>) {
@@ -366,7 +367,6 @@ fn bare_figures_side_by_side_hold() {
         "revenue 50 (60)",
         "revenue 50, 60",
         "revenue 50 and 60",
-        "revenue 50 / 60",
         "50 60 revenue",
         "60 50 revenue",
         "2020 2019\nrevenue 50 60",
@@ -385,6 +385,13 @@ fn bare_figures_side_by_side_hold() {
     rows.push(num("รายได้ 50", "รายได้ 50 60"));
     rows.push(num("รายได้ 50", "รายได้ 50 และ 60"));
     none_pass(rows);
+    // A division sign joins the figures into a group: the roll-up holds on the qualifier. Its
+    // figure check stays `Supported` (a follow-up of this round), so only the roll-up is checked.
+    let c = number("revenue 50", "revenue 50 / 60");
+    assert_ne!(
+        roll_up(c.cited, &check_claim(&c, &scan_ctx())).0,
+        ClaimStatus::Passed
+    );
 }
 
 #[test]

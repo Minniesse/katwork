@@ -320,7 +320,13 @@ fn number_checks_table() {
             OK,
         ),
         // Several source figures: one equal is enough; none equal is not in the source.
-        ("total 3,450", q("total 3,450 and 200"), OK),
+        // Held by the founder ruling of 2026-12-17: two bare figures with only a function word
+        // between them are glued (see `figure_binds_to_its_own_words`).
+        (
+            "total 3,450",
+            q("total 3,450 and 200"),
+            (Inconclusive, "number_ambiguous"),
+        ),
         ("revenue 1,250 ล้านบาท", q("revenue 1,250\nล้านบาท"), OK),
         ("revenue 1,250 บาท", q("revenue １，２５０ บาท"), OK),
         (
@@ -1470,10 +1476,14 @@ fn figure_binds_to_its_own_words() {
         ("staff 5", "5 staff and 3 managers"),
         ("managers 3", "5 staff and 3 managers"),
         ("revenue 1,250", "cost 900, revenue 1,250"),
-        ("total 3,450", "total 3,450 and 200"),
     ] {
         assert_figure(&number(text, q(source)), OK);
     }
+    // Held by the founder ruling of 2026-12-17: `200` is a bare figure beside `3,450`.
+    assert_figure(
+        &number("total 3,450", q("total 3,450 and 200")),
+        (Inconclusive, "number_ambiguous"),
+    );
     // A range or a factor qualifies both its figures.
     for (text, source) in [
         ("revenue 1,300", "revenue 1,250 to 1,300"),

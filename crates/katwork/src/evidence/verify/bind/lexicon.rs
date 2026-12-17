@@ -147,6 +147,21 @@ pub(in crate::evidence::verify) fn mark_read(text: &[char], i: usize) -> bool {
         }
 }
 
+/// Whether a run is a function word: in `anywhere_lists()` (Latin compared lower case, Thai as
+/// the whole run).
+pub(super) fn function_word(word: &str) -> bool {
+    static THAI: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    reads(word, Place::Scope)
+        || THAI
+            .get_or_init(|| {
+                anywhere_lists()
+                    .into_iter()
+                    .filter(|w| w.chars().any(is_thai))
+                    .collect()
+            })
+            .contains(word)
+}
+
 type Map = HashMap<char, Vec<Vec<char>>>;
 
 /// The Thai pieces of each list, by their first code point, and the Thai prefixes.

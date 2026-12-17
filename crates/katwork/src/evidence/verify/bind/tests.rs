@@ -681,7 +681,7 @@ fn thai_runs_join_across_gaps_and_brackets_only() {
     );
     // A word of another script between them keeps them apart.
     assert_eq!(
-        joins("ราย to ได้"),
+        joins("ราย of ได้"),
         [("ราย".into(), false), ("ได้".into(), false)]
     );
 }

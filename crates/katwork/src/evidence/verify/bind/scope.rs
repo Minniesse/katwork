@@ -272,6 +272,13 @@ pub(in crate::evidence::verify) fn of_figure(
         .unwrap_or(0);
     // A figure with only words between it and this one, and no separator of the layout, is
     // glued to it: nobody owns the words (`2020 revenue 50`). A year after `in` is a period.
+    steps(bindings.anchors.len());
+    let date_spans: Vec<(usize, usize)> = bindings
+        .anchors
+        .iter()
+        .filter(|a| matches!(a.kind, Kind::Date { .. }))
+        .map(|a| a.value)
+        .collect();
     let glued = |other: Option<usize>| {
         let f = bindings.figures.get(other?)?;
         let n = &numbers[f.found];
@@ -285,13 +292,21 @@ pub(in crate::evidence::verify) fn of_figure(
         let separated = bindings.separators[0]
             .iter()
             .any(|(s, e)| *s >= a && *e <= b);
+        // Two figures with only function words or marks between them (`50 60`, `50 (60)`,
+        // `50 and 60`) are glued whatever the separators say (founder ruling 2026-12-17).
+        let dated = date_spans.iter().any(|(a, b)| (*a..*b).contains(&f.start));
+        let words: String = between.iter().collect();
+        steps(between.len());
+        let bare = runs(&words).iter().all(|t| lexicon::function_word(&t.text));
         (n.value.role == NumberRole::Quantity
             && !f.year
+            && !dated
             && (from..to).contains(&f.start)
-            && !separated
-            && other_group == Group::Standalone
-            && anchor.group == Group::Standalone
-            && between.iter().any(|c| c.is_alphabetic()))
+            && (bare
+                || (!separated
+                    && other_group == Group::Standalone
+                    && anchor.group == Group::Standalone
+                    && between.iter().any(|c| c.is_alphabetic()))))
         .then_some(f.found)
     };
     let before = glued(me.checked_sub(1));

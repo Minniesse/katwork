@@ -523,6 +523,18 @@ const BASELINE: &str = include_str!("data/verify_probes_2ae830c.txt");
 /// probe adds it here in the same commit. At merge this is the table of every changed probe.
 const CHANGED_PROBES: &[(&str, &str)] = &[
     (
+        "N-J7",
+        "two bare figures with only function words or marks between them are glued whatever the separators say (round 7): the figure holds",
+    ),
+    (
+        "X-J15",
+        "two bare figures with only function words or marks between them are glued whatever the separators say (round 7): the figure holds",
+    ),
+    (
+        "X-J20",
+        "two bare figures with only function words or marks between them are glued whatever the separators say (round 7): the figure holds",
+    ),
+    (
         "T08",
         "`to` and `be` make a plan or modal phrase, so a source that contains them holds even against itself (round 7)",
     ),
