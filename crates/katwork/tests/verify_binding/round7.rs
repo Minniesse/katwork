@@ -228,3 +228,69 @@ fn unit_words_at_the_figure_still_pass() {
         cell("revenue 50 ล้านบาท", "revenue", None, Some("หน่วย: ล้านบาท")),
     );
 }
+
+#[test]
+fn sign_words_hold_unless_the_claim_states_them() {
+    let mut rows: Vec<(String, ClaimInput)> = [
+        "revenue decrease 50",
+        "revenue deficit 50",
+        "revenue loss 50",
+        "revenue losses 50",
+        "revenue decrease: 50",
+        "revenue 50 decrease",
+        "revenue 50 loss",
+        "revenue 50 deficit",
+        "decrease\nrevenue 50",
+        "loss:\nrevenue 50",
+        "revenue 50\ndecrease",
+    ]
+    .iter()
+    .map(|s| num("revenue 50", s))
+    .collect();
+    rows.extend(
+        [
+            "รายได้ 50 ลดลง",
+            "รายได้ 50 ขาดทุน",
+            "รายได้ 50 (ขาดทุน)",
+            "ลดลง\nรายได้ 50",
+            "รายได้ 50\nขาดทุน",
+        ]
+        .iter()
+        .map(|s| num("รายได้ 50", s)),
+    );
+    rows.extend([
+        cel("revenue 50", "revenue loss", None, None),
+        cel("revenue 50", "revenue decrease", None, None),
+        cel("revenue 50", "revenue minus", None, None),
+        cel("revenue 50", "revenue", None, Some("loss")),
+        cel("revenue 50", "revenue", Some("loss"), None),
+        pc("revenue increased 50%", "revenue loss 10", "revenue 15"),
+        pc("revenue increased 50%", "revenue losses 10", "revenue 15"),
+        pc("revenue increased 50%", "revenue 10", "revenue decrease 15"),
+        op2(
+            "revenue total 30",
+            DeriveOp::Sum,
+            "revenue loss 10",
+            "revenue 20",
+        ),
+        op2(
+            "sales difference 5",
+            DeriveOp::Difference,
+            "sales decrease 15",
+            "sales 10",
+        ),
+        op2("รายได้ รวม 30", DeriveOp::Sum, "รายได้ 10 ขาดทุน", "รายได้ 20"),
+    ]);
+    none_pass(rows);
+}
+
+#[test]
+fn sign_words_the_claim_states_still_pass() {
+    for text in ["revenue decrease 50", "net loss 1,254"] {
+        passes(text, number(text, text));
+    }
+    passes(
+        "bracketed pair",
+        number("net loss 1,254", "net profit (loss) (1,254)"),
+    );
+}
