@@ -339,3 +339,22 @@ fn sign_pairs_in_brackets_still_pass() {
         passes(&format!("{claim} | {source}"), number(claim, source));
     }
 }
+
+#[test]
+fn plan_phrases_hold() {
+    let mut rows: Vec<(String, ClaimInput)> = [
+        "revenue is to be 50",
+        "revenue was to be 50",
+        "revenue to be 50",
+        "Revenue is to be 50",
+        "revenue is expected to be 50",
+    ]
+    .iter()
+    .map(|s| num("revenue 50", s))
+    .collect();
+    // Held by the founder ruling of 2026-12-17, not a wrong pass: a source with `to` or `be`
+    // holds even against itself.
+    rows.push(num("revenue is to be 50", "revenue is to be 50"));
+    rows.push(num("รายได้ 50", "รายได้จะเป็น 50"));
+    none_pass(rows);
+}
