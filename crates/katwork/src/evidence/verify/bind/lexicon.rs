@@ -59,8 +59,6 @@ pub(in crate::evidence::verify) enum Place {
 pub(in crate::evidence::verify) fn anywhere_lists() -> Vec<&'static str> {
     let mut all: Vec<&'static str> = Vec::new();
     all.extend(STOP_WORDS);
-    all.extend(SIGN_WORDS);
-    all.extend(sign::SIGN_WORDS);
     all
 }
 
@@ -241,17 +239,10 @@ mod tests {
         "at",
         "be",
         "by",
-        "decline",
-        "decrease",
-        "deficit",
         "for",
         "in",
         "is",
         "its",
-        "loss",
-        "losses",
-        "minus",
-        "negative",
         "of",
         "on",
         "or",
@@ -263,18 +254,14 @@ mod tests {
         "with",
         "กับ",
         "ของ",
-        "ขาดทุน",
         "คือ",
         "จาก",
         "จำนวน",
         "ซึ่ง",
-        "ติดลบ",
         "ที่",
         "นั้น",
         "นี้",
         "มี",
-        "ลดลง",
-        "ลบ",
         "ว่า",
         "หรือ",
         "เป็น",
@@ -319,6 +306,21 @@ mod tests {
         "หน่วย",
         "เปอร์เซนต์",
         "เปอร์เซ็นต์",
+    ];
+
+    /// The sorted scale words, read in the unit field only when it applies a scale, written out.
+    const SCALE: &[&str] = &[
+        "000",
+        "billion",
+        "billions",
+        "bn",
+        "million",
+        "millions",
+        "mn",
+        "thousand",
+        "thousands",
+        "พันล้าน",
+        "ล้าน",
     ];
 
     /// The sign pairs, written out (`bind::SIGN_PAIRS`): a pair added makes the verifier read a
