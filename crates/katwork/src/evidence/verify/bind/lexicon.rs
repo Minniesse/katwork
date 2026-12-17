@@ -37,35 +37,73 @@ pub(in crate::evidence::verify) const SIGN_WORDS: &[&str] = &[
     "decline",
 ];
 
-/// Lead words of a unit text, and the Thai scales the scanner reads.
-const UNIT_TEXT: &[&str] = &["unit", "units", "หน่วย", "ล้าน", "พันล้าน"];
+/// Lead words of a unit text.
+const UNIT_TEXT: &[&str] = &["unit", "units", "หน่วย"];
 
-/// The single words the closed vocabulary reads in any script but Thai, lower case.
-pub(super) fn vocabulary() -> &'static HashSet<String> {
-    static WORDS: OnceLock<HashSet<String>> = OnceLock::new();
-    WORDS.get_or_init(|| {
-        let mut set = HashSet::new();
-        for w in lists() {
-            if !w.contains(' ') && !w.chars().any(is_thai) {
-                set.insert(w.to_lowercase());
-            }
-        }
-        set
-    })
+/// The Thai scales the scanner reads after a figure.
+const THAI_SCALES: &[&str] = &["ล้าน", "พันล้าน"];
+
+/// Where a word or mark stands, which decides the lists that read it (founder ruling
+/// 2026-12-17).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::evidence::verify) enum Place {
+    /// Anywhere in a figure's scope: function words only.
+    Scope,
+    /// The unit field whose unit this figure takes, at scale 0: function words, unit words, `%`.
+    Unit,
+    /// The unit field whose scale (above 0) this figure takes: the `Unit` words and scale words.
+    Scaled,
 }
 
-/// Every word of every list this module reads, in the order of its sources.
-pub(in crate::evidence::verify) fn lists() -> Vec<&'static str> {
+/// Words read anywhere in a figure's scope.
+pub(in crate::evidence::verify) fn anywhere_lists() -> Vec<&'static str> {
     let mut all: Vec<&'static str> = Vec::new();
     all.extend(STOP_WORDS);
     all.extend(UNIT_WORDS.iter().map(|(w, _, _)| *w));
     all.extend(points::WORDS.iter().map(|(w, _)| *w));
     all.extend(points::PERCENT);
     all.extend(UNIT_TEXT);
-    all.extend(SCALE_WORDS);
     all.extend(SIGN_WORDS);
     all.extend(sign::SIGN_WORDS);
     all
+}
+
+/// Unit, currency, points, percent and unit-text words: read in the unit field (`Unit`,
+/// `Scaled`).
+pub(in crate::evidence::verify) fn unit_lists() -> Vec<&'static str> {
+    Vec::new()
+}
+
+/// Scale words: read in the unit field only at `Scaled`.
+pub(in crate::evidence::verify) fn scale_lists() -> Vec<&'static str> {
+    let mut all: Vec<&'static str> = Vec::new();
+    all.extend(SCALE_WORDS);
+    all.extend(THAI_SCALES);
+    all
+}
+
+/// The single words of a list in any script but Thai, lower case.
+fn latin(words: Vec<&'static str>) -> HashSet<String> {
+    words
+        .into_iter()
+        .filter(|w| !w.contains(' ') && !w.chars().any(is_thai))
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// Whether a Latin word (lower case, as `runs` writes it) is read at `place`.
+pub(super) fn reads(word: &str, place: Place) -> bool {
+    static SETS: OnceLock<[HashSet<String>; 3]> = OnceLock::new();
+    let [anywhere, unit, scale] = SETS.get_or_init(|| {
+        [
+            latin(anywhere_lists()),
+            latin(unit_lists()),
+            latin(scale_lists()),
+        ]
+    });
+    anywhere.contains(word)
+        || (place != Place::Scope && unit.contains(word))
+        || (place == Place::Scaled && scale.contains(word))
 }
 
 /// Opening and closing brackets.
@@ -106,19 +144,33 @@ pub(in crate::evidence::verify) fn mark_read(text: &[char], i: usize) -> bool {
         }
 }
 
-type Pieces = (HashMap<char, Vec<Vec<char>>>, Vec<Vec<char>>);
+type Map = HashMap<char, Vec<Vec<char>>>;
 
-/// The Thai pieces a run is cut into, by their first code point, and the Thai prefixes.
+/// The Thai pieces of each list, by their first code point, and the Thai prefixes.
+struct Pieces {
+    anywhere: Map,
+    unit: Map,
+    scale: Map,
+    prefixes: Vec<Vec<char>>,
+}
+
 fn thai_pieces() -> &'static Pieces {
     static PIECES: OnceLock<Pieces> = OnceLock::new();
     PIECES.get_or_init(|| {
-        let mut by_first: HashMap<char, Vec<Vec<char>>> = HashMap::new();
-        for w in lists().into_iter().filter(|w| w.chars().all(is_thai)) {
-            let chars: Vec<char> = w.chars().collect();
-            by_first.entry(chars[0]).or_default().push(chars);
+        let map = |words: Vec<&'static str>| {
+            let mut by_first: Map = HashMap::new();
+            for w in words.into_iter().filter(|w| w.chars().all(is_thai)) {
+                let chars: Vec<char> = w.chars().collect();
+                by_first.entry(chars[0]).or_default().push(chars);
+            }
+            by_first
+        };
+        Pieces {
+            anywhere: map(anywhere_lists()),
+            unit: map(unit_lists()),
+            scale: map(scale_lists()),
+            prefixes: THAI_PREFIXES.iter().map(|w| w.chars().collect()).collect(),
         }
-        let prefixes = THAI_PREFIXES.iter().map(|w| w.chars().collect()).collect();
-        (by_first, prefixes)
     })
 }
 
@@ -131,8 +183,9 @@ pub(in crate::evidence::verify) fn thai_reads(
     starts: &[bool],
     claim: &[Vec<char>],
     extra: &[Vec<char>],
+    place: Place,
 ) -> bool {
-    let (vocab, prefixes) = thai_pieces();
+    let pieces = thai_pieces();
     let len = cluster.len();
     let mut reach = vec![false; len + 1];
     reach[0] = true;
@@ -146,14 +199,21 @@ pub(in crate::evidence::verify) fn thai_reads(
                 reach[i + piece.len()] = true;
             }
         };
-        for piece in vocab.get(&cluster[i]).into_iter().flatten() {
-            try_piece(piece);
+        let maps = [
+            Some(&pieces.anywhere),
+            (place != Place::Scope).then_some(&pieces.unit),
+            (place == Place::Scaled).then_some(&pieces.scale),
+        ];
+        for map in maps.into_iter().flatten() {
+            for piece in map.get(&cluster[i]).into_iter().flatten() {
+                try_piece(piece);
+            }
         }
         for piece in claim.iter().chain(extra).filter(|p| p[0] == cluster[i]) {
             try_piece(piece);
         }
         if starts[i] {
-            for piece in prefixes {
+            for piece in &pieces.prefixes {
                 try_piece(piece);
             }
         }
@@ -170,12 +230,9 @@ mod tests {
     use super::super::sign;
     use crate::evidence::verify::subject::{THAI_PREFIXES, is_thai};
 
-    /// The sorted union of every list the scope walk reads, written out. A word added to or
-    /// removed from a list changes what the verifier reads without the claim stating it: it is a
-    /// product decision, so this list changes in the same commit, with its reason.
-    const CLOSED: &[&str] = &[
+    /// The sorted words read anywhere in a figure's scope, written out. A word added to or removed from a list changes what the verifier reads without the claim stating it: it is a product decision, so this list changes in the same commit, with its reason.
+    const ANYWHERE: &[&str] = &[
         "%",
-        "000",
         "THB",
         "USD",
         "a",
@@ -188,9 +245,6 @@ mod tests {
         "basis point",
         "basis points",
         "be",
-        "billion",
-        "billions",
-        "bn",
         "bp",
         "bps",
         "by",
@@ -203,10 +257,7 @@ mod tests {
         "its",
         "loss",
         "losses",
-        "million",
-        "millions",
         "minus",
-        "mn",
         "negative",
         "of",
         "on",
@@ -224,8 +275,6 @@ mod tests {
         "pts",
         "the",
         "their",
-        "thousand",
-        "thousands",
         "to",
         "unit",
         "units",
@@ -249,12 +298,10 @@ mod tests {
         "นี้",
         "บาท",
         "บาทถ้วน",
-        "พันล้าน",
         "มี",
         "ร้อยละ",
         "ลดลง",
         "ลบ",
-        "ล้าน",
         "ว่า",
         "หน่วย",
         "หรือ",
@@ -267,6 +314,24 @@ mod tests {
         "โดย",
         "ใน",
         "ได้",
+    ];
+
+    /// The sorted words read in the unit field applied to a figure, written out.
+    const UNIT: &[&str] = &[];
+
+    /// The sorted scale words, read in the unit field only when it applies a scale, written out.
+    const SCALE: &[&str] = &[
+        "000",
+        "billion",
+        "billions",
+        "bn",
+        "million",
+        "millions",
+        "mn",
+        "thousand",
+        "thousands",
+        "พันล้าน",
+        "ล้าน",
     ];
 
     /// The sign pairs, written out (`bind::SIGN_PAIRS`): a pair added makes the verifier read a
@@ -325,10 +390,14 @@ mod tests {
 
     #[test]
     fn vocabulary_is_closed() {
-        let mut all: Vec<&str> = super::lists();
-        all.sort_unstable();
-        all.dedup();
-        assert_eq!(all, CLOSED);
+        let sorted = |mut all: Vec<&'static str>| {
+            all.sort_unstable();
+            all.dedup();
+            all
+        };
+        assert_eq!(sorted(super::anywhere_lists()), ANYWHERE);
+        assert_eq!(sorted(super::unit_lists()), UNIT);
+        assert_eq!(sorted(super::scale_lists()), SCALE);
         assert_eq!(super::super::SIGN_PAIRS, PAIRS);
         assert_eq!(THAI_PREFIXES, PREFIXES);
         assert_eq!(crate::evidence::verify::subject::ORDER_WORDS, ORDER);

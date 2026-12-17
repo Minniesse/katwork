@@ -366,11 +366,26 @@ fn number_checks_table() {
             cell_quoting("12.5%", col(fmt(number_cell("0.125"), "0.0%"), "growth")),
             (Contradicted, "unit_mismatch"),
         ),
+        // Held by the founder ruling of 2026-12-17: a scale word reads only at the figure or in
+        // the unit field applied to it, not in a column header (the same row without the scale
+        // word in the header follows).
         (
             "รายได้ 1,250 ล้านบาท",
             with_unit_context(
                 cell({
                     let mut c = col(number_cell("1250"), "รายได้ (ล้านบาท)");
+                    c.header_unit = Some("ล้านบาท".into());
+                    c
+                }),
+                "หน่วย: บาท",
+            ),
+            (Inconclusive, "number_ambiguous"),
+        ),
+        (
+            "รายได้ 1,250 ล้านบาท",
+            with_unit_context(
+                cell({
+                    let mut c = col(number_cell("1250"), "รายได้");
                     c.header_unit = Some("ล้านบาท".into());
                     c
                 }),
@@ -819,11 +834,18 @@ fn text_too_long_to_scan_is_inconclusive() {
 #[test]
 fn header_unit_scales_a_cell() {
     let header = |unit: &str| {
-        let mut c = col(number_cell("1250"), "รายได้ (ล้านบาท)");
+        let mut c = col(number_cell("1250"), "รายได้");
         c.header_unit = Some(unit.into());
         cell(c)
     };
     assert_figure(&number("รายได้ 1,250 ล้านบาท", header("ล้านบาท")), OK);
+    // Held by the founder ruling of 2026-12-17: the scale word of a column header is not read.
+    let mut c = col(number_cell("1250"), "รายได้ (ล้านบาท)");
+    c.header_unit = Some("ล้านบาท".into());
+    assert_figure(
+        &number("รายได้ 1,250 ล้านบาท", cell(c)),
+        (Inconclusive, "number_ambiguous"),
+    );
     assert_figure(
         &number("รายได้ 1,250 ล้านบาท", header("ล้านบาท\u{E0041}")),
         (Inconclusive, "scale_unstated"),

@@ -6,7 +6,7 @@
 use katwork_thai::{Ctx, Found, Number, NumberRole, find_dates, find_numbers, is_gap};
 use serde_json::{Value, json};
 
-use super::lexicon::{bracket, mark_read, vocabulary};
+use super::lexicon::{self, Place, bracket, mark_read};
 use super::{Bindings, Group, Kind, step, steps};
 use crate::evidence::verify::subject::{STOP_WORDS, is_thai, runs, with_unit_words};
 
@@ -19,6 +19,13 @@ fn exponent(n: &Found<Number>) -> bool {
                 && m.chars()
                     .all(|c| c.is_ascii_digit() || c == '.' || c == ',')
         })
+}
+
+/// Whether a figure is a scale token (`000` of `('000)`, or `(000)`, which the scanner reads as
+/// an accounting negative): never a figure, it stays live and reads as the scale word it is.
+fn scale_token(n: &Found<Number>) -> bool {
+    let digits = n.raw.trim_matches(['(', ')']);
+    n.value.role == NumberRole::Quantity && digits.len() >= 3 && digits.chars().all(|c| c == '0')
 }
 
 /// The first code point no rule reads.
@@ -59,6 +66,8 @@ pub(in crate::evidence::verify) struct Word {
     pub thai: bool,
     /// A Thai run that joins the run before it across gaps or brackets only.
     pub joins: bool,
+    /// Where the word stands: a word of the applied unit field reads the unit words too.
+    pub place: Place,
 }
 
 /// What a figure's evidence says beyond its value, from the source alone.
@@ -88,7 +97,7 @@ impl Scope {
 /// Reads the live code points of `text` (those in scope and not part of a figure or a date) into
 /// `scope`: each mark must be in the allowed set, each word the closed vocabulary does not read
 /// is kept.
-pub(super) fn read_text(text: &[char], live: &[bool], scope: &mut Scope) {
+pub(super) fn read_text(text: &[char], live: &[bool], place: Place, scope: &mut Scope) {
     steps(text.len());
     let mut masked = String::with_capacity(text.len());
     for (i, c) in text.iter().enumerate() {
@@ -119,7 +128,7 @@ pub(super) fn read_text(text: &[char], live: &[bool], scope: &mut Scope) {
             });
         prev = Some((t.end, thai));
         let stop = STOP_WORDS.contains(&t.text.as_str()) && t.caps;
-        if !thai && !stop && vocabulary().contains(&t.text) {
+        if !thai && !stop && lexicon::reads(&t.text, place) {
             continue;
         }
         scope.words.push(Word {
@@ -127,13 +136,14 @@ pub(super) fn read_text(text: &[char], live: &[bool], scope: &mut Scope) {
             caps: t.caps,
             thai,
             joins,
+            place,
         });
     }
 }
 
 /// Reads one field of the ref (a header, a unit, a sheet name): figures and dates the scanner
 /// reads in it are read.
-fn read_field(text: &str, ctx: &Ctx, scope: &mut Scope) {
+fn read_field(text: &str, place: Place, ctx: &Ctx, scope: &mut Scope) {
     let chars: Vec<char> = text.chars().collect();
     steps(chars.len());
     // The default sheet name (`Sheet1`) says nothing.
@@ -151,7 +161,7 @@ fn read_field(text: &str, ctx: &Ctx, scope: &mut Scope) {
     let mut live = vec![true; chars.len()];
     let spans = numbers
         .iter()
-        .filter(|n| n.value.role == NumberRole::Quantity || exponent(n))
+        .filter(|n| (n.value.role == NumberRole::Quantity || exponent(n)) && !scale_token(n))
         .map(|n| {
             let (s, e) = (n.start as usize, (n.end as usize).min(chars.len()));
             if n.value.unit.is_some() {
@@ -167,7 +177,7 @@ fn read_field(text: &str, ctx: &Ctx, scope: &mut Scope) {
             .skip(s)
             .for_each(|l| *l = false);
     }
-    read_text(&chars, &live, scope);
+    read_text(&chars, &live, place, scope);
 }
 
 /// The text of a segment's neighbourhood: from the end of the segment before it to the start of
@@ -193,7 +203,10 @@ pub(in crate::evidence::verify) fn heading(
         let has_figure = bindings.figures[first..]
             .iter()
             .take_while(|f| f.lead <= *to)
-            .any(|f| numbers[f.found].value.role == NumberRole::Quantity);
+            .any(|f| {
+                numbers[f.found].value.role == NumberRole::Quantity
+                    && !scale_token(&numbers[f.found])
+            });
         if !has_figure {
             let (a, b) = extent(bindings, at, len);
             live[a..b].iter_mut().for_each(|l| *l = true);
@@ -210,7 +223,7 @@ pub(in crate::evidence::verify) fn heading(
             .for_each(|l| *l = false);
     }
     let mut scope = Scope::default();
-    read_text(block, &live, &mut scope);
+    read_text(block, &live, Place::Scope, &mut scope);
     scope
 }
 
@@ -223,7 +236,7 @@ pub(in crate::evidence::verify) fn of_figure(
     numbers: &[Found<Number>],
     at: usize,
     heading: &Scope,
-    fields: &[&str],
+    fields: &[(&str, Place)],
     ctx: &Ctx,
 ) -> Scope {
     let mut scope = Scope::default();
@@ -273,6 +286,9 @@ pub(in crate::evidence::verify) fn of_figure(
     {
         step();
         let n = &numbers[f.found];
+        if scale_token(n) {
+            continue;
+        }
         if n.value.role != NumberRole::Quantity && !exponent(n) {
             continue;
         }
@@ -297,20 +313,20 @@ pub(in crate::evidence::verify) fn of_figure(
             .skip(a.value.0)
             .for_each(|l| *l = false);
     }
-    read_text(block, &live, &mut scope);
+    read_text(block, &live, Place::Scope, &mut scope);
     // The figureless segments of the block are read from the next slice on.
     scope.join(heading);
-    for text in fields {
-        read_field(text, ctx, &mut scope);
+    for (text, place) in fields {
+        read_field(text, *place, ctx, &mut scope);
     }
     scope
 }
 
 /// The scope of a cell's value: the quote and every field.
-pub(in crate::evidence::verify) fn of_cell(fields: &[&str], ctx: &Ctx) -> Scope {
+pub(in crate::evidence::verify) fn of_cell(fields: &[(&str, Place)], ctx: &Ctx) -> Scope {
     let mut scope = Scope::default();
-    for text in fields {
-        read_field(text, ctx, &mut scope);
+    for (text, place) in fields {
+        read_field(text, *place, ctx, &mut scope);
     }
     scope
 }

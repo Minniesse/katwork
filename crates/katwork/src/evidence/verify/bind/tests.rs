@@ -1,5 +1,6 @@
 use katwork_thai::{DateValue, Found, Number, find_dates, find_numbers};
 
+use super::lexicon::Place;
 use super::{Anchor, Bindings, Group, Kind, Side, bind, scope};
 use crate::evidence::claim::ClaimKind;
 use crate::evidence::scan_ctx;
@@ -653,7 +654,7 @@ fn work_is_linear() {
 fn joins(text: &str) -> Vec<(String, bool)> {
     let chars: Vec<char> = text.chars().collect();
     let mut scope = scope::Scope::default();
-    scope::read_text(&chars, &vec![true; chars.len()], &mut scope);
+    scope::read_text(&chars, &vec![true; chars.len()], Place::Scope, &mut scope);
     scope.words.into_iter().map(|w| (w.text, w.joins)).collect()
 }
 

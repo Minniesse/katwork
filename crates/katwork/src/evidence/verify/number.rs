@@ -101,15 +101,15 @@ fn scaled(value: Decimal, scale: u8) -> Option<Decimal> {
 
 /// The scale and unit a cell's header unit (else the block's unit context) states, read as
 /// the XLSX reader read it: the text after `1 ` gives `1` a scale or a unit. A text that
-/// `instruction_like` flags states nothing.
+/// `instruction_like` flags states nothing. `context` also returns the field it read from, whole.
 pub(super) type Context = Option<(u8, Option<Unit>)>;
 
-pub(super) fn context(r: &ResolvedRef, ctx: &Ctx) -> Context {
+pub(super) fn context<'a>(r: &'a ResolvedRef, ctx: &Ctx) -> (Context, Option<&'a str>) {
     let ResolvedRef::Ok {
         unit_context, cell, ..
     } = r
     else {
-        return None;
+        return (None, None);
     };
     let read = |text: &str| -> Context {
         if instruction_like(text).is_some() {
@@ -121,16 +121,17 @@ pub(super) fn context(r: &ResolvedRef, ctx: &Ctx) -> Context {
             .find(|n| n.start == 0 && (n.value.scale.0 > 0 || n.value.unit.is_some()))
             .map(|n| (n.value.scale.0, n.value.unit.clone()))
     };
-    let header = cell
-        .as_ref()
-        .and_then(|c| c.header_unit.as_deref())
-        .and_then(read);
-    header.or_else(|| {
-        unit_context.as_deref().and_then(|text| {
-            let after = text.split_once(':').map_or(text, |(_, after)| after);
-            read(after)
-        })
-    })
+    let header = cell.as_ref().and_then(|c| c.header_unit.as_deref());
+    if let Some(text) = header.filter(|text| read(text).is_some()) {
+        return (read(text), Some(text));
+    }
+    let text = unit_context
+        .as_deref()
+        .filter(|text| read(text.split_once(':').map_or(text, |(_, after)| after)).is_some());
+    (
+        text.and_then(|text| read(text.split_once(':').map_or(text, |(_, after)| after))),
+        text,
+    )
 }
 
 /// Whether the ref states a scale that no reading could read: its context read nothing, and its

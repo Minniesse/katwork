@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use katwork_thai::{Ctx, DateValue, Found, Number, find_dates, find_numbers};
 use serde_json::{Value, json};
 
-use super::bind;
+use super::bind::{self, lexicon::Place};
 use super::number::{self, Context, Stop};
 use super::qualifier::{self, Meaning};
 use super::subject::{self, Source};
@@ -27,6 +27,8 @@ pub(super) struct Scan<'a> {
     /// Every field but the quote (the cell facts), read on their own.
     pub headers: Source,
     pub context: Context,
+    /// The field the context was read from (see `number::context`).
+    pub unit_text: Option<&'a str>,
     /// A unit text states a scale no reading could read (see `number::scale_unread`).
     pub scale_unread: bool,
     /// How often each negation and comparator occurs over every field (quote and cell facts).
@@ -127,7 +129,7 @@ pub(super) fn read<'a>(
             paired = number::pair(&spans, &numbers);
         }
     }
-    let context = number::context(r, ctx);
+    let (context, unit_text) = number::context(r, ctx);
     let layout = Layout {
         quote_start: *quote_start as usize,
         quote_end: *quote_end as usize,
@@ -142,6 +144,7 @@ pub(super) fn read<'a>(
         quote_chars: exact.chars().collect(),
         cell: cell.as_ref(),
         context: context.clone(),
+        unit_text,
         scale_unread: number::scale_unread(r, &context),
         fields,
         numbers,
@@ -317,13 +320,47 @@ impl Scan<'_> {
             .map_or(Value::Null, |sides| sides.owner())
     }
 
+    /// Whether this figure takes the context's scale or unit: an indexed figure stating neither
+    /// (`Qty::read`), or a plain number cell (`number::quantities`).
+    fn context_applies(&self, index: Option<usize>) -> bool {
+        self.context.is_some()
+            && match index.and_then(|i| self.numbers.get(i)) {
+                Some(n) => n.value.scale.0 == 0 && n.value.unit.is_none(),
+                None => matches!(
+                    self.cell.map(cell::value),
+                    Some(cell::CellValue::Number {
+                        percent: false,
+                        thousands: 0,
+                        ..
+                    })
+                ),
+            }
+    }
+
     /// The scope of the quote figure at `index` (`None`: a cell's value), see `bind::scope`.
     pub(in crate::evidence::verify) fn scope(
         &self,
         index: Option<usize>,
         ctx: &Ctx,
     ) -> bind::scope::Scope {
-        let fields: Vec<&str> = self.fields.iter().map(|(text, _)| *text).collect();
+        let unit = self.unit_text.filter(|_| self.context_applies(index));
+        let applied = if self.context.as_ref().is_some_and(|(scale, _)| *scale > 0) {
+            Place::Scaled
+        } else {
+            Place::Unit
+        };
+        let fields: Vec<(&str, Place)> = self
+            .fields
+            .iter()
+            .map(|(text, _)| {
+                let place = if unit.is_some_and(|u| std::ptr::eq(*text, u)) {
+                    applied
+                } else {
+                    Place::Scope
+                };
+                (*text, place)
+            })
+            .collect();
         let Some(n) = index.and_then(|i| self.numbers.get(i)) else {
             return bind::scope::of_cell(&fields, ctx);
         };

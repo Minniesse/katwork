@@ -239,7 +239,7 @@ impl Subject {
                     starts.extend((0..run.text.chars().count()).map(|i| i == 0));
                     cluster.extend(run.text.chars());
                 }
-                if !lexicon::thai_reads(&cluster, &starts, &claim_runs, &extra) {
+                if !lexicon::thai_reads(&cluster, &starts, &claim_runs, &extra, w.place) {
                     let text: String = cluster.iter().collect();
                     return held(Unread::Word(text));
                 }
