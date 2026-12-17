@@ -523,6 +523,14 @@ const BASELINE: &str = include_str!("data/verify_probes_2ae830c.txt");
 /// probe adds it here in the same commit. At merge this is the table of every changed probe.
 const CHANGED_PROBES: &[(&str, &str)] = &[
     (
+        "Z-B15",
+        "the other word of a sign pair reads only in the bracket form beside the claim word (round 7): `profit or loss` holds",
+    ),
+    (
+        "R6-22",
+        "`profit` is a sign pair's other word and reads only in the bracket form beside the claim word (round 7): the figure holds",
+    ),
+    (
         "F2",
         "the figure's scope holds something unread (round 6): its figure check is held (number_ambiguous), the roll-up code stays qualifier_mismatch",
     ),
@@ -773,18 +781,12 @@ const CHANGED_PROBES: &[(&str, &str)] = &[
 /// it fixes, so the list shrinks to empty at merge.
 const PENDING_PROBES: &[&str] = &[];
 
-/// False probes that still pass on purpose: the first is the issue's keep case for a label
-/// modifier (`seminar meeting`), the second two labels across a hard boundary (`profit; loss`).
-const STILL_PASSING: &[(&str, &str)] = &[
-    (
-        "Z-T3",
-        "an English modifier label is the label's own, like revenue in total revenue",
-    ),
-    (
-        "R6-22",
-        "two labels across a hard boundary: each owns its own figure",
-    ),
-];
+/// False probes that still pass on purpose: the issue's keep case for a label modifier
+/// (`seminar meeting`).
+const STILL_PASSING: &[(&str, &str)] = &[(
+    "Z-T3",
+    "an English modifier label is the label's own, like revenue in total revenue",
+)];
 
 /// True probes that may stop passing: true claims whose figure has a word, mark or figure in its
 /// scope that the claim does not state (founder ruling of 2026-12-16: more false holds, no wrong

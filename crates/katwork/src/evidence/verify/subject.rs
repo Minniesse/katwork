@@ -203,6 +203,7 @@ impl Subject {
             return held(u.clone());
         }
         let claims = |word: &str| self.words.iter().any(|t| t.text == word);
+        let pair = |x: &str, y: &str| super::bind::is_sign_pair(x, y, |t, w| t == w);
         let claim_thai: Vec<&str> = self
             .words
             .iter()
@@ -210,13 +211,6 @@ impl Subject {
             .filter(|t| t.chars().any(is_thai))
             .collect();
         let mut extra: Vec<Vec<char>> = Vec::new();
-        for (a, b) in super::bind::SIGN_PAIRS {
-            for (word, other) in [(a, b), (b, a)] {
-                if word.chars().any(is_thai) && claim_thai.iter().any(|t| t.contains(other)) {
-                    extra.push(word.chars().collect());
-                }
-            }
-        }
         if order {
             extra.extend(
                 ORDER_WORDS
@@ -234,24 +228,53 @@ impl Subject {
                 while scope.words.get(end).is_some_and(|n| n.joins) {
                     end += 1;
                 }
-                let (mut cluster, mut starts) = (Vec::new(), Vec::new());
-                for run in &scope.words[at..end] {
-                    starts.extend((0..run.text.chars().count()).map(|i| i == 0));
-                    cluster.extend(run.text.chars());
-                }
-                if !lexicon::thai_reads(&cluster, &starts, &claim_runs, &extra, w.place) {
-                    let text: String = cluster.iter().collect();
+                let runs = &scope.words[at..end];
+                // The cluster as is, and without either word of the first bracketed sign pair
+                // (`กำไร (ขาดทุน) สุทธิ`): only the first pair is tried, so the work stays bounded.
+                let pair = (1..runs.len()).find(|&k| {
+                    runs[k].bracketed.as_deref() == Some(runs[k - 1].text.as_str())
+                        && pair(&runs[k - 1].text, &runs[k].text)
+                });
+                let tries = std::iter::once(None)
+                    .chain(pair.into_iter().flat_map(|k| [Some(k - 1), Some(k)]));
+                let cluster_of = |skip: Option<usize>| {
+                    let (mut cluster, mut starts) = (Vec::new(), Vec::new());
+                    for run in runs
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| Some(*i) != skip)
+                        .map(|(_, run)| run)
+                    {
+                        starts.extend((0..run.text.chars().count()).map(|i| i == 0));
+                        cluster.extend(run.text.chars());
+                    }
+                    (cluster, starts)
+                };
+                let reads = tries.into_iter().any(|skip| {
+                    let (cluster, starts) = cluster_of(skip);
+                    lexicon::thai_reads(&cluster, &starts, &claim_runs, &extra, w.place)
+                });
+                if !reads {
+                    let text: String = cluster_of(None).0.iter().collect();
                     return held(Unread::Word(text));
                 }
                 at = end;
                 continue;
             }
-            let pair = super::bind::SIGN_PAIRS
-                .iter()
-                .any(|(a, b)| (w.text == *a && claims(b)) || (w.text == *b && claims(a)));
+            // The other word of a sign pair reads only in the bracket form beside the claim
+            // word: `profit (loss)`, `net profit (loss)` (founder ruling 2026-12-17).
+            let paired = w
+                .bracketed
+                .as_deref()
+                .is_some_and(|p| claims(p) && pair(p, &w.text))
+                || scope.words.get(at + 1).is_some_and(|n| {
+                    n.bracketed.as_deref() == Some(w.text.as_str())
+                        && claims(&n.text)
+                        && pair(&w.text, &n.text)
+                });
             let read = claims(&w.text)
                 || (w.caps && self.caps_stops.contains(&w.text))
-                || pair
+                || paired
                 || (order && ORDER_WORDS.contains(&w.text.as_str()));
             if !read {
                 return held(Unread::Word(w.text.clone()));

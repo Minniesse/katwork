@@ -6,7 +6,7 @@
 use katwork_thai::{Ctx, Found, Number, NumberRole, find_dates, find_numbers, is_gap};
 use serde_json::{Value, json};
 
-use super::lexicon::{self, Place, bracket, mark_read};
+use super::lexicon::{self, CLOSE, OPEN, Place, bracket, mark_read};
 use super::{Bindings, Group, Kind, step, steps};
 use crate::evidence::verify::subject::{STOP_WORDS, is_thai, runs, with_unit_words};
 
@@ -68,6 +68,9 @@ pub(in crate::evidence::verify) struct Word {
     pub joins: bool,
     /// Where the word stands: a word of the applied unit field reads the unit words too.
     pub place: Place,
+    /// The run before it, when this run is alone in brackets right after that run (`profit
+    /// (loss)`): only gaps and one opening bracket between them, a closing bracket after it.
+    pub bracketed: Option<String>,
 }
 
 /// What a figure's evidence says beyond its value, from the source alone.
@@ -117,17 +120,25 @@ pub(super) fn read_text(text: &[char], live: &[bool], place: Place, scope: &mut 
             masked.push(' ');
         }
     }
-    let mut prev: Option<(usize, bool)> = None;
+    let mut prev: Option<(usize, bool, String)> = None;
     for t in runs(&masked) {
         let thai = t.text.chars().any(is_thai);
+        let before = prev.take();
         let joins = thai
-            && prev.is_some_and(|(end, prev_thai)| {
-                prev_thai
+            && before.as_ref().is_some_and(|(end, prev_thai, _)| {
+                *prev_thai
                     && text
-                        .get(end.min(t.at)..t.at)
+                        .get((*end).min(t.at)..t.at)
                         .is_some_and(|between| between.iter().all(|c| is_gap(*c) || bracket(*c)))
             });
-        prev = Some((t.end, thai));
+        let bracketed = before.as_ref().and_then(|(end, _, word)| {
+            let between = text.get((*end).min(t.at)..t.at)?;
+            let mut opens = between.iter().filter(|c| !is_gap(**c));
+            let open = opens.next().is_some_and(|c| OPEN.contains(c)) && opens.next().is_none();
+            let close = text[t.end.min(text.len())..].iter().find(|c| !is_gap(**c));
+            (open && close.is_some_and(|c| CLOSE.contains(c))).then(|| word.clone())
+        });
+        prev = Some((t.end, thai, t.text.clone()));
         let stop = STOP_WORDS.contains(&t.text.as_str()) && t.caps;
         if !thai && !stop && lexicon::reads(&t.text, place) {
             continue;
@@ -138,6 +149,7 @@ pub(super) fn read_text(text: &[char], live: &[bool], place: Place, scope: &mut 
             thai,
             joins,
             place,
+            bracketed,
         });
     }
 }

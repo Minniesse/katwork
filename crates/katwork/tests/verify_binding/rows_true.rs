@@ -242,10 +242,16 @@ pub(super) fn true_claims(o: &mut Out) {
             "In Thailand, revenue was 1,250 million baht",
         )],
     );
-    o.numbers("T24", NUM, &[("profit 1,250", "profit or loss 1,250")]);
+    // T24 and T25 are held by the founder ruling of 2026-12-17: the other word of a sign pair
+    // (`loss`, `ค่าใช้จ่าย`) reads only in the bracket form beside the claim word.
+    o.numbers(
+        "T24",
+        Want::Held("number_ambiguous"),
+        &[("profit 1,250", "profit or loss 1,250")],
+    );
     o.numbers(
         "T25",
-        NUM,
+        Want::Held("number_ambiguous"),
         &[(
             "รายได้ปี 2567 1,250 ล้านบาท",
             "รายได้ปี 2567 1,250 ล้านบาท ค่าใช้จ่าย 900 ล้านบาท",

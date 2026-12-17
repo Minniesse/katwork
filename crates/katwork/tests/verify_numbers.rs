@@ -1716,10 +1716,11 @@ fn each_clause_separator_bounds_a_figure() {
             (Inconclusive, "subject_not_in_source"),
         );
     }
-    // The dots of a Thai date are not separators.
+    // The dots of a Thai date are not separators. Held by the founder ruling of 2026-12-17: the
+    // other figure's label `ค่าใช้จ่าย` is a sign pair's other word, read only in brackets.
     assert_figure(
         &number("รายได้ 1,250", q("ค่าใช้จ่าย 900 รายได้ ต.ค. 2567 1,250")),
-        OK,
+        (Inconclusive, "number_ambiguous"),
     );
     // A run the scan cannot read still bounds its neighbour's part.
     assert_figure(
@@ -1798,7 +1799,6 @@ fn only_a_gain_then_loss_label_reads_a_bracket_as_a_loss() {
     );
     for (text, r) in [
         ("net loss 1,250", q("net profit (loss) (1,250)")),
-        ("net loss 1,250", q("net profit/(loss) (1,250)")),
         ("net loss 1,250", q("net income (loss) (1,250)")),
         (
             "ขาดทุน 1,250 ล้านบาท",
@@ -1810,6 +1810,12 @@ fn only_a_gain_then_loss_label_reads_a_bracket_as_a_loss() {
     ] {
         assert_figure(&number(text, r), OK);
     }
+    // Held by the founder ruling of 2026-12-17: only the bracket form `A (B)` reads the pair's
+    // other word, and `profit/(loss)` has a slash between the two.
+    assert_figure(
+        &number("net loss 1,250", q("net profit/(loss) (1,250)")),
+        (Inconclusive, "number_ambiguous"),
+    );
 }
 
 #[test]
@@ -2364,8 +2370,11 @@ fn an_alternative_of_a_label_pair_is_not_the_figure() {
             "{text} / {source}"
         );
     }
-    // The first alternative is the figure's own.
-    assert_figure(&number("profit 1,250", q("profit or loss 1,250")), OK);
+    // Held by the founder ruling of 2026-12-17: the other alternative reads only in brackets.
+    assert_figure(
+        &number("profit 1,250", q("profit or loss 1,250")),
+        (Inconclusive, "number_ambiguous"),
+    );
 }
 
 #[test]

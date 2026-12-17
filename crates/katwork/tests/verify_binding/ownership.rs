@@ -217,9 +217,11 @@ fn ownership_is_claim_independent() {
 #[test]
 fn sign_pairs_classify_before_joint_labels() {
     run(vec![
-        ("T24", number("profit 1,250", "profit or loss 1,250"), NUM),
-        ("slash", number("profit 1,250", "profit/loss 1,250"), NUM),
-        ("thai", number("กำไร 1,250", "กำไร/ขาดทุน 1,250"), NUM),
+        // Held by the founder ruling of 2026-12-17: a sign pair's other word reads only in
+        // brackets beside the claim word.
+        ("T24", number("profit 1,250", "profit or loss 1,250"), HELD),
+        ("slash", number("profit 1,250", "profit/loss 1,250"), HELD),
+        ("thai", number("กำไร 1,250", "กำไร/ขาดทุน 1,250"), HELD),
         (
             "second",
             number("loss 1,250", "profit or loss 1,250"),
@@ -230,7 +232,7 @@ fn sign_pairs_classify_before_joint_labels() {
             number("loss 1,250", "profit, loss 1,250"),
             Want::Held("sign_differs"),
         ),
-        ("U04", number("loss 1,250", "profit; loss 1,250"), NUM),
+        ("U04", number("loss 1,250", "profit; loss 1,250"), HELD),
     ]);
 }
 
@@ -346,7 +348,7 @@ fn a_sign_pair_is_the_two_words_beside_the_coordinator() {
         (
             "pair",
             number("net profit 1,250", "net profit or loss 1,250"),
-            NUM,
+            HELD,
         ),
     ]);
 }
@@ -743,7 +745,8 @@ fn period_attaches_to_its_own_figure() {
                 "รายได้ปี 2567 1,250 ล้านบาท",
                 "รายได้ปี 2567 1,250 ล้านบาท ค่าใช้จ่าย 900 ล้านบาท",
             ),
-            NUM,
+            // Held by the founder ruling of 2026-12-17: `ค่าใช้จ่าย` is a sign pair's other word.
+            HELD,
         ),
     ]);
 }

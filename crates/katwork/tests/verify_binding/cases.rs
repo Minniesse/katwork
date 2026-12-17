@@ -96,7 +96,13 @@ fn unclear(o: &mut Out) {
         DATE,
         &[("seminar 1 October 2025", "seminar meeting 1 October 2025")],
     );
-    o.numbers("U04", NUM, &[("loss 1,250", "profit; loss 1,250")]);
+    // Held by the founder ruling of 2026-12-17: `profit` is a sign pair's other word, read only in
+    // the bracket form beside the claim word.
+    o.numbers(
+        "U04",
+        Want::Held("number_ambiguous"),
+        &[("loss 1,250", "profit; loss 1,250")],
+    );
 }
 
 /// Variants of nine rows: values changed and labels swapped (V1), clause order reversed (V2).
