@@ -167,3 +167,64 @@ fn scale_words_at_the_figure_still_pass() {
         number("revenue 50", "revenue 50; costs 10 million"),
     );
 }
+
+#[test]
+fn unit_words_away_from_the_figure_hold() {
+    let mut rows: Vec<(String, ClaimInput)> = [
+        "margin % 50",
+        "margin (%) 50",
+        "margin 50 (%)",
+        "margin percent 50",
+        "margin points 50",
+        "margin bps 50",
+        "margin pp 50",
+        "margin %\nmargin 50",
+        "(%)\nmargin 50",
+    ]
+    .iter()
+    .map(|s| num("margin 50", s))
+    .collect();
+    rows.extend(
+        [
+            "revenue (USD) 50",
+            "revenue 50 (USD)",
+            "revenue baht 50",
+            "THB\nrevenue 50",
+        ]
+        .iter()
+        .map(|s| num("revenue 50", s)),
+    );
+    rows.extend([
+        num("อัตรา 50", "อัตรา 50 ร้อยละ"),
+        num("อัตรา 50", "(ร้อยละ)\nอัตรา 50"),
+        num("รายได้ 50", "(บาท)\nรายได้ 50"),
+        cel("margin 50", "margin", None, Some("bps")),
+        cel("margin 50", "margin (%)", None, None),
+        cel("margin 50", "margin bps", None, None),
+        cel("revenue 50", "revenue (USD)", None, None),
+        op2(
+            "margin difference 5",
+            DeriveOp::Difference,
+            "margin % 15",
+            "margin bps 10",
+        ),
+    ]);
+    none_pass(rows);
+}
+
+#[test]
+fn unit_words_at_the_figure_still_pass() {
+    for text in [
+        "sales 50 baht",
+        "sales $50",
+        "ยอดขาย ฿50",
+        "รายได้ 50 บาท",
+        "margin 2.5 pp",
+    ] {
+        passes(text, number(text, text));
+    }
+    passes(
+        "unit context states the unit",
+        cell("revenue 50 ล้านบาท", "revenue", None, Some("หน่วย: ล้านบาท")),
+    );
+}
