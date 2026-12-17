@@ -264,7 +264,7 @@ impl Subject {
 
 /// Words that tell the two operands of a change apart: the earlier and the later reading of one
 /// thing. Any other word that differs between them names another scope.
-const ORDER_WORDS: &[&str] = &[
+pub(super) const ORDER_WORDS: &[&str] = &[
     "now",
     "base",
     "current",

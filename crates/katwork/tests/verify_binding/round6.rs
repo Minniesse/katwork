@@ -56,7 +56,12 @@ fn read_marks_still_pass() {
 }
 
 /// A cell claim: the quote is the value `50`, the row header, sheet and unit context as given.
-fn cell(text: &str, header: &str, sheet: Option<&str>, unit_context: Option<&str>) -> ClaimInput {
+pub(super) fn cell(
+    text: &str,
+    header: &str,
+    sheet: Option<&str>,
+    unit_context: Option<&str>,
+) -> ClaimInput {
     let mut r = cell_quoting("50", row(number_cell("50"), header));
     if let ResolvedRef::Ok {
         sheet: s,
@@ -220,7 +225,7 @@ fn words_outside_the_segment_that_are_read_still_pass() {
     );
 }
 
-fn change(text: &str, from: &str, to: &str) -> ClaimInput {
+pub(super) fn change(text: &str, from: &str, to: &str) -> ClaimInput {
     derived(text, DeriveOp::PercentChange, vec![q(from), q(to)])
 }
 

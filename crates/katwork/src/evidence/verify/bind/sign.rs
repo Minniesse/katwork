@@ -4,7 +4,7 @@
 //! took into the value, is a conflict the caller holds.
 use katwork_thai::is_gap;
 
-use super::{UNIT_WORDS, scope};
+use super::{UNIT_WORDS, lexicon};
 
 /// A sign the text states before a figure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,7 +91,7 @@ fn signed_beyond(before: &[char], signed: bool) -> bool {
             return sign != Sign::Dash || !unit || signed;
         }
         if !c.is_alphanumeric() && marks > 0 {
-            if !scope::mark_read(before, k - 1) {
+            if !lexicon::mark_read(before, k - 1) {
                 return true;
             }
             (marks, k) = (marks - 1, k - 1);
@@ -146,7 +146,7 @@ fn marked_before(before: &[char]) -> bool {
         if c.is_numeric() || matches!(c, '.' | ';' | ',' | ':') {
             return false;
         }
-        if read(c) == Some(Sign::Minus) || !scope::mark_read(before, k) {
+        if read(c) == Some(Sign::Minus) || !lexicon::mark_read(before, k) {
             return true;
         }
         chars += 1;
@@ -221,7 +221,7 @@ pub(in crate::evidence::verify) fn bind(
             mark = true;
             break;
         }
-        mark |= !scope::mark_read(text, end + skipped);
+        mark |= !lexicon::mark_read(text, end + skipped);
         (chars, skipped) = (chars + 1, skipped + 1);
     }
     let trailing = rest.get(skipped).copied();

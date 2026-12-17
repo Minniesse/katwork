@@ -6,8 +6,8 @@
 use katwork_thai::{Ctx, Found, Number, NumberRole, find_dates, find_numbers, is_gap};
 use serde_json::{Value, json};
 
-use super::lexicon::vocabulary;
-use super::{Bindings, Group, Kind, sign, step, steps};
+use super::lexicon::{bracket, mark_read, vocabulary};
+use super::{Bindings, Group, Kind, step, steps};
 use crate::evidence::verify::subject::{STOP_WORDS, is_thai, runs, with_unit_words};
 
 /// Whether the scanner read a figure in scientific notation as its mantissa and exponent sign
@@ -85,41 +85,10 @@ impl Scope {
     }
 }
 
-/// Whether the mark at `text[i]` is in the allowed set (a letter, a digit, a gap, a sign
-/// character, clause or figure punctuation, a bracket, a coordinator, `%`, an accent on its own
-/// letter, an apostrophe inside a word, or a multiplication or division sign between two
-/// figures). Anything else is read by no rule.
-pub(in crate::evidence::verify) fn mark_read(text: &[char], i: usize) -> bool {
-    let c = text[i];
-    let figure = |c: Option<&char>| c.is_some_and(|c| c.is_numeric() || *c == '%');
-    let letter = |c: Option<&char>| c.is_some_and(|c| c.is_alphabetic());
-    c.is_alphanumeric()
-        || is_thai(c)
-        || is_gap(c)
-        || sign::is_sign(c)
-        || bracket(c)
-        || matches!(c, '.' | ',' | ';' | ':' | '/' | '&' | '%')
-        || match c {
-            '\'' | '\u{2019}' => {
-                letter(i.checked_sub(1).and_then(|p| text.get(p))) && letter(text.get(i + 1))
-            }
-            '\u{300}'..='\u{36f}' => i > 0 && text[i - 1].is_alphabetic(),
-            '\u{d7}' | '\u{f7}' => {
-                figure(text[..i].iter().rev().find(|c| !is_gap(**c)))
-                    && figure(text[i + 1..].iter().find(|c| !is_gap(**c)))
-            }
-            _ => false,
-        }
-}
-
-fn bracket(c: char) -> bool {
-    matches!(c, '(' | ')' | '[' | ']' | '\u{ff08}' | '\u{ff09}')
-}
-
 /// Reads the live code points of `text` (those in scope and not part of a figure or a date) into
 /// `scope`: each mark must be in the allowed set, each word the closed vocabulary does not read
 /// is kept.
-fn read_text(text: &[char], live: &[bool], scope: &mut Scope) {
+pub(super) fn read_text(text: &[char], live: &[bool], scope: &mut Scope) {
     steps(text.len());
     let mut masked = String::with_capacity(text.len());
     for (i, c) in text.iter().enumerate() {
@@ -344,33 +313,4 @@ pub(in crate::evidence::verify) fn of_cell(fields: &[&str], ctx: &Ctx) -> Scope 
         read_field(text, ctx, &mut scope);
     }
     scope
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn joins(text: &str) -> Vec<(String, bool)> {
-        let chars: Vec<char> = text.chars().collect();
-        let mut scope = Scope::default();
-        read_text(&chars, &vec![true; chars.len()], &mut scope);
-        scope.words.into_iter().map(|w| (w.text, w.joins)).collect()
-    }
-
-    #[test]
-    fn thai_runs_join_across_gaps_and_brackets_only() {
-        assert_eq!(
-            joins("ราย ได้"),
-            [("ราย".into(), false), ("ได้".into(), true)]
-        );
-        assert_eq!(
-            joins("ราย (ได้)"),
-            [("ราย".into(), false), ("ได้".into(), true)]
-        );
-        // A word of another script between them keeps them apart.
-        assert_eq!(
-            joins("ราย to ได้"),
-            [("ราย".into(), false), ("ได้".into(), false)]
-        );
-    }
 }

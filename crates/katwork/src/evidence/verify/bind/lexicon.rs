@@ -3,6 +3,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
+use katwork_thai::is_gap;
+
 use super::{points, sign, step};
 use crate::evidence::verify::subject::{STOP_WORDS, THAI_PREFIXES, UNIT_WORDS, is_thai};
 
@@ -64,6 +66,44 @@ pub(in crate::evidence::verify) fn lists() -> Vec<&'static str> {
     all.extend(SIGN_WORDS);
     all.extend(sign::SIGN_WORDS);
     all
+}
+
+/// Opening and closing brackets.
+pub(super) const OPEN: &[char] = &['(', '[', '\u{ff08}'];
+pub(super) const CLOSE: &[char] = &[')', ']', '\u{ff09}'];
+
+/// Clause and figure punctuation, the coordinator `&`, and `%`.
+const MARKS: &[char] = &['.', ',', ';', ':', '/', '&', '%'];
+
+pub(super) fn bracket(c: char) -> bool {
+    OPEN.contains(&c) || CLOSE.contains(&c)
+}
+
+/// Whether the mark at `text[i]` is in the allowed set (a letter, a digit, a gap, a sign
+/// character, clause or figure punctuation, a bracket, a coordinator, `%`, an accent on its own
+/// letter, an apostrophe inside a word, or a multiplication or division sign between two
+/// figures). Anything else is read by no rule.
+pub(in crate::evidence::verify) fn mark_read(text: &[char], i: usize) -> bool {
+    let c = text[i];
+    let figure = |c: Option<&char>| c.is_some_and(|c| c.is_numeric() || *c == '%');
+    let letter = |c: Option<&char>| c.is_some_and(|c| c.is_alphabetic());
+    c.is_alphanumeric()
+        || is_thai(c)
+        || is_gap(c)
+        || sign::is_sign(c)
+        || bracket(c)
+        || MARKS.contains(&c)
+        || match c {
+            '\'' | '\u{2019}' => {
+                letter(i.checked_sub(1).and_then(|p| text.get(p))) && letter(text.get(i + 1))
+            }
+            '\u{300}'..='\u{36f}' => i > 0 && text[i - 1].is_alphabetic(),
+            '\u{d7}' | '\u{f7}' => {
+                figure(text[..i].iter().rev().find(|c| !is_gap(**c)))
+                    && figure(text[i + 1..].iter().find(|c| !is_gap(**c)))
+            }
+            _ => false,
+        }
 }
 
 type Pieces = (HashMap<char, Vec<Vec<char>>>, Vec<Vec<char>>);

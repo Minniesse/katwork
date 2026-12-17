@@ -7,8 +7,8 @@ use katwork::evidence::verify::{
     CheckMethod, CheckVerdict, ClaimInput, ClaimStatus, check_claim, roll_up,
 };
 
-/// The claim is neither passed nor has a `Supported` figure check.
-pub(super) fn never_passes(id: &str, c: &ClaimInput) {
+/// Why the claim passes wrongly (`Passed`, or a `Supported` figure check), if it does.
+pub(super) fn wrong_pass(c: &ClaimInput) -> Option<String> {
     let all = check_claim(c, &scan_ctx());
     let (status, code) = roll_up(c.cited, &all);
     let supported = all.iter().any(|o| {
@@ -21,13 +21,21 @@ pub(super) fn never_passes(id: &str, c: &ClaimInput) {
                     | CheckMethod::Arithmetic
             )
     });
-    assert!(
-        status != ClaimStatus::Passed && !supported,
-        "{id}: {status:?} {code} {:?}",
-        all.iter()
-            .map(|o| format!("{:?}/{:?}/{}", o.method, o.verdict, o.code))
-            .collect::<Vec<_>>()
-    );
+    (status == ClaimStatus::Passed || supported).then(|| {
+        format!(
+            "{status:?} {code} {:?}",
+            all.iter()
+                .map(|o| format!("{:?}/{:?}/{}", o.method, o.verdict, o.code))
+                .collect::<Vec<_>>()
+        )
+    })
+}
+
+/// The claim is neither passed nor has a `Supported` figure check.
+pub(super) fn never_passes(id: &str, c: &ClaimInput) {
+    if let Some(why) = wrong_pass(c) {
+        panic!("{id}: {why}");
+    }
 }
 
 pub(super) fn passes(id: &str, c: ClaimInput) {
