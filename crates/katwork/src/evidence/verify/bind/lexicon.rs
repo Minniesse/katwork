@@ -410,10 +410,13 @@ mod tests {
         // The mark set, by enumeration: a change to `mark_read` changes this set.
         let mut marks: BTreeSet<char> = BTreeSet::new();
         for c in (0..=0x2ffff).filter_map(char::from_u32) {
-            if !c.is_alphanumeric() && !is_thai(c) && !is_gap(c) && !sign::is_sign(c) {
-                if super::mark_read(&['a', c, 'a'], 1) || super::mark_read(&['1', c, '1'], 1) {
-                    marks.insert(c);
-                }
+            if !c.is_alphanumeric()
+                && !is_thai(c)
+                && !is_gap(c)
+                && !sign::is_sign(c)
+                && (super::mark_read(&['a', c, 'a'], 1) || super::mark_read(&['1', c, '1'], 1))
+            {
+                marks.insert(c);
             }
         }
         let mut want: BTreeSet<char> = BTreeSet::new();
