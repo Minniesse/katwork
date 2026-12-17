@@ -358,3 +358,43 @@ fn plan_phrases_hold() {
     rows.push(num("รายได้ 50", "รายได้จะเป็น 50"));
     none_pass(rows);
 }
+
+#[test]
+fn bare_figures_side_by_side_hold() {
+    let mut rows: Vec<(String, ClaimInput)> = [
+        "revenue 50 60",
+        "revenue 50 (60)",
+        "revenue 50, 60",
+        "revenue 50 and 60",
+        "revenue 50 / 60",
+        "50 60 revenue",
+        "60 50 revenue",
+        "2020 2019\nrevenue 50 60",
+        // Another figure's unit or scale stays beside the figure only as its own (founder ruling
+        // 2026-12-17, the figure's own unit span is the only one read as unit words).
+        "revenue 50 baht 60 baht",
+        "revenue 50 million 60",
+        "revenue 60 million; revenue 50",
+        "revenue 60 million revenue 50",
+        // A bare year after the figure is a bare figure.
+        "revenue 50 2020",
+    ]
+    .iter()
+    .map(|s| num("revenue 50", s))
+    .collect();
+    rows.push(num("รายได้ 50", "รายได้ 50 60"));
+    rows.push(num("รายได้ 50", "รายได้ 50 และ 60"));
+    none_pass(rows);
+}
+
+#[test]
+fn figures_apart_still_pass() {
+    for (claim, source) in [
+        ("revenue 50", "revenue 50; costs 60"),
+        ("Europe revenue 50", "Europe revenue 50; Asia revenue 60"),
+        ("revenue 50", "revenue 50 in 2030"),
+        ("revenue 50", "FY2020 revenue 50"),
+    ] {
+        passes(&format!("{claim} | {source}"), number(claim, source));
+    }
+}
