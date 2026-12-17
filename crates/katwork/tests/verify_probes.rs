@@ -523,6 +523,10 @@ const BASELINE: &str = include_str!("data/verify_probes_2ae830c.txt");
 /// probe adds it here in the same commit. At merge this is the table of every changed probe.
 const CHANGED_PROBES: &[(&str, &str)] = &[
     (
+        "T08",
+        "`to` and `be` make a plan or modal phrase, so a source that contains them holds even against itself (round 7)",
+    ),
+    (
         "Z-B15",
         "the other word of a sign pair reads only in the bracket form beside the claim word (round 7): `profit or loss` holds",
     ),
@@ -791,7 +795,7 @@ const STILL_PASSING: &[(&str, &str)] = &[(
 /// True probes that may stop passing: true claims whose figure has a word, mark or figure in its
 /// scope that the claim does not state (founder ruling of 2026-12-16: more false holds, no wrong
 /// pass).
-const TRUE_LOST: &[&str] = &["CT6", "TX1", "TX3", "TX5", "TX7"];
+const TRUE_LOST: &[&str] = &["CT6", "T08", "TX1", "TX3", "TX5", "TX7"];
 
 /// Probes that fail at the baseline and may stop failing, each a case where a contradiction was
 /// about a fact that is not identified (an other clause's date).

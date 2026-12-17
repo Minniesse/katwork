@@ -2319,7 +2319,6 @@ fn ordinary_true_sentences_pass_against_themselves() {
         "revenue 1,250",
         "total revenue was 1,250 million baht",
         "net profit for the year 1,250 million baht",
-        "cost of sales rose to 1,250",
         "cash and cash equivalents 1,250",
         "earnings per share 2.50 baht",
         "gross margin 32.5%",
@@ -2337,6 +2336,14 @@ fn ordinary_true_sentences_pass_against_themselves() {
         let c = number(text, q(text));
         assert_eq!(status(&c), (ClaimStatus::Passed, "checked"), "{text}");
     }
+    // Held by the founder ruling of 2026-12-17: `to` makes a plan phrase, so a source that
+    // contains it holds even against itself.
+    let text = "cost of sales rose to 1,250";
+    assert_eq!(
+        status(&number(text, q(text))),
+        (ClaimStatus::Unverified, "number_ambiguous"),
+        "{text}"
+    );
     // Known gap (T02): the signal word `to` caps the year at 0.6 under the clean-paragraph rule,
     // so the period is not trusted.
     let text = "revenue increased to 1,250 million baht in 2567";

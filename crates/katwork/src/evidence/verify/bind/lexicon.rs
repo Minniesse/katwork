@@ -43,6 +43,10 @@ const UNIT_TEXT: &[&str] = &["unit", "units", "หน่วย"];
 /// The Thai scales the scanner reads after a figure.
 const THAI_SCALES: &[&str] = &["ล้าน", "พันล้าน"];
 
+/// Stop words that make a plan or modal phrase (`revenue is to be 50`): dropped from a claim,
+/// never read in a source (founder ruling 2026-12-17).
+pub(in crate::evidence::verify) const PLAN_WORDS: &[&str] = &["to", "be"];
+
 /// Where a word or mark stands, which decides the lists that read it (founder ruling
 /// 2026-12-17).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,7 +62,7 @@ pub(in crate::evidence::verify) enum Place {
 /// Words read anywhere in a figure's scope.
 pub(in crate::evidence::verify) fn anywhere_lists() -> Vec<&'static str> {
     let mut all: Vec<&'static str> = Vec::new();
-    all.extend(STOP_WORDS);
+    all.extend(STOP_WORDS.iter().filter(|w| !PLAN_WORDS.contains(w)));
     all
 }
 
@@ -237,7 +241,6 @@ mod tests {
         "are",
         "as",
         "at",
-        "be",
         "by",
         "for",
         "in",
@@ -248,7 +251,6 @@ mod tests {
         "or",
         "the",
         "their",
-        "to",
         "was",
         "were",
         "with",
