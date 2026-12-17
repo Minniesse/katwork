@@ -3,8 +3,10 @@
 //! read: function words anywhere in the scope; unit, scale and percent words only at the figure
 //! or in the unit field applied to it; sign words only when the claim states them. Only holds are
 //! added: no wrong pass is accepted.
-use super::false_passes::wrong_pass;
-use super::round6::change;
+use super::false_passes::{passes, wrong_pass};
+use super::harness::{derived, number, number_in, q};
+use super::round6::{cell, change};
+use katwork::evidence::claim::DeriveOp;
 use katwork::evidence::verify::ClaimInput;
 
 /// Every row is checked with `never_passes`' condition; all wrong passes are listed at once.
@@ -23,6 +25,35 @@ fn none_pass(rows: Vec<(String, ClaimInput)>) {
 
 fn id(claim: &str, source: &str) -> String {
     format!("{claim} | {source}").replace('\n', "\\n")
+}
+
+/// A number claim against a block it quotes whole.
+fn num(claim: &str, source: &str) -> (String, ClaimInput) {
+    (id(claim, source), number(claim, source))
+}
+
+/// A number claim against a quote cut out of a block.
+fn narrow(claim: &str, block: &str) -> (String, ClaimInput) {
+    (id(claim, block), number_in(claim, claim, block))
+}
+
+/// A cell claim: the quote is `50`, with the row header, sheet and unit context as given.
+fn cel(
+    claim: &str,
+    header: &str,
+    sheet: Option<&str>,
+    unit_context: Option<&str>,
+) -> (String, ClaimInput) {
+    let source = format!("cell hdr={header} sheet={sheet:?} uc={unit_context:?}");
+    (id(claim, &source), cell(claim, header, sheet, unit_context))
+}
+
+/// A derived claim over two operands.
+fn op2(claim: &str, op: DeriveOp, a: &str, b: &str) -> (String, ClaimInput) {
+    (
+        id(claim, &format!("{a} -> {b}")),
+        derived(claim, op, vec![q(a), q(b)]),
+    )
 }
 
 /// A percent change over two operands.
@@ -49,4 +80,90 @@ fn round6_regressions_hold() {
         pc("รายได้เพิ่มขึ้น 50%", "รายได้ (ล้าน) 10", "รายได้ 15"),
         pc("รายได้เพิ่มขึ้น 50%", "รายได้ 10", "รายได้ ลดลง 15"),
     ]);
+}
+
+#[test]
+fn scale_words_away_from_the_figure_hold() {
+    let revenue = |sources: &[&str]| -> Vec<(String, ClaimInput)> {
+        sources.iter().map(|s| num("revenue 50", s)).collect()
+    };
+    let mut rows = revenue(&[
+        "revenue (millions) 50",
+        "revenue (in thousands) 50",
+        "revenue 50 (thousands)",
+        "revenue 50 (in millions)",
+        "million revenue 50",
+        "revenue mn 50",
+        "in thousands\nrevenue 50",
+        "(millions)\nrevenue 50",
+        "('000)\nrevenue 50",
+        "Unit: millions\nrevenue 50",
+        // A scale token is not a figure and stays unread.
+        "(000)\nrevenue 50",
+        "000 revenue 50",
+        "revenue (000) 50",
+        "revenue 50 (000)",
+    ]);
+    rows.push(narrow("revenue 50", "in thousands\nrevenue 50"));
+    rows.extend([
+        num("รายได้ 50", "หน่วย: ล้านบาท\nรายได้ 50"),
+        num("รายได้ 50 บาท", "หน่วย: ล้านบาท\nรายได้ 50 บาท"),
+        num("รายได้ 50 บาท", "(ล้านบาท)\nรายได้ 50 บาท"),
+        num("รายได้ 50", "รายได้ (ล้าน) 50"),
+        num("รายได้ 50", "รายได้ ล้าน 50"),
+        num("รายได้ 50", "รายได้ (พันล้าน) 50"),
+        cel("รายได้ 50", "รายได้ (ล้านบาท)", None, None),
+        cel("revenue 50", "revenue", Some("millions"), None),
+        cel("revenue 50", "revenue (000)", None, None),
+        cel(
+            "revenue 50",
+            "revenue",
+            Some("millions"),
+            Some("in thousands"),
+        ),
+        // A scale the context did not apply: `find_numbers` reads these at scale 0.
+        cel("revenue 50 baht", "revenue", None, Some("THB thousands")),
+        cel("revenue 50 USD", "revenue", None, Some("USD thousands")),
+        cel("revenue 50 baht", "revenue", None, Some("baht millions")),
+        op2(
+            "revenue total 30",
+            DeriveOp::Sum,
+            "revenue (millions) 10",
+            "revenue 20",
+        ),
+        op2(
+            "revenue total 30",
+            DeriveOp::Sum,
+            "revenue (millions) 10",
+            "revenue (millions) 20",
+        ),
+        op2(
+            "revenue total 30",
+            DeriveOp::Sum,
+            "in thousands\nrevenue 10",
+            "revenue 20",
+        ),
+        op2("รายได้ รวม 30", DeriveOp::Sum, "รายได้ (ล้าน) 10", "รายได้ 20"),
+        pc(
+            "revenue increased 50%",
+            "revenue (millions) 10",
+            "revenue 15",
+        ),
+    ]);
+    none_pass(rows);
+}
+
+#[test]
+fn scale_words_at_the_figure_still_pass() {
+    for text in ["revenue 50 million", "รายได้ 50 ล้านบาท"] {
+        passes(text, number(text, text));
+    }
+    passes(
+        "unit context states the scale",
+        cell("revenue 50 ล้านบาท", "revenue", None, Some("หน่วย: ล้านบาท")),
+    );
+    passes(
+        "another figure's scale",
+        number("revenue 50", "revenue 50; costs 10 million"),
+    );
 }
