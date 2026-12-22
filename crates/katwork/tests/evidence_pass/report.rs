@@ -154,7 +154,7 @@ fn report_counts_and_missing_follow_the_claims() {
     let value = serde_json::to_value(&report).unwrap();
     assert_eq!(value["outcome"], "report");
     assert_eq!(value["reportId"], json!(id));
-    assert_eq!(value["verifierVersion"], 1);
+    assert_eq!(value["verifierVersion"], 2);
     assert!(value["artifact"]["gridcraftCheck"].is_null());
     assert_eq!(value["claims"][1]["status"], "failed");
 }

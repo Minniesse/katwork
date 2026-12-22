@@ -2566,7 +2566,8 @@ fn between_caps_a_reading_only_with_a_connector_after_it() {
     }
     // Alone they cap nothing.
     assert_eq!(only_date(&format!("{RAWANG}{PI} 2568")).conf, 0.9);
-    assert_eq!(confident("during 2568"), vec![dec("2568")]);
+    assert_eq!(confident("during 2568 units"), vec![dec("2568")]);
+    assert!(confident("during 2568").is_empty());
     assert_eq!(confident(&format!("between 3 {BORISAT}")), vec![dec("3")]);
     // A connector anywhere in the text caps, with or without a reading after it (fix round 3).
     assert!(confident(&format!("{RAYDAI} 1,250 {LAN}{BAHT} {KAP}{PI}{KORN}")).is_empty());
